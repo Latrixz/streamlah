@@ -22,6 +22,7 @@ import dev.akash.cs3engine.ui.Sorting
 import dev.akash.cs3engine.ui.UiActions
 import dev.akash.cs3engine.ui.UiSession
 import dev.akash.cs3engine.ui.UiTree
+import dev.akash.cs3engine.ui.looksLikeCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -87,6 +88,10 @@ internal class AndroidUiHost(
 
     /** Background pages parked for their second sort ([Sorting.Later]), with their owner: one removed or forgotten meanwhile is never sorted. */
     private val parkedPages = HashMap<View, WindowOwners.Owner>()
+
+    /** StreamLah: checks held for the person ([Sorting.Hold]), by extension: hidden as they were parked, their pages alive. */
+    private val held = HashMap<String, Parked>()
+    private fun isHeld(root: View) = held.values.any { it.root === root }
 
     /** Pages lent to the sheet's platform views (the spec's §9), by WebView: where each goes back to. */
     private val lent = HashMap<WebView, PageSlot>()
@@ -219,6 +224,7 @@ internal class AndroidUiHost(
             parkedPages.remove(root)
             forceOut(root, owner)
         }
+        held.remove(plugin.absolutePath)?.let { forceOut(it.root, it.owner) }
         val windows = kept.take(plugin)
         windows.forEach { forceOut(it.root, it.owner) }
         if (windows.isNotEmpty()) popups?.kept(plugin, emptyList(), null)
@@ -337,27 +343,52 @@ internal class AndroidUiHost(
             is Sorting.Later -> {
                 // Hidden still (alpha 0, untouchable): its page keeps loading while its call decides.
                 parkedPages[root] = owner
-                main.postDelayed({ sortPage(root, params, owner, popups) }, sorted.afterMs)
+                main.postDelayed({ sortPage(root, params, owner, popups, unseen) }, sorted.afterMs)
             }
+            Sorting.Hold -> {}
         }
     }
 
     /** A background window holding a page, parked [Sorting.Later]: taken into its screen if one opened, else sorted again. */
-    private fun sortPage(root: View, params: WindowManager.LayoutParams, owner: WindowOwners.Owner, popups: Popups) {
+    private fun sortPage(root: View, params: WindowManager.LayoutParams, owner: WindowOwners.Owner, popups: Popups, unseen: Boolean) {
         if (parkedPages.remove(root) == null) return
         val plugin = owner.plugin
         screens[plugin.absolutePath]?.takeUnless { it.session.ended }?.let { screen ->
             take(root, params, screen.session, owner)
             return
         }
-        if (popups.sortPage(plugin) == Sorting.Drop) drop(root, owner, popups) else keep(root, params, owner, popups)
+        // One its extension made invisible is no check a person could pass.
+        val check = !unseen && looksLikeCheck(UiTree(NodeIds()).wordsOf(root) + root.pageTitles())
+        when (popups.sortPage(plugin, check)) {
+            Sorting.Hold -> { held[plugin.absolutePath] = Parked(root, params, owner); popups.held(plugin) }
+            Sorting.Drop -> drop(root, owner, popups, check)
+            else -> keep(root, params, owner, popups)
+        }
+    }
+
+    override suspend fun openHeld(session: UiSession, plugin: File): Boolean = withContext(Dispatchers.Main.immediate) {
+        val window = held.remove(plugin.absolutePath) ?: return@withContext false
+        showNow(window.root, window.params, plugin, session)
+        true
+    }
+
+    override suspend fun dropHeld(plugin: File): Boolean = withContext(Dispatchers.Main.immediate) {
+        val window = held.remove(plugin.absolutePath) ?: return@withContext false
+        cancel(window.root, window.owner)
+        true
+    }
+
+    private fun View.pageTitles(): List<String> = when (this) {
+        is WebView -> listOfNotNull(title)
+        is ViewGroup -> (0 until childCount).flatMap { getChildAt(it).pageTitles() }
+        else -> emptyList()
     }
 
     /** A page a call of its extension waits on: cancelled as if closed, so the call goes on. */
-    private fun drop(root: View, owner: WindowOwners.Owner, popups: Popups) {
+    private fun drop(root: View, owner: WindowOwners.Owner, popups: Popups, check: Boolean = false) {
         Log.i("cs3", "${owner.plugin.name}'s background window with a page in it, which a call waits on, closes, as if closed")
         cancel(root, owner)
-        popups.dropped(owner.plugin, "page")
+        popups.dropped(owner.plugin, if (check) "check" else "page")
     }
 
     /** Kept out of sight for the extension's Support button, titled by its first words. */
@@ -420,7 +451,7 @@ internal class AndroidUiHost(
     override fun updating(root: View, params: WindowManager.LayoutParams) {
         // An extension making its window visible or focusable again (for a field, say) would show it, or take
         // SkyStream's keyboard: hidden again, whether it's a screen's, waiting to be sorted, or kept.
-        if ((root in sorting || root in parkedPages || kept.find { it.root === root } != null) && !Hiding.isHidden(params)) asked[root] = WindowManager.LayoutParams().apply { copyFrom(params) }
+        if ((root in sorting || root in parkedPages || isHeld(root) || kept.find { it.root === root } != null) && !Hiding.isHidden(params)) asked[root] = WindowManager.LayoutParams().apply { copyFrom(params) }
         captured.firstOrNull { it.root === root }?.let { window ->
             Hiding.hide(params)
             window.params = params
@@ -428,6 +459,7 @@ internal class AndroidUiHost(
         }
         if (root in sorting) Hiding.hide(params)
         if (root in parkedPages) Hiding.hide(params)
+        held.values.firstOrNull { it.root === root }?.let { Hiding.hide(params); it.params = params }
         kept.find { it.root === root }?.let { parked ->
             Hiding.hide(params)
             parked.params = params
@@ -438,6 +470,8 @@ internal class AndroidUiHost(
         sorting.remove(root)
         parkedPages.remove(root)
         asked.remove(root)
+        // A held check its extension closed by itself: the site let it through.
+        held.entries.firstOrNull { it.value.root === root }?.let { (path, _) -> held.remove(path); main.post { popups?.heldGone(File(path)) } }
         native.entries.firstOrNull { it.value.roots.remove(root) }?.let { (path, n) ->
             main.postDelayed({ if (n.roots.isEmpty() && native[path] === n) { native.remove(path); n.session?.end("closed") } }, END_GRACE_MS)
         }
@@ -464,7 +498,7 @@ internal class AndroidUiHost(
                     val root = window.decorView
                     // Started again (the app came back from the background): taken in, being sorted, or kept
                     // already. A kept one sorted again would replace itself, its same words dismissing it.
-                    if (captured.any { it.root === root } || root in sorting || root in parkedPages || kept.find { it.root === root } != null) return
+                    if (captured.any { it.root === root } || root in sorting || root in parkedPages || isHeld(root) || kept.find { it.root === root } != null) return
                     val params = window.attributes
                     adding(root, params)
                     // Taken in, or hidden to be sorted: it takes the hidden parameters before its first frame.

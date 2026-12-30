@@ -67,6 +67,8 @@ sealed interface LinkIs {
     class OfDirectory(val url: String, val lists: Int, val inUse: Boolean) : LinkIs
     /** A shared set, a party, a sync code or a friend's: asked about as such links are. */
     class OfLink(val raw: String) : LinkIs
+    /** A Kotatsu plugin in a form that can't be opened here; [alike] where Gekkoushi's has most of the same sites. */
+    class Unopened(val alike: Boolean) : LinkIs
     class Unknown(val why: String) : LinkIs
 }
 
@@ -119,6 +121,7 @@ fun takesOf(f: LinkIs): Takes? = when (f) {
     is LinkIs.OfMusic -> Takes.Music
     is LinkIs.OfPlaylist -> Takes.Live
     is LinkIs.OfSite -> if (f.box) Takes.TvBox else Takes.Websites
+    is LinkIs.Unopened -> Takes.Kotatsu
     else -> null
 }
 
@@ -146,7 +149,7 @@ suspend fun Store.whatIs(input: String): LinkIs = withTimeoutOrNull(60_000) { wi
 /** What a link opened from outside brings: read as typed would be, those it names ticked. */
 suspend fun Store.whatIs(l: Link): LinkIs = withTimeoutOrNull(60_000) { withContext(Dispatchers.Default) {
     when (l.gives) {
-        Gives.List -> placesOf(l.address).firstNotNullOfOrNull { asList(it, l) } ?: LinkIs.Unknown(tr("That link is not a list of extensions"))
+        Gives.List -> KotatsuParts.unopened(l.address)?.let { LinkIs.Unopened(it) } ?: placesOf(l.address).firstNotNullOfOrNull { asList(it, l) } ?: LinkIs.Unknown(tr("That link is not a list of extensions"))
         Gives.Addon -> asAddon(l.address) ?: LinkIs.Unknown(tr("That address is not a Stremio add-on"))
         Gives.Nuvio -> asNuvio(l.address) ?: LinkIs.Unknown(tr("That address is not a Nuvio list"))
         Gives.Music -> asMusic(l.address) ?: LinkIs.Unknown(tr("That isn't a list of music sources"))
@@ -194,6 +197,7 @@ private suspend fun Store.read(t: String): LinkIs {
         return places.distinct().firstNotNullOfOrNull { asList(it) } ?: places.distinct().firstNotNullOfOrNull { asDirectory(it) } ?: LinkIs.Unknown(shortsBlocked(places) ?: tr("No list by the code “{1}”", t))
     }
     val a = listAddresses(t).firstOrNull() ?: return LinkIs.Unknown(tr("That link isn't one Streamlah knows"))
+    KotatsuParts.unopened(t)?.let { return LinkIs.Unopened(it) }
     // Read by its address alone: a Kotatsu plugin, a Mihon (or Aidoku) list.
     // An index.min.json's newer index.pb first, else itself: many lists have only the one.
     if (KotatsuParts.isPlugin(a) || isMangaList(a)) return placesOf(t).firstNotNullOfOrNull { asList(it) } ?: LinkIs.Unknown(tr("That link is not a list of extensions"))
@@ -202,7 +206,7 @@ private suspend fun Store.read(t: String): LinkIs {
         val raw = "https://raw.githubusercontent.com/$owner/$name"
         val jar = runCatching { kotatsuAddress(t) }.getOrNull()?.takeIf { it != t }
         val tries = listOfNotNull(jar, "$raw/main/repo.json", "$raw/master/repo.json", /* IReader's, its older one still in repo. */ "$raw/repov2/index.min.json", "$raw/repo/index.pb", "$raw/repo/index.json", "$raw/repo/index.min.json", "$raw/main/index.min.json", "$raw/main/manifest.json", "$raw/main/plugins.min.json", "$raw/main/modules.json")
-        return tries.firstNotNullOfOrNull { asList(it) } ?: LinkIs.Unknown(tr("No list was found in that repository"))
+        return tries.firstNotNullOfOrNull { asList(it) } ?: /* Mornye's. */ asMusic("$raw/main/registry.json") ?: LinkIs.Unknown(tr("No list was found in that repository"))
     }
     // One of the services TVBox links name, by its own API's address: such a source of one.
     if (websites.can && TvBox.apiAddress(a) != null) websiteAddress(a)?.let { return LinkIs.OfSite(it, websites.has(it, true), box = true) }
@@ -354,7 +358,7 @@ private fun ColumnScope.BoxField(a: Adding, text: TextFieldState, field: FocusRe
         }
     }) { if (goes) read(t) }
     when {
-        t.isEmpty() -> Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) { Understands(null, false); Popular(nav, close) }
+        t.isEmpty() -> Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) { Understands(null, false); OwnFilesCard(nav, close); Popular(nav, close) }
         link || reading -> Understands(lit ?: guessed(t), lit != null)
         else -> Results(t, a, nav, read, close)
     }
@@ -585,6 +589,7 @@ private fun ColumnScope.OtherCard(f: LinkIs, a: Adding, nav: Nav, onLook: (Strin
         if (busy) Row(Modifier.padding(horizontal = 20.dp).height(48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Busy() }
         else Button(text, icon, Look.Primary, Modifier.padding(horizontal = 20.dp).fillMaxWidth().focusRequester(main)) { go(run) }
     }
+    @Composable fun Another() = Button(tr("Try another link"), null, Look.Primary, Modifier.padding(horizontal = 20.dp).fillMaxWidth().focusRequester(main)) { if (a.link != null || a.given != null) onClose() else nav.adding = a.copy(n = a.n + 1) }
     when (f) {
         is LinkIs.OfAddon -> {
             val x = f.addon
@@ -630,16 +635,24 @@ private fun ColumnScope.OtherCard(f: LinkIs, a: Adding, nav: Nav, onLook: (Strin
             Txt(tr("Streamlah can look for its search, rows, episodes and video. Where it finds them, the site is a source like any other; where not, it opens in the app's browser."), type.body, Modifier.padding(horizontal = 24.dp), 5)
             Main(if (f.had) tr("Look at it again") else tr("Look at this site"), Icons.globe) { onLook(f.url) }
         }
+        is LinkIs.Unopened -> {
+            val other = f.alike && store.opensHere(Kind.Kotatsu)
+            Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
+                Txt(tr("Not supported yet"), type.title)
+                for (s in KotatsuParts.unopenedWhy(other)) Txt(s, type.body, maxLines = 4)
+            }
+            if (other) Main(tr("Show Gekkoushi"), Icons.forward) { nav.adding = Adding(a.media, KotatsuParts.GEKKOUSHI) } else Another()
+        }
         is LinkIs.Unknown -> {
             Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
                 Txt(tr("Nothing to add"), type.title)
                 Txt(f.why, type.body, maxLines = 4)
             }
-            Button(tr("Try another link"), null, Look.Primary, Modifier.padding(horizontal = 20.dp).fillMaxWidth().focusRequester(main)) { if (a.link != null || a.given != null) onClose() else nav.adding = a.copy(n = a.n + 1) }
+            Another()
         }
         else -> {}
     }
-    if (!busy && f !is LinkIs.Unknown) Button(tr("Not now"), modifier = Modifier.padding(horizontal = 20.dp).fillMaxWidth()) { onClose() }
+    if (!busy && f !is LinkIs.Unknown && !(f is LinkIs.Unopened && !(f.alike && store.opensHere(Kind.Kotatsu)))) Button(tr("Not now"), modifier = Modifier.padding(horizontal = 20.dp).fillMaxWidth()) { onClose() }
 }
 
 /** An add-on's sources, said in [Adding.placing] by its address after this. */

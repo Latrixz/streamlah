@@ -33,6 +33,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Share to "Open a shared set",
     Part.Remote to "Allow phones to control this screen", Part.Remote to "Ask before a phone replaces what is playing", Part.Remote to "Add the extension a title needs", Part.Remote to "Add a phone",
     Part.Remote to "Take what plays on a screen", Part.Remote to "Phones", Part.Remote to "Your screens", Part.Remote to "Add a TV or computer",
+    Part.Remote to "Keys of the remote", Part.Remote to "Buzz as a key is pressed", Part.Remote to "Click as a key is pressed", Part.Remote to "Volume keys set the screen's volume",
     Part.Live to "Playlists",
     Part.Live to "Free channels by country",
     Part.Live to "From a file",
@@ -40,6 +41,9 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Live to "Live TV from your servers",
     Part.Live to "Guide",
     Part.Live to "Programme guide",
+    Part.Live to "Changing channels",
+    Part.Live to "Change channels like a TV",
+    Part.Live to "Channel numbers",
     Part.Live to "Your groups",
     Part.Live to "New group",
     Part.Live to "On Home",
@@ -61,6 +65,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Watching to "Suggest titles while I type",
     Part.Watching to "Clear my searches",
     Part.Watching to "Show on Discord",
+    Part.Backup to "Books in the backup",
     Part.Backup to "Password",
     Part.Backup to "Back up",
     Part.Backup to "Restore",
@@ -100,6 +105,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Appearance to "Say where a title continues",
     Part.Appearance to "Tags on posters",
     Part.Appearance to "Scores on posters",
+    Part.Appearance to "Watched titles",
     Part.Appearance to "Tags from a title's full name",
     Part.Appearance to "Sharper posters",
     Part.Appearance to "Channels in circles",
@@ -139,8 +145,11 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.TitlePage to "Trailer's language",
     Part.TitlePage to "A dubbed clip where there's no trailer",
     Part.HomeRows to "Out today in the banner",
+    Part.HomeRows to "My list",
     Part.HomeRows to "For you",
     Part.HomeRows to "Suggest titles for me",
+    Part.HomeRows to "Rate what you watched",
+    Part.HomeRows to "Titles you like",
     Part.HomeRows to "Not interested",
     Part.HomeRows to "Start over",
     Part.Tabs to "Home layout",
@@ -164,6 +173,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Novels to "Paragraph spacing",
     Part.Novels to "Paper",
     Part.Novels to "Letters",
+    Part.Novels to "Font file",
     Part.Novels to "Column width",
     Part.Novels to "Side margins",
     Part.Novels to "Top and bottom margins",
@@ -197,7 +207,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Downloads to "Only over Wi-Fi",
     Part.Downloads to "Size",
     Part.Downloads to "At once",
-    Part.Downloads to "Parts at once",
+    Part.Downloads to "Connections per download",
     Part.Downloads to "Remove what is watched",
     Part.Downloads to "Keep the next ones ready",
     Part.Downloads to "Download new chapters",
@@ -208,6 +218,9 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Downloads to "Music",
     Part.Downloads to "Songs from your other devices",
     Part.Downloads to "Browser downloads in Music",
+    Part.Downloads to "Add new songs by itself",
+    Part.Downloads to "Folders to look in",
+    Part.Downloads to "Songs you removed",
     Part.Downloads to "Kept downloaded",
     Part.Services to "Subtitles",
     Part.Services to "Find online",
@@ -252,10 +265,12 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Space to "Move extensions in",
     Part.Space to "Move NSFW titles in",
     Part.Space to "Move them in by themselves",
+    Part.Space to "Move other titles out",
     Part.Space to "Remove this private space",
     Part.Space to "How it works",
     Part.Player to "When it starts",
     Part.Player to "Play the next episode by itself",
+    Part.Player to "Start videos paused",
     Part.Player to "Skip filler episodes",
     Part.Player to "Ask if I'm still watching",
     Part.Player to "Speed videos start at",
@@ -276,6 +291,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Previous and next buttons",
     Part.Player to "Names on the buttons",
     Part.Player to "Size of the controls",
+    Part.Player to "Torrent details",
     Part.Player to "Behind the controls",
     Part.Player to "Shading behind the controls",
     Part.Player to "Darkness",
@@ -284,7 +300,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Hold for twice the speed",
     Part.Player to "Show the picture's size",
     Part.Player to "Previews on the timeline",
-    Part.Player to "Picture while it opens",
+    Part.Player to "While a video opens",
     Part.Player to "Streams while it opens",
     Part.Player to "Stream names as given",
     Part.Player to "Details while paused",
@@ -307,6 +323,9 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Finding streams",
     Part.Player to "Ask for streams early",
     Part.Player to "Look in other sources",
+    Part.Player to "Use others' wrong film reports",
+    Part.Player to "Send my wrong film reports",
+    Part.Player to "Take back my reports",
     Part.Player to "Other sources at once",
     Part.Player to "Look on the page when a source finds nothing",
     Part.Player to "Wait for each stream",
@@ -420,6 +439,8 @@ val settingsAlso = mapOf("Built-in player" to listOf("mpv", "ExoPlayer"), "Model
 val notTvSettings = setOf("Snow at Christmas", "App icon")
 /** Lines only a TV has: not offered by search elsewhere. */
 val tvOnlySettings = setOf("Names of round buttons")
+/** Lines only a TV and a computer have, for their remote and keyboard. */
+val keysOnlySettings = setOf("Changing channels", "Change channels like a TV", "Channel numbers")
 /** Lines only from 1 to 25 December ([snowSeason]): not offered by search the rest of the year, as they aren't there. */
 val christmasSettings = setOf("Snow at Christmas", "Christmas touches")
 /** Player's lines only a touch screen has (its Touch tab). */
@@ -430,13 +451,19 @@ val frontSettings = mapOf("Ask who's watching at the start" to listOf("profile")
 /** Whether a page has this line now: some come only with what is chosen above them, and search doesn't offer what isn't there. */
 fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean { val p = store.prefs; return when (part to name) {
     Part.Appearance to "Glass effect" -> p.room != Room.Glass
+    Part.Player to "Torrent details" -> store.torrents.withPeers
     Part.Player to "Show as it starts" -> p.startRating
+    Part.Player to "Streams while it opens" -> p.orders.openingArt
     Part.Player to "Show details after" -> p.pauseDetails
     Part.Appearance to "Keys on the Search page" -> Lite.on
     Part.Appearance to "Categories on Home" -> Lite.on && p.categories
     Part.Appearance to "Home style", Part.HomeRows to "Out today in the banner" -> !Lite.on
+    Part.Downloads to "Add new songs by itself", Part.Downloads to "Folders to look in" -> store.ownSongs.files != null
+    Part.Downloads to "Songs you removed" -> store.ownSongs.files != null && store.ownSongs.kept.removed.isNotEmpty()
+    Part.Backup to "Books in the backup" -> store.ownBooks.books.isNotEmpty()
     Part.Player to "Video cache" -> store.platform.videoCache != null
     Part.Player to "Clear video cache" -> store.platform.videoCache != null && p.videoCacheMb(store.platform.isTv) > 0
+    Part.Live to "Channel numbers" -> store.surfs
     Part.Player to "Darkness" -> p.controlShade == Shade.Own
     Part.Player to "Streams in other languages or qualities" -> mineOf(p) != null
     Part.Player to "Intro and openings", Part.Player to "Recap", Part.Player to "Credits and endings" -> p.skips
@@ -449,14 +476,15 @@ fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean
     Part.Manga to "Tint strength" -> p.reader.tint != PageTint.None
     Part.Manga to "Translation", Part.Manga to "Translate into", Part.Manga to "Translate with" -> store.platform.readsPictures
     Part.Services to "Translation style" -> ownAiOf(p, store.saved.keys) != null
-    Part.Space to "Locking", Part.Space to "What's in it", Part.Space to "Only in this space", Part.Space to "Speed videos start at", Part.Space to "Move NSFW titles in", Part.Space to "Move them in by themselves" -> store.space != null
+    Part.Space to "Locking", Part.Space to "What's in it", Part.Space to "Only in this space", Part.Space to "Speed videos start at", Part.Space to "Move NSFW titles in", Part.Space to "Move them in by themselves", Part.Space to "Move other titles out" -> store.space != null
     Part.Space to "Secure DNS" -> store.space != null && store.platform.hasDns
     Part.Downloads to "Moving downloads" -> store.downloads.moving != null
     // A TV's or computer's lines of the phone remote, and a phone's.
     Part.Remote to "Allow phones to control this screen" -> store.remoteHost.can
     Part.Remote to "Ask before a phone replaces what is playing", Part.Remote to "Add a phone" -> store.remoteHost.can && store.remoteHost.kept.on
     Part.Remote to "Add the extension a title needs" -> !store.remoteHost.can || store.remoteHost.kept.on
-    Part.Remote to "Take what plays on a screen" -> !store.remoteHost.can
+    Part.Remote to "Take what plays on a screen", Part.Remote to "Keys of the remote", Part.Remote to "Buzz as a key is pressed", Part.Remote to "Click as a key is pressed" -> !store.remoteHost.can
+    Part.Remote to "Volume keys set the screen's volume" -> !store.remoteHost.can && store.platform.volumeKeys
     Part.Remote to "Phones" -> store.remoteHost.can && store.remoteHost.kept.on && store.remoteHost.list.isNotEmpty()
     Part.Remote to "Your screens" -> !store.remoteHost.can && store.remote.rows.isNotEmpty()
     Part.Remote to "Add a TV or computer" -> !store.remoteHost.can

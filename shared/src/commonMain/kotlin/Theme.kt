@@ -57,6 +57,8 @@ object Ink {
     /** Another theme as glass: its cards white let through, the lights beneath showing. */
     private val frost get() = frosted && !isGlass && !solid
     val raised get() = when { frost -> Color.White.copy(alpha = if (light) .55f else .11f); solid && isGlass -> panelColour; else -> pal.raised }
+    /** [raised] fainter by [k]: of its own see-through, as [lineAt] (glass's white at 11% made 50% was a milky grey under white words: Discord, Filters' open line). */
+    fun raisedAt(k: Float) = raised.let { it.copy(alpha = it.alpha * k) }
     /** Over a page: never see-through. */
     val panel get() = panelColour
     val glass get() = (isGlass || frosted) && !solid

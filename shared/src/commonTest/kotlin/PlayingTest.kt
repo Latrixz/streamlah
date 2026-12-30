@@ -228,6 +228,22 @@ class PlayingTest {
         assertEquals(listOf("Hindi"), soundLanguages(Prefs(audio = "Vega movies 5.1", audioToo = "Hindi")))
     }
 
+    /** Settings, Player, Sound: once for first, another for second, also after a track without a language was picked in the player (Du5ht, Discord). */
+    @Test fun soundTapped() {
+        fun after(p: Prefs, vararg taps: String) = taps.fold(p, ::soundTapped).let { it.audio to it.audioToo }
+        for (p in listOf(Prefs(), Prefs(audio = "Track 1"))) {
+            assertEquals("Hindi" to null, after(p, "Hindi"))
+            assertEquals("Hindi" to "English", after(p, "Hindi", "English"))
+            assertEquals("Hindi" to "Malay", after(p, "Hindi", "English", "Malay"))
+            assertEquals("English" to null, after(p, "Hindi", "English", "Hindi"))
+            assertEquals("Hindi" to null, after(p, "Hindi", "English", "English"))
+        }
+        // As it was left by the fault: the one shown as 1st is kept as the first.
+        assertEquals("Hindi" to "English", after(Prefs(audio = "Track 1", audioToo = "Hindi"), "English"))
+        assertEquals("English 2" to "Tamil", after(Prefs(audio = "English 2"), "Tamil"))
+        assertEquals(null to null, after(Prefs(audio = "English 2", audioToo = "English"), "English"))
+    }
+
     /** "None of the streams had the sound in a language you chose" isn't said of one the person takes streams in (Neko Daioh, Discord). */
     @Test fun soundMissing() {
         val tracks = listOf(t("Hindi", "hi"), t("Japanese", "ja"))

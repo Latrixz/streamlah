@@ -64,7 +64,7 @@ class ReaderLooksTest {
     }
 
     private fun shot(name: String, kind: String, reading: Reading, chapters: Int = 1, lang: String = "en", phone: Boolean = false, look: (ReaderLook) -> ReaderLook = { it },
-                     words: List<PageWords>? = null, stuck: Boolean = false, lateOne: String? = null, more: ComposeUiTest.(Nav) -> Unit = {}) = runComposeUiTest {
+                     words: List<PageWords>? = null, stuck: Boolean = false, lateOne: String? = null, light: Boolean = true, more: ComposeUiTest.(Nav) -> Unit = {}) = runComposeUiTest {
         val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)).also { it.words = words; it.stuck = stuck; it.lateOne = lateOne; shown = it }
         val store = Store(fake, scope); val nav = Nav()
         runBlocking {
@@ -74,7 +74,7 @@ class ReaderLooksTest {
             Lang.use(lang)
         }
         val t = Title("Damn Reincarnation", "/s", "asura/Asura Scans", type = "Manga")
-        store.setPrefs { it.copy(readingOf = mapOf(t.key to reading), reader = look(it.reader), mangaTranslate = words != null, translateTo = "fr") }
+        store.setPrefs { it.copy(readingOf = mapOf(t.key to reading), reader = look(it.reader), mangaTranslate = words != null, translateTo = "fr", graphics = if (light) it.graphics else Graphics.Full) }
         // Translated afresh: none kept from a run before.
         pagesDir.walk().filter { it.name.endsWith(".words.json") || it.name.endsWith(".said.json") }.forEach { it.delete() }
         val chapters = (1..chapters).map { n -> Episode("Chapter $n", null, n, JsonPrimitive(kind).toString().let { if (n == 1) """{"url":$it}""" else """{"url":$it,"n":$n}""" }, null, null, null) }
@@ -84,6 +84,23 @@ class ReaderLooksTest {
         repeat(10) { Thread.sleep(100); waitForIdle() }
         snap(name)
         runBlocking { Lang.use("en") }
+    }
+
+    /** A chapter open in a private space that locks under it (the app put away, or closed as it was: Neko Daioh, Discord) isn't in the profile's Keep watching, neither as its page is kept nor as it closes. */
+    @Test fun spaceLocksUnderAChapter() = runComposeUiTest {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope); val nav = Nav()
+        val t = Title("Damn Reincarnation", "/s", "asura/Asura Scans", type = "Manga"); val chapter = Episode("Chapter 1", null, 1, """{"url":"m"}""", null, null, null)
+        runBlocking {
+            store.start().join(); assertTrue(store.openSpace("hunter22", again = true))
+            store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        }
+        var up by mutableStateOf(true)
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides true) { Box(Modifier.size(1440.dp, 900.dp).background(Ink.base)) { if (up) ReaderScreen(remember { Screen.Read(t, listOf(chapter), 0, 0) }, nav) } } }
+        waitUntil(timeoutMillis = 15_000) { (store.saved.history.firstOrNull()?.positionMs ?: 0) > 0 }
+        runBlocking { store.lockSpace() }; assertTrue(store.space == null); assertEquals(emptyList(), store.saved.history.map { it.title.name })
+        repeat(12) { Thread.sleep(100); waitForIdle() }
+        up = false; waitForIdle()
+        assertEquals(emptyList(), store.saved.history.map { it.title.name }, "The space's chapter is in the profile's Keep watching"); assertTrue(store.saved.marks.isEmpty())
     }
 
     companion object {
@@ -167,6 +184,35 @@ class ReaderLooksTest {
         repeat(10) { Thread.sleep(100); waitForIdle() }; at(2)
         onRoot().performMouseInput { advanceEventTime(500); repeat(6) { scroll(-1.5f, ScrollWheel.Horizontal); advanceEventTime(20) } }
         repeat(10) { Thread.sleep(100); waitForIdle() }; at(1)
+    } }
+    /**
+     * A page turned curls over as the novel reader's (Lims, Discord): held mid-turn, for the picture, on a phone and in a wide window, one page and
+     * two, from the left and the right, in Arabic too; let go, the next is read, and it is that one a touch reaches (the page turned lay over it, unseen).
+     */
+    @Test fun pagesCurl() {
+        val white: (ReaderLook) -> ReaderLook = { it.copy(ground = PageGround.White) }
+        for ((name, way, phone) in listOf(Triple("phone", Reading.Pages, true), Triple("phone-right", Reading.Right, true), Triple("wide", Reading.Pages, false), Triple("wide-right", Reading.Right, false)))
+            for (lang in if (phone) listOf("en", "ar") else listOf("en")) for (dark in listOf(false, true)) shot("reader-curl-$name-$lang-$dark", "m", way, lang = lang, phone = phone, light = false, look = if (dark) { l -> l } else white) {
+                val root = onAllNodes(isRoot()).onFirst(); val by = if (way == Reading.Right) 1 else -1
+                root.performTouchInput { down(androidx.compose.ui.geometry.Offset(if (by < 0) width * .92f else width * .08f, height * .5f)); repeat(9) { moveBy(androidx.compose.ui.geometry.Offset(by * width * .05f, 0f)) } }; idle()
+                snap("reader-curl-$name-$lang-$dark-held")
+                root.performTouchInput { repeat(6) { moveBy(androidx.compose.ui.geometry.Offset(by * width * .05f, 0f)) }; up() }; idle()
+                // Two side by side: the first alone, then the second and third.
+                val now = if (phone) 2 else 3
+                assertTrue(onAllNodesWithText("$now / 4").fetchSemanticsNodes().isNotEmpty(), "$name $lang: at $now")
+                root.performTouchInput { click(center) }; mainClock.advanceTimeBy(400); idle()
+                onNodeWithTag("page-bar").assertExists()
+            }
+    }
+    /** Held along the bar, a page is seen before it is gone to (Lims, Discord): its picture and its number, one far ahead fetched for it, a webtoon's slice too; let go, it is gone to and the card is away. */
+    @Test fun barPreview() { for ((name, kind, way) in listOf(Triple("pages", "m", Reading.Pages), Triple("right", "m", Reading.Right), Triple("strip", "w", Reading.Strip))) for (phone in listOf(true, false)) shot("reader-bar-preview-$name-$phone", kind, way, phone = phone) {
+        val bar = onNodeWithTag("page-bar"); val to = if (way == Reading.Right) .34f else .66f
+        onNodeWithTag("page-card").assertDoesNotExist()
+        bar.performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(if (to > .5f) 30f else -30f, 0f)); moveTo(androidx.compose.ui.geometry.Offset(width * to, centerY)) }; idle(); idle()
+        onNodeWithTag("page-card").assertExists(); onNodeWithTag("page-card-picture", useUnmergedTree = true).assertExists(); onNodeWithText("3 / 4").assertExists()
+        snap("reader-bar-preview-$name-$phone-held")
+        bar.performTouchInput { up() }; idle()
+        onNodeWithTag("page-card").assertDoesNotExist(); onNodeWithText("Page 3 of 4").assertExists(); onNodeWithText("Back to page 1").assertExists()
     } }
     /** A wheel on a page shown whole turns it, one a notch. */
     @Test fun wheel() { if (System.getenv("MANGA_PAGES") != null) shot("reader-wheel", "m", Reading.Pages) {

@@ -22,8 +22,8 @@ class Struggle {
     companion object { const val SECONDS = 5 }
 }
 
-/** What to draw instead where this is more than the graphics chip draws in time: the small networks, then none. */
-fun Upscaling.lighter(): Upscaling = if (best) copy(best = false) else copy(on = false)
+/** What to draw instead where this is more than the graphics chip draws in time: the small networks, the least there is, then none. */
+fun Upscaling.lighter(): Upscaling = if (best) copy(best = false) else if (!least) copy(least = true) else copy(on = false)
 
 /** Upscalings lowered since the app opened: one the person chooses again all the same is left to them. */
 private val lowered = mutableSetOf<Upscaling>()
@@ -49,6 +49,7 @@ fun KeptSmooth(player: Player, type: String?, of: Any?) {
                 if (!lowered.add(up.copy(strength = 100))) continue
                 store.setPrefs { it.copy(upscale = it.upscale.lighter()) }
                 store.notice = if (up.best) tr("Best upscaling is too much for this device, so it's on Fast now. Change it in Video effects.")
+                    else if (!up.least) tr("Upscaling is too much for this device, so it's on Lightest now. Change it in Video effects.")
                     else tr("Upscaling is too much for this device, so it's off now. Turn it on again in Video effects.")
             } else if (player.height > 1088 && !told) { told = true; store.notice = tr("This video is too large for this device to play smoothly. Choose 1080p or less in Quality.") }
         }

@@ -48,6 +48,9 @@ internal class IosVideos(private val p: IosPlatform, private val kept: String, p
         DeviceList(folders, videos)
     }
 
+    /** The folders let in, each with where it is now; null where it can't be opened. */
+    suspend fun folders(): List<Pair<VideoFolder, String?>> = added().map { f -> val root = into(f)?.path; VideoFolder(f.id, f.name, root != null, own = true) to root }
+
     private var picking: NSObject? = null
     override fun addFolder(onAdded: (String?) -> Unit) {
         val from = topController() ?: return onAdded(null)

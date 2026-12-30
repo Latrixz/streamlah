@@ -1,5 +1,6 @@
 package com.streamlah
 
+import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -69,7 +70,7 @@ internal fun computerPlaces(os: String, home: File, own: File, chosen: List<Stri
 }
 
 /** The engine runs beside the app, as its own java process, so a source can't freeze the window. */
-class DesktopPlatform(private val dir: File, private val engineJars: File, private val scope: CoroutineScope) : Platform {
+class DesktopPlatform(private val dir: File, private val engineJars: File, private val scope: CoroutineScope) : Platform, LineFiles {
     override val isTv = false
     override val lowMemory = false
     // Anime4K: mpv draws it on the graphics chip, in an OpenGL context of its own (OffscreenGl), on a Mac, on Windows and on Linux.
@@ -85,13 +86,13 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         // Secure DNS: the app asks it through Java; the engine follows its file as it changes.
         if (DesktopDns.use(prefs.dns, prefs.dnsUrl) || !proxyTold) DesktopDns.write(File(dir, "engine/dns.txt"), prefs.dns)
         val to = proxyAt(prefs.proxy)
-        val relay = if (to == null && DesktopDns.on) runCatching { DnsRelay.start() }.getOrNull() else null
+        val relay = if (to?.socks == true || to == null && DesktopDns.on) runCatching { DnsRelay.start() }.getOrNull() else null
         if (proxyTold && to == Proxying.now && relay == Proxying.relay) return
-        val outside = Proxying.outside
+        val outside = Proxying.outside; val before = Proxying.now
         val was = proxyTold; proxyTold = true; Proxying.now = to; Proxying.relay = relay
         // The engine follows the file as it changes; the browser is started again with it, where it runs.
         Proxies.write(File(dir, "engine/proxy.txt"), to)
-        if (was && outside != Proxying.outside) web.proxyChanged()
+        if (was && (outside != Proxying.outside || to != before)) web.proxyChanged()
     }
     private var proxyTold = false
     override val hasDns = true
@@ -167,6 +168,9 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun signIn(name: String, url: String, back: String) = browsing.signIn(name, url, back)
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = openSocket(http, url, onText, onEnd)
     override fun openDoor(answer: suspend (String) -> String?) = openNearDoor(answer)
+    override fun openFilesDoor(port: Int, answer: suspend (String) -> ByteArray?) = openFilesDoorAt(port, answer)
+    override fun lanAddress() = lanHere()
+    override suspend fun appendBytes(path: String, bytes: ByteArray) = appendTo(path, bytes)
     override val deviceName = System.getProperty("os.name").let { if (it.startsWith("Mac")) "Mac" else if (it.startsWith("Win")) "Windows" else "Linux" } + " · Streamlah"
     override suspend fun unzip(bytes: ByteArray, size: Int, wanted: (String) -> Boolean) = withContext(Dispatchers.IO) {
         val out = ArrayList<Pair<String, ByteArray>>()
@@ -263,8 +267,8 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private val saver by lazy { Saver(http) { null } }
     override val caster: Caster? by lazy { DesktopCaster(CastRelay { saver.clientFor(it) }) }
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
-    override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
-    override suspend fun listHeights(stream: Stream) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.heights(relay(stream.url, h, stream.url) ?: stream.url, h) }
+    override suspend fun keptSize(stream: Stream, most: Int, wants: (String, String) -> Boolean) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most, wants) }
+    override suspend fun listInside(stream: Stream) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.inside(relay(stream.url, h, stream.url) ?: stream.url, h) }
     override suspend fun pace(stream: Stream, most: Int, bytes: Long) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.pace(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most, bytes) }
     override suspend fun streamHead(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.head(relay(stream.url, h, stream.url) ?: stream.url, h, most) }
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T) = fileAt(path, use)
@@ -281,7 +285,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).deleteRecursively() } }
     override suspend fun joinSaved(path: String, name: String) = withContext(Dispatchers.IO) { joinKept(java.io.File(path).parentFile, name)?.path }
     override suspend fun filesIn(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles().orEmpty().filter { it.isFile }.map { it.path } }
-    override suspend fun filesUnder(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).let { root -> root.walkTopDown().maxDepth(6).onFail { _, _ -> }.filter { it.isFile }.map { FoundFile(it.path, it.length(), it.lastModified()) }.toList() } }
+    override suspend fun filesUnder(dir: String) = withContext(Dispatchers.IO) { filesOf(java.io.File(dir)) }
     override suspend fun moveFile(from: String, to: String) = withContext(Dispatchers.IO) { runCatching { File(to).parentFile?.mkdirs(); java.nio.file.Files.move(File(from).toPath(), File(to).toPath()); true }.getOrDefault(false) }
     override suspend fun copyTree(from: String, to: String, told: (Long) -> Unit): Boolean = withContext(Dispatchers.IO) {
         val src = java.io.File(from); val dst = java.io.File(to)
@@ -302,6 +306,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun deleteIfEmpty(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).let { if (it.isDirectory && it.list().isNullOrEmpty()) it.delete() } } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
     override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
+    override suspend fun fileOpens(path: String) = withContext(Dispatchers.IO) { runCatching { java.io.File(path).inputStream().use { it.read() >= 0 } }.getOrDefault(false) }
     override fun folderThere(path: String) = java.io.File(path).isDirectory
     // A download's folder is made as it begins; a place only offered (in Downloads, Videos) isn't until something is kept in it: the nearest folder there is tells.
     override fun freeBytes(path: String) = runCatching { File(path).let { f -> if (places().none { it.path == path }) f.mkdirs(); generateSequence(f.absoluteFile) { it.parentFile }.first { it.isDirectory }.usableSpace } }.getOrDefault(-1L)
@@ -342,7 +347,13 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         val videos = if (os.startsWith("Mac")) File(home, "Movies") else if (os.startsWith("Win")) File(System.getenv("USERPROFILE") ?: home.path, "Videos") else File(home, "Videos")
         DesktopVideos(this, videos, File(dir, "device-folders.txt"), scope) { told -> javax.swing.SwingUtilities.invokeLater { told(askFolder(tr("Add a folder"))) } }
     }
-    @Composable override fun takesFolders(onDrop: (List<String>) -> Unit) = foldersDropped(onDrop)
+    @Composable override fun takesFolders(onDrop: (List<String>) -> Unit) = foldersDropped(onDrop = onDrop)
+    @Composable override fun takesFiles(onDrop: (List<String>) -> Unit) = foldersDropped(any = true, onDrop)
+    override val songFiles: SongFiles? by lazy {
+        val home = File(if (System.getProperty("os.name").orEmpty().startsWith("Win")) System.getenv("USERPROFILE") ?: System.getProperty("user.home") else System.getProperty("user.home"))
+        DesktopSongs(this, File(home, "Music"), DesktopVideos(this, File(home, "Music"), File(dir, "song-folders.txt"), scope) { told -> javax.swing.SwingUtilities.invokeLater { told(askFolder(tr("Add a folder"))) } },
+            File(home, "Music/Music").takeIf { System.getProperty("os.name").orEmpty().startsWith("Mac") })
+    }
     override fun pickFolder(onPicked: (KeepPlace?) -> Unit): Boolean {
         javax.swing.SwingUtilities.invokeLater {
             val f = askFolder(tr("Choose another folder"))
@@ -407,10 +418,19 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun dataPath(name: String): String = File(dir, name).path
     override suspend fun read(name: String) = withContext(Dispatchers.IO) { File(dir, name).takeIf { it.exists() }?.readText() }
     override suspend fun write(name: String, text: String) = withContext(Dispatchers.IO) { synchronized(writing) {
-        dir.mkdirs(); val t = File(dir, "$name.tmp"); t.parentFile?.mkdirs(); if (goesThrough(name)) t.writeThrough(text.encodeToByteArray()) else t.writeText(text)
+        dir.mkdirs(); val t = File(dir, "$name.tmp"); t.parentFile?.mkdirs(); if (goesThrough(name)) t.writeThrough(text) else t.writeText(text)
+        inPlace(t, name)
+    } }
+    override suspend fun <T> readLines(name: String, take: (Sequence<String>) -> T): T? = withContext(Dispatchers.IO) { linesOf(File(dir, name), take) }
+    // A long one keeps only its own file's writers waiting, not every other's.
+    override suspend fun writeLines(name: String, lines: Sequence<String>) = withContext(Dispatchers.IO) { val to = File(dir, name); oneWriter(to) {
+        val t = File(dir, "$name.tmp"); t.parentFile?.mkdirs(); t.writeLines(lines, goesThrough(name))
+        inPlace(t, name)
+    } }
+    private fun inPlace(t: File, name: String) {
         // Renaming can't replace a file on Windows, and something there may be looking at it for a moment.
         for (n in 1..6) try { java.nio.file.Files.move(t.toPath(), File(dir, name).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE); break } catch (e: IOException) { if (n == 6) System.err.println("Not saved: $name: $e") else Thread.sleep(60L * n) }
-    } }
+    }
     private val writing = Any()
     override fun now() = System.currentTimeMillis()
     // The icon: the window's (Windows' and Linux's taskbar) and the Mac's Dock, while it runs; the installed files keep Classic's.
@@ -728,7 +748,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
             d.setFilenameFilter { _, n -> n.substringAfterLast('.').lowercase() in setOf("srt", "ass", "ssa", "vtt", "ttml", "sub") }
             d.isVisible = true
             val f = d.file?.let { File(d.directory, it) }
-            if (f != null && f.isFile) onPicked(Subtitle(f.nameWithoutExtension.take(40), f.toURI().toString(), emptyMap(), f.extension.lowercase()))
+            if (f != null && f.isFile) onPicked(Subtitle(chosenSubtitleName(f.name), f.toURI().toString(), emptyMap(), f.extension.lowercase()))
         }
         return true
     }
@@ -751,6 +771,18 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
             d.isVisible = true
             val f = d.file?.let { File(d.directory, it) }
             if (f != null && f.isFile && f.length() in 1 until 200_000_000) { val b = f.readBytes(); scope.launch { onPicked(b) } }
+        }
+        return true
+    }
+    override fun textOf(bytes: ByteArray) = readText(bytes, null)
+    override fun pickFiles(ends: Set<String>, onPicked: (List<PickedFile>) -> Unit): Boolean {
+        javax.swing.SwingUtilities.invokeLater {
+            val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.LOAD)
+            d.isMultipleMode = true
+            d.setFilenameFilter { _, n -> ends.any { n.endsWith(it, true) } }
+            d.isVisible = true
+            val all = d.files.orEmpty().filter { it.isFile }.map { PickedFile(it.name, it.path, copy = false) }
+            if (all.isNotEmpty()) scope.launch { onPicked(all) }
         }
         return true
     }
@@ -778,14 +810,15 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     /** The folder files of a kind were last kept in or chosen from ([pickText]'s place), this computer's own; its first before there is one, or with it gone (a drive taken out). */
     internal fun placeOf(place: FilePlace?): File? = place?.let { p -> listOfNotNull(runCatching { File(dir, "places/${p.name}").readText() }.getOrNull(), p.first) }?.map(::File)?.firstOrNull { it.isDirectory }
     internal fun keepPlace(place: FilePlace?, file: File) { if (place != null) runCatching { File(dir, "places/${place.name}").apply { parentFile.mkdirs() }.writeText(file.absoluteFile.parent) } }
-    override fun saveFile(name: String, text: String, onFailed: () -> Unit, place: FilePlace?, onSaved: () -> Unit): Boolean {
+    override fun saveFiles(files: List<Pair<String, ByteArray>>, onFailed: () -> Unit, place: FilePlace?, onSaved: () -> Unit): Boolean {
+        val (name, bytes) = files.singleOrNull() ?: return false
         javax.swing.SwingUtilities.invokeLater {
             val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.SAVE)
             (placeOf(place) ?: File(System.getProperty("user.home"), "Downloads").takeIf { it.isDirectory })?.let { d.directory = it.path }
             d.file = name
             d.isVisible = true
             val f = d.file?.let { File(d.directory, it) }
-            if (f != null) { val done = runCatching { f.writeText(text) }.isSuccess; if (done) keepPlace(place, f); scope.launch { if (done) onSaved() else onFailed() } }
+            if (f != null) { val done = runCatching { f.writeBytes(bytes) }.isSuccess; if (done) keepPlace(place, f); scope.launch { if (done) onSaved() else onFailed() } }
         }
         return true
     }
@@ -832,11 +865,13 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     private var shown: MpvVideo? = null
     fun shownNow() = shown
     override fun lead(player: Player) { (player as? MpvVideo)?.let { shown = it } }
+    /** Compose has no key of a keyboard for Menu: its own number for it, as the app asks for [androidx.compose.ui.input.key.Key.Menu]. */
+    internal fun keyCodeOf(key: RemoteKey): Int? = when (key) { RemoteKey.Up -> java.awt.event.KeyEvent.VK_UP; RemoteKey.Down -> java.awt.event.KeyEvent.VK_DOWN; RemoteKey.Left -> java.awt.event.KeyEvent.VK_LEFT; RemoteKey.Right -> java.awt.event.KeyEvent.VK_RIGHT
+        RemoteKey.Ok -> java.awt.event.KeyEvent.VK_ENTER; RemoteKey.Menu -> androidx.compose.ui.input.key.Key.Menu.nativeKeyCode; else -> null }
     override fun press(key: RemoteKey) {
         val w = window ?: return
         if (key == RemoteKey.Back) { back(); return }
-        val code = when (key) { RemoteKey.Up -> java.awt.event.KeyEvent.VK_UP; RemoteKey.Down -> java.awt.event.KeyEvent.VK_DOWN; RemoteKey.Left -> java.awt.event.KeyEvent.VK_LEFT; RemoteKey.Right -> java.awt.event.KeyEvent.VK_RIGHT
-            RemoteKey.Ok -> java.awt.event.KeyEvent.VK_ENTER; else -> return }
+        val code = keyCodeOf(key) ?: return
         java.awt.EventQueue.invokeLater {
             // To the window's own, though another app is in front: the person is on the sofa, not at the keyboard.
             val to = w.mostRecentFocusOwner ?: w; val m = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager(); val at = System.currentTimeMillis()
@@ -852,7 +887,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     // Always there, only its arrow changing: taken away as the mouse moved, it cut short what the mouse was dragging inside it (the torrent's card).
     override fun pointer(hidden: Boolean): Modifier = Modifier.pointerHoverIcon(if (hidden) noArrow else androidx.compose.ui.input.pointer.PointerIcon.Default)
     override fun nudgeBrightness(by: Float) = 1f
-    private val videoKeep by lazy { DesktopKeep(http, File(dir, "video-cache"), scope) }
+    private val videoKeep by lazy { desktopKeep(http, File(dir, "video-cache"), scope) }
     override val videoCache get() = videoKeep.rules
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.keeps = videoKeep; it.behindSecs = behind; shown = it } } }
     @Composable override fun rememberQuietPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.keeps = videoKeep; it.behindSecs = behind } } }
@@ -1100,8 +1135,7 @@ fun darkTitle(window: java.awt.Window) {
 /** A launcher started by the app is a launcher of its own: told otherwise (Linux), it runs as plain java and ignores its settings. */
 /**
  * The CloudStream engine's heap on a computer: a quarter of its memory, from 700 MB to 4 GB. Converting the biggest
- * methods takes about 2 GB (StreamPlay's invokeMovieBox, Dex2Jar.Memory: within 60% of the heap), and extensions judge
- * the device by it (StreamPlay, at 700 MB, a weak one that looks in fewer places at once). Idle, it gives memory back.
+ * methods takes about 2 GB (StreamPlay's invokeMovieBox, Dex2Jar.Memory: within 60% of the heap). Idle, it gives memory back.
  */
 internal fun engineHeapMb(computer: Long): Long = (computer / 4 shr 20).coerceIn(700, 4096)
 

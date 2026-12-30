@@ -36,6 +36,9 @@ internal class AndroidTube(private val activity: Activity, start: String, privat
         page.settings.allowFileAccess = false; page.settings.allowContentAccess = false; page.settings.setGeolocationEnabled(false)
         page.settings.setSupportMultipleWindows(true)
         page.setBackgroundColor(android.graphics.Color.BLACK)
+        // As tall as its place, said so: Compose lays a view that says nothing as one as tall as what it holds, whose page is told it has
+        // no height; YouTube then gives its video none, and only its sound and controls were there (genome, Discord).
+        page.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         page.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 if (!r.isForMainFrame) return false

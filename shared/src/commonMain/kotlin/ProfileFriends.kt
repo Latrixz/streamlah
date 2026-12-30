@@ -344,15 +344,15 @@ private fun Panel(name: String, content: @Composable ColumnScope.() -> Unit) =
 
 /** A field for a few lines of words, up to [ABOUT_MOST] letters. */
 @Composable
-private fun WordsField(text: TextFieldState, hint: String) {
+internal fun WordsField(text: TextFieldState, hint: String, most: Int = ABOUT_MOST, tall: Int = 7, ground: Color = Ink.base) {
     val type = LocalType.current
     var on by remember { mutableStateOf(false) }
     BasicTextField(text, Modifier.fillMaxWidth().typedIn(remember(text) { Typed(text) }).onFocusChanged { on = it.isFocused },
-        inputTransformation = InputTransformation.maxLength(ABOUT_MOST), textStyle = type.label.copy(fontSize = type.row.fontSize, color = Ink.ivory),
-        lineLimits = TextFieldLineLimits.MultiLine(3, 7), cursorBrush = SolidColor(Ink.pandan),
+        inputTransformation = InputTransformation.maxLength(most), textStyle = type.label.copy(fontSize = type.row.fontSize, color = Ink.ivory),
+        lineLimits = TextFieldLineLimits.MultiLine(3, tall), cursorBrush = SolidColor(Ink.pandan),
         decorator = { inner ->
-            Box(Modifier.fillMaxWidth().fieldLook(on, Ink.base, Color.Transparent, 20.dp).padding(horizontal = 18.dp, vertical = 14.dp)) {
-                if (text.text.isEmpty()) Txt(hint, type.label.copy(fontSize = type.row.fontSize, color = Ink.mute))
+            Box(Modifier.fillMaxWidth().fieldLook(on, ground, Color.Transparent, 20.dp).padding(horizontal = 18.dp, vertical = 14.dp)) {
+                if (text.text.isEmpty()) Txt(hint, type.label.copy(fontSize = type.row.fontSize, color = Ink.mute), maxLines = 4)
                 inner()
             }
         })

@@ -607,7 +607,8 @@ class SettingsKeysTest {
             // The result of this page: another page may have a line of the same name.
             val hit = onAllNodes(hasText(name) and hasText(part.label) and hasClickAction() and !hasSetTextAction())
             assertTrue(hit.fetchSemanticsNodes().isNotEmpty(), "$name not found")
-            hit[0].performClick()
+            // Clear of the screen's edge first: a row there moves up as it takes the focus, out from under the click.
+            hit[0].performScrollTo(); runOnIdle { s.nav.settings.dispatchRawDelta(200f) }; settle(); hit[0].performClick()
             waitUntil("$name wasn't reached", timeoutMillis = 15000) { s.nav.lit == name || s.nav.found == null }; settle()
             assertEquals(name, s.nav.lit, "$name isn't on ${part.word}"); assertEquals(part, s.nav.pane, "$name opened another page")
             val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
@@ -618,14 +619,34 @@ class SettingsKeysTest {
     @Test fun missedLook() = opensAt(Part.Appearance, "Your themes", "Glass effect", "Sharper posters")
     @Test fun missedStreams() = opensAt(Part.Player, "Languages", "Like my sound language", "Choose the stream myself", "Play first: streams that say", "Play last: streams that say")
     @Test fun missedSound() = opensAt(Part.Player, "Volume", "Timing", "Time them by speech", "Intro and openings", "Credits and endings")
+    @Test fun openingFound() = opensAt(Part.Player, "While a video opens", "Start videos paused", "Streams while it opens")
+    /** While a video opens: found, a remote is in its switch and turns it to Player, whose streams line then goes; a mouse presses its picture. */
+    @Test fun openingChosen() { for (tv in listOf(true, false)) runComposeUiTest {
+        val s = open(tv = tv, window = !tv, if (tv) 960.dp else 1280.dp, if (tv) 540.dp else 800.dp) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }; val name = tr("While a video opens")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 15000) { s.nav.lit == name }; settle(); onAllNodes(hasText(name)).onLast().assertIsDisplayed(); shot("settings-opening-${if (tv) "tv" else "window"}")
+        assertTrue(s.store.prefs.orders.openingArt)
+        if (tv) {
+            fun on(x: String) = focused()?.let { f -> f.boundsInRoot.contains(onAllNodes(hasText(tr(x))).fetchSemanticsNodes().last().boundsInRoot.center) } == true
+            assertTrue(on("Title's picture") || on("Player"), "The remote isn't on the switch: ${focused()?.boundsInRoot}")
+            fun key(k: Key) { onAllNodes(isRoot())[0].performKeyInput { pressKey(k) }; settle() }
+            if (!on("Player")) key(Key.DirectionRight); assertTrue(on("Player")); key(Key.DirectionCenter)
+        } else onAllNodes(hasText(tr("Player")) and hasClickAction()).onLast().performClick()
+        settle(); assertFalse(s.store.prefs.orders.openingArt); assertTrue(onAllNodes(hasText(tr("Streams while it opens"))).fetchSemanticsNodes().isEmpty())
+        shot("settings-opening-${if (tv) "tv" else "window"}-player")
+    } }
     @Test fun missedSubtitles() = opensAt(Part.Player, "How they look", "Height", "Opacity", "Edge", "Font file")
     @Test fun missedNovels() = opensAt(Part.Novels, "Text", "Paragraph spacing", "Speed of scrolling by itself")
+    @Test fun novelFontFound() = opensAt(Part.Novels, "Letters", "Font file")
     @Test fun atmosphereFound() = opensAt(Part.Novels, "Atmosphere", "Sounds behind the book", "Scenes", "Sounds", "Moving background")
     @Test fun missedManga() = opensAt(Part.Manga, "Pages", "Look", "Brightness")
     @Test fun missedPages() { opensAt(Part.Backup, "Back up", "Restore"); opensAt(Part.Services, "Find online", "Google Translate"); opensAt(Part.Browser, "Navigation bar") }
     @Test fun missedTabs() = opensAt(Part.Tabs, "A Home for each kind", "One Home for everything", "Explore")
     @Test fun remoteFound() = opensAt(Part.Remote, "Allow phones to control this screen", "Ask before a phone replaces what is playing", "Add the extension a title needs", "Add a phone")
     @Test fun missedOnTv() = opensAt(Part.Appearance, "Names of round buttons", only = true)
+    @Test fun channelsLikeATvFound() = opensAt(Part.Live, "Change channels like a TV")
 
     /** Lines of Settings' own list are found and are the lines themselves; what isn't there now isn't offered. */
     @Test fun ownListFound() { for (tv in listOf(true, false)) runComposeUiTest {
@@ -848,6 +869,34 @@ class SettingsKeysTest {
         assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
         if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
         shot("settings-found-${if (tv) "tv" else "window"}-for-you")
+    } }
+
+    /** My list (Home rows' line for Home's row of what is saved): found by its name, opened at it; hidden and shown there, and moved. */
+    /** Reports of wrong films, found by Settings' search on Player's page of streams, and turned there by OK. */
+    @Test fun wrongFilmReportsFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }; val name = tr("Send my wrong film reports")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle(); assertEquals(Part.Player, s.nav.pane)
+        shot("settings-found-${if (tv) "tv" else "window"}-wrong-film")
+        if (tv) { assertFalse(s.store.prefs.orders.reports.send); press(Key.Enter); settle(); assertTrue(s.store.prefs.orders.reports.send && s.store.prefs.orders.reports.asked) }
+    } }
+
+    @Test fun myListRowFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }; val name = tr("My list")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        onAllNodes(hasText(name) and hasText(tr("Home rows"), substring = true) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+        assertEquals(Part.HomeRows, s.nav.pane, "$name didn't open Home rows")
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        shot("settings-found-${if (tv) "tv" else "window"}-my-list")
+        if (tv) { assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
+            press(Key.DirectionRight); settle(); press(Key.Enter); settle(); assertFalse(s.store.prefs.orders.homeMine, "OK on Shown didn't hide it"); press(Key.Enter); settle(); assertTrue(s.store.prefs.orders.homeMine) }
     } }
 
     /** Sources to play first (Player, Streams): a card with lines of its own, found and opened at, the focus in it with a remote. */

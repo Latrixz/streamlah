@@ -89,21 +89,109 @@ class NovelLooksTest {
             onAllNodes(isRoot()).onFirst().performTouchInput { click(center) }; mainClock.advanceTimeBy(400); repeat(8) { Thread.sleep(100); waitForIdle() }
             onNodeWithTag("reading-foot").assertExists(); onNodeWithText(tr("{1}%", 82)).assertExists()
         } }
-    /** Lims's bookmarks: the key keeps the paragraph at the top, with its first words; a paragraph held is kept too. A phone, in English and Tamil. */
+    /** Lims's bookmarks: the key keeps the paragraph at the top, with its first words. A phone, in English and Tamil. */
     @Test fun bookmark() { for (lang in listOf("en", "ta")) shot("novel-bookmark-$lang", lang, false) { s ->
         onNodeWithContentDescription(tr("Bookmark")).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
         assertEquals(1, s.bookmarks().size); onNodeWithContentDescription(tr("Remove bookmark")).assertExists()
         onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(10f, 400f)) }; repeat(5) { Thread.sleep(100); waitForIdle() }
         assertTrue(s.bookmarks().single().second.words.orEmpty().isNotEmpty())
-        // Held, its words are chosen: their bar keeps a bookmark at the paragraph.
-        onAllNodesWithText("Paragraph 3.", substring = true).onFirst().performTouchInput { longClick() }; repeat(5) { Thread.sleep(100); waitForIdle() }
-        onNodeWithTag("chosen-bookmark").performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
-        onNodeWithTag("chosen-bookmark").assertDoesNotExist()
-        assertEquals(2, s.bookmarks().size); assertTrue(s.bookmarks().any { it.second.words.orEmpty().startsWith("Paragraph 3.") }, s.bookmarks().toString())
-        // Opened again, it is at that paragraph: the bookmark's place in the chapter is that paragraph's.
-        val b = s.bookmarks().first { it.second.words.orEmpty().startsWith("Paragraph 3.") }.second
-        assertTrue(b.within > 0f && b.within < 1f)
     } }
+    /** Issue 64: words chosen are highlighted where they are, scrolling and page by page; a highlight's own words chosen take it away; a wider choice takes its place, with its note.
+     *  All of a novel's are beside its chapters: pressed, gone to, in this chapter or another; held, the note and taking it away. */
+    @Test fun highlight() { for ((lang, paper) in listOf("en" to Paper.Night, "ta" to Paper.Sepia, "zh" to Paper.Day, "ar" to Paper.Black)) for (pages in listOf(false, true)) {
+        val name = "novel-highlight-$lang" + if (pages) "-pages" else ""
+        shot(name, lang, false, pages = pages, setup = { it.copy(paper = paper) }) { s ->
+            fun rest() = repeat(6) { Thread.sleep(100); waitForIdle() }
+            fun marks() = s.bookmarks().map { it.second }
+            fun seen(text: String) = onAllNodesWithText(text, substring = true).fetchSemanticsNodes().first { it.positionInRoot.x >= 0f && it.positionInRoot.x < onNodeWithTag("reader").fetchSemanticsNode().size.width }
+            fun hold(text: String, across: Float = .5f, down: Float = .5f) { val r = seen(text).boundsInRoot; onRoot().performTouchInput { longClick(Offset(r.left + r.width * across, r.top + r.height * down)) }; rest() }
+            fun tap(tag: String) = onNodeWithTag(tag).performTouchInput { click(center) }
+            onNodeWithTag("reader").performTouchInput { click(center) }; rest()
+            // A word: the one held, where it is in its paragraph, though "the" is there four times.
+            hold("Paragraph 2.")
+            onNodeWithText(tr("Highlight")).assertExists()
+            tap("chosen-bookmark"); rest()
+            onNodeWithTag("chosen-bookmark").assertDoesNotExist()
+            val one = marks().single(); val at = one.mark!!
+            assertEquals(2, one.page); assertEquals(one.page, at.last); assertTrue(at.to > at.from && !one.words!!.contains(' '), "$one")
+            s.noteBookmark(s.bookmarks().single().first, "mine")
+            // The key in the bar above is a bookmark's, not lit by a highlight. Held again: taken away.
+            hold("Paragraph 2."); onNodeWithText(tr("Remove")).assertExists(); save("$name-bar")
+            tap("chosen-bookmark"); rest(); assertTrue(marks().isEmpty())
+            hold("Paragraph 2."); tap("chosen-bookmark"); rest(); assertEquals(at, marks().single().mark)
+            s.noteBookmark(s.bookmarks().single().first, "mine")
+            // All that is drawn: over several paragraphs, the word's highlight in it, and its note.
+            hold("Paragraph 2."); tap("chosen-all"); rest(); tap("chosen-bookmark"); rest()
+            val all = marks().single(); assertEquals("mine", all.note); assertEquals(0, all.page); assertEquals(0, all.mark!!.from); assertTrue(all.mark!!.last >= 3, "$all"); assertTrue(all.words!!.startsWith("Chapter 1: The Road Home\nParagraph 1. The wind"), all.words)
+            s.removeBookmark(s.bookmarks().single().first)
+            hold("Paragraph 2."); tap("chosen-bookmark"); rest()
+            // One of the next chapter, far down it.
+            val t = marks().single().title
+            s.highlight(Bookmark(t, "/c/2", "Chapter 2", null, 2, page = 30, within = 30.5f / 41, words = "the lanterns of the old town", mark = MarkedWords(56, 30, 84))); rest()
+        }
+    } }
+    /** The highlights beside the chapters: with none, how one is made; one here or in another chapter gone to; held, what is done with it. */
+    @Test fun highlightsList() { for (lang in listOf("en", "ta", "zh")) for (pages in listOf(false, true)) runComposeUiTest {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), words), scope); val nav = Nav()
+        runBlocking {
+            store.start().join(); store.toggleInstall(PluginInfo("lnr", "Novel Bin", "u", language = "en", tvTypes = listOf(NovelParts.KIND)), Repo("k", "LNReader", novel = true)).join()
+            store.setPrefs { it.copy(bookPages = pages, graphics = Graphics.Light) }; Lang.use(lang)
+        }
+        val t = Title("Martial Peak", "/n/peak", "lnr/Novel Bin", type = NovelParts.KIND)
+        val r = Screen.Novel(t, (1..3).map { n -> Episode("Chapter $n", null, n, "/c/$n", null, null, null) }, 0)
+        fun rest() = repeat(8) { Thread.sleep(100); waitForIdle() }
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides false, LocalNav provides nav) { Box(Modifier.size(400.dp, 860.dp).background(Ink.base).testTag("reader")) {
+            NovelReaderScreen(r, nav); nav.sheet?.let { key(it) { SheetPanel(it, nav, Modifier) } } } } }
+        rest()
+        fun open() { if (onAllNodesWithContentDescription(tr("Reader settings")).fetchSemanticsNodes().isEmpty()) { onNodeWithTag("reader").performTouchInput { click(center) }; rest() }
+            onAllNodesWithText("Martial Peak").onLast().performClick(); rest(); onNodeWithText(tr("Highlights")).performClick(); mainClock.advanceTimeBy(500); rest() }
+        fun inSight(n: Int) = onAllNodesWithText("Paragraph $n.", substring = true).fetchSemanticsNodes().any { val b = it.boundsInRoot; b.width > 0 && b.height > 0 && b.left in 0f..399f }
+        val name = "novel-highlights-$lang" + if (pages) "-pages" else ""
+        if (lang != "zh") { open(); onNodeWithText(tr("No highlights yet. Choose words in a chapter, then press Highlight.")).assertExists(); save("$name-none"); runOnIdle { nav.sheet = null }; rest() }
+        val para = "Paragraph 30. The wind came down from the mountains, and the lanterns of the old town swayed as Lin Feng walked the long road home, thinking of the sect he had left."
+        val from = para.indexOf("the lanterns"); val said = "the lanterns of the old town swayed"
+        fun mark(c: Int, note: String = "") = store.highlight(Bookmark(t, "/c/$c", "Chapter $c", null, c, page = 30, within = 30.5f / 41, words = said, note = note, mark = MarkedWords(from, 30, from + said.length)))!!.also { if (note.isNotEmpty()) store.noteBookmark(it, note) }
+        runOnIdle { mark(2, "the old town again"); mark(1) }; rest()
+        open(); assertEquals(2, onAllNodesWithTag("highlight").fetchSemanticsNodes().size); save(name)
+        // In this chapter.
+        onAllNodesWithTag("highlight")[0].performClick(); rest(); assertEquals(0, r.index); assertTrue(inSight(30) && !inSight(1)); assertEquals(null, nav.sheet); save("$name-here")
+        // In the next.
+        open(); onAllNodesWithTag("highlight")[1].performClick(); rest(); rest(); assertEquals(1, r.index); assertTrue(inSight(30) && !inSight(1)); save("$name-there")
+        // Held.
+        open(); onAllNodesWithTag("highlight")[1].performTouchInput { longClick() }; rest(); onNodeWithText(tr("Edit note")).assertExists(); save("$name-held")
+        onNodeWithText(tr("Remove highlight")).performClick(); rest(); assertEquals(listOf("/c/1"), store.bookmarks(t).map { it.second.data })
+        runBlocking { Lang.use("en") }
+    } }
+    /** With a mouse, on a computer: words dragged over have the bar where they end; copied, highlighted, all chosen; a click elsewhere lets go. */
+    @Test fun highlightMouse() { for (pages in listOf(false, true)) shot("novel-highlight-mouse" + if (pages) "-pages" else "", "en", true, pages = pages) { s ->
+        fun rest() = repeat(6) { Thread.sleep(100); waitForIdle() }
+        fun over() { val r = onAllNodesWithText("Paragraph 2.", substring = true).onFirst().fetchSemanticsNode().boundsInRoot
+            onRoot().performMouseInput { moveTo(Offset(r.left + 2f, r.top + 12f)); press(); repeat(8) { moveTo(Offset(r.left + 2f + 30f * (it + 1), r.top + 12f)) }; release() }; rest() }
+        onNodeWithTag("reader").performMouseInput { click(center) }; rest()
+        onNodeWithTag("chosen-bookmark").assertDoesNotExist()
+        over(); onNodeWithTag("chosen-bookmark").assertExists(); save("novel-highlight-mouse-bar$pages")
+        onNodeWithTag("chosen-bookmark").performClick(); rest(); onNodeWithTag("chosen-bookmark").assertDoesNotExist()
+        val one = s.bookmarks().single().second; assertEquals(2, one.page); assertEquals(0, one.mark!!.from); assertTrue(one.words!!.startsWith("Paragraph 2. The wind"), "$one")
+        over(); onNodeWithText(tr("Remove")).assertExists(); onNodeWithTag("chosen-bookmark").performClick(); rest(); assertTrue(s.bookmarks().isEmpty())
+        over(); onNodeWithTag("chosen-all").performClick(); rest(); onNodeWithTag("chosen-bookmark").performClick(); rest(); assertTrue(s.bookmarks().single().second.mark!!.last > 2)
+        over(); onNodeWithTag("reader").performMouseInput { click(Offset(width * .5f, height * .8f)) }; rest(); onNodeWithTag("chosen-bookmark").assertDoesNotExist()
+    } }
+    /** With a remote: from the chapter lit up to the switch, across to Highlights, down to one, and OK goes to it. With none, there is only the chapters. */
+    @Test fun highlightsRemote() = runComposeUiTest {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), words, remote = true), scope); val nav = Nav(); var went: Bookmark? = null
+        val t = Title("Martial Peak", "/n/peak", "lnr/Novel Bin", type = NovelParts.KIND); val chapters = (1..3).map { n -> Episode("Chapter $n", null, n, "/c/$n", null, null, null) }
+        runBlocking { store.start().join() }
+        assertEquals(null, highlightsOf(store, nav, t, chapters) {})
+        for (n in listOf(2, 1)) store.highlight(Bookmark(t, "/c/$n", "Chapter $n", null, n, page = 3, words = "words of $n", mark = MarkedWords(0, 3, 10)))
+        nav.sheet = Sheet("Chapters", null, chapters.map { it.label to {} }, 0, beside = highlightsOf(store, nav, t, chapters) { went = it })
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides true, LocalNav provides nav) { val moves = androidx.compose.ui.platform.LocalFocusManager.current
+            Box(Modifier.size(1280.dp, 720.dp).background(Ink.base).arrows(true, moves)) { nav.sheet?.let { SheetPanel(it, nav, Modifier) } } } }
+        // The panel's own first focus, wholly settled before a key is pressed.
+        waitUntil(timeoutMillis = 10_000) { onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }; mainClock.advanceTimeBy(1500); settle()
+        press(Key.DirectionUp); press(Key.DirectionRight); press(Key.Enter); assertEquals(2, onAllNodesWithTag("highlight").fetchSemanticsNodes().size)
+        press(Key.DirectionDown); save("novel-highlights-remote"); press(Key.DirectionDown); press(Key.Enter)
+        assertEquals("/c/2", went?.data); assertEquals(null, nav.sheet)
+    }
     /** Lims: words held are chosen, with the reader's own bar over them (Copy, Select all, Bookmark), scrolling and page by page; a tap lets go. A phone, in Tamil and Chinese. */
     @Test fun chooseWords() { for (lang in listOf("ta", "zh")) for (pages in listOf(false, true)) shot("novel-chosen-$lang" + if (pages) "-pages" else "", lang, false, pages = pages) { s ->
         // The bars away first: a tap in the middle.
@@ -278,9 +366,24 @@ class NovelLooksTest {
         onNodeWithText(tr("Reset margins")).performScrollTo(); settle()
         // Its track dragged to its far end: the most there is.
         onNodeWithText(tr("Side margins")).performTouchInput { swipe(Offset(centerX, bottom - 20.dp.toPx()), Offset(right + 40f, bottom - 20.dp.toPx())) }; settle()
-        assertEquals(48, store.prefs.bookSides)
+        assertEquals(BOOK_MARGIN_MOST, store.prefs.bookSides); assertEquals(120, BOOK_MARGIN_MOST)
         onNodeWithText(tr("Reset margins")).performClick(); settle()
         assertEquals(-1, store.prefs.bookSides); assertEquals(0, store.prefs.bookEnds)
+    } }
+    /** Margins at their most, scrolled and page by page: a phone's words keep a column to be read in, and nothing fails where there is no room for them at all. */
+    @Test fun widestMargins() { for (pages in listOf(false, true)) shot("novel-widest-$pages", "en", false, pages = pages, setup = { it.copy(bookSides = 120, bookEnds = 120) }) {
+        val at = onAllNodesWithText("Paragraph 1.", substring = true).fetchSemanticsNodes().first().boundsInRoot
+        assertTrue(at.left >= 100 && at.width >= 100, "$at")
+    } }
+    /** Novels' letters, as Lims asked: each font for reading, the words drawn in it; on a phone in Tamil and Chinese, page by page and scrolled. */
+    @Test fun letters() { for (lang in listOf("ta", "zh")) shot("novel-letters-$lang", lang, false) { store ->
+        fun save(n: String) { System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "$n.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) } }
+        if (lang == "zh") for (l in listOf(BookLetters.Literata, BookLetters.Lora, BookLetters.Atkinson)) { runBlocking { store.setPrefs { it.withBookLetters(l) } }; settle(); save("novel-letters-${l.key}") }
+        onNodeWithContentDescription(tr("Reader settings")).performClick(); settle()
+        onNode(hasScrollToKeyAction() and hasAnyDescendant(hasText(tr("Text size")))).performScrollToKey("book font"); settle()
+        onNodeWithText(tr("Font file")).assertExists(); onNodeWithText("Atkinson Hyperlegible").assertExists(); onNodeWithText(BookLetters.Own.label).assertDoesNotExist()
+        onNodeWithText("Lora", useUnmergedTree = true).performTouchInput { click(center) }; settle(); assertEquals(BookLetters.Lora, store.prefs.bookLetters); assertTrue(store.prefs.bookSerif)
+        onNodeWithText(BookLetters.Plain.label, useUnmergedTree = true).performTouchInput { click(center) }; settle(); assertEquals(BookLetters.Plain, store.prefs.bookLetters)
     } }
     /** The words' size goes one at a time with − and +, none passed over (Lims, on Discord: from 16 to 14, 15 left out), and stops at its ends. */
     @Test fun sizeOneAtATime() = shot("novel-size", "en", false) { store ->

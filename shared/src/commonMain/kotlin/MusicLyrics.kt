@@ -1,17 +1,7 @@
 package com.streamlah
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
@@ -38,28 +28,67 @@ fun parseLyrics(text: String): Lyrics? {
 /** Which line is sung at [ms]: the last begun; -1 before the first. */
 fun Lyrics.lineAt(ms: Long): Int = lines.indexOfLast { (at, _) -> at != null && at <= ms }
 
+/** Words LRCLIB has for a search: of which song, and whether each line says when it is sung. */
+@Immutable class WordsFound(val title: String, val artist: String?, val album: String?, val ms: Long, val text: String) { val timed get() = parseLyrics(text)?.timed == true }
+
 /**
- * Words for songs: the source's own first (the person's server), then LRCLIB (lrclib.net: open, no key; asked by name,
- * artist, album and length, and as it asks, with the app's name). What was found, or not, is kept while the app runs.
+ * Words for songs: those the person chose or pasted ([own]), else the source's own (their server), else LRCLIB's (lrclib.net: open, no
+ * key; asked by name, artist, album and length, and as it asks, with the app's name). What was found is kept on this device ([may]: not
+ * in a private space), so they show with no internet too; that there are none is remembered while the app runs.
  */
-class MusicLyrics(private val platform: Platform, private val source: suspend (String) -> MusicSource?) {
-    private val known = HashMap<String, Lyrics?>()
-    /** Where each one's words came from ("lrclib" for LRCLIB's). */
-    val from = HashMap<String, String>()
+class MusicLyrics(private val platform: Platform, private val may: () -> Boolean = { false }, private val own: (Song) -> SongWords? = { null }, private val source: suspend (String) -> MusicSource?) {
+    private class Known(val text: String?, val from: String?) { val lyrics = text?.let(::parseLyrics) }
+    private val known = HashMap<String, Known>()
+    private var mine: Pair<String, Known>? = null
     private val one = Mutex()
+    private val files = KeptFiles(platform, "$CACHE/music-words.txt", if (platform.lowMemory) 300 else 2000)
     private val agent = mapOf("User-Agent" to "Streamlah v$APP_VERSION (https://github.com/Latrixz/streamlah)", "Accept" to "application/json")
 
-    suspend fun of(s: Song): Lyrics? = one.withLock {
-        if (s.live) return null
-        if (known.containsKey(s.key)) return known[s.key]
-        val got = runCatching { source(s.source)?.lyrics(s) }.getOrNull()?.let(::parseLyrics) ?: runCatching { lrclib(s) }.getOrNull()?.also { from[s.key] = "lrclib" }
-        known[s.key] = got
-        got
-    }
+    private fun chosen(s: Song): Known? = own(s)?.let { w -> w.text?.let { t -> mine?.takeIf { it.first == t }?.second ?: Known(t, w.from).also { mine = t to it } } }
+    private fun has(s: Song) = chosen(s) ?: known[s.key]
+    /** Its words, where they are here already. */
+    fun now(s: Song): Lyrics? = has(s)?.lyrics
+    /** They were looked for, or needn't be. */
+    fun asked(s: Song) = s.live || has(s) != null
+    /** Where they came from ("lrclib"); null for the source's, or the person's own. */
+    fun from(s: Song) = has(s)?.from
+    fun text(s: Song) = has(s)?.text
 
-    private suspend fun lrclib(s: Song): Lyrics? {
+    suspend fun of(s: Song): Lyrics? {
+        if (s.live) return null
+        has(s)?.let { return it.lyrics }
+        return one.withLock {
+            has(s)?.let { return@withLock it.lyrics }
+            val file = "$CACHE/words-" + sha256(s.key).take(24) + ".txt"
+            val kept = if (may()) runCatching { platform.read(file) }.getOrNull()?.takeIf { '\n' in it }?.let { Known(it.substringAfter('\n'), it.substringBefore('\n').ifEmpty { null }) }?.takeIf { it.lyrics != null } else null
+            var reached = true
+            val got = kept ?: try { source(s.source)?.lyrics(s) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }?.let { Known(it, null) }?.takeIf { it.lyrics != null }
+                ?: try { lrclib(s) } catch (e: CancellationException) { throw e } catch (_: Throwable) { reached = false; null }?.let { Known(it, "lrclib") }
+            // Not reached: looked for again the next time, not taken for one without words.
+            if (got != null || reached) known[s.key] = got ?: Known(null, null)
+            if (got != null && may()) runCatching { if (kept == null) platform.write(file, got.from.orEmpty() + "\n" + got.text); files.touch(file) }
+            got?.lyrics
+        }
+    }
+    /** Looked for once more where there were none: it has another name. */
+    fun again(s: Song) { if (known[s.key]?.lyrics == null) known.remove(s.key) }
+    /** Clear cache. */
+    suspend fun clear() = files.clear()
+
+    /** What LRCLIB has for [words] (a name, an artist): the timed ones first. */
+    suspend fun find(words: String): List<WordsFound> {
+        val a = platform.send("https://lrclib.net/api/search?q=${encodePart(words)}", agent, null, "GET")
+        if (!a.ok) throw MusicError(tr("It didn't answer"))
+        return (Json.parseToJsonElement(a.text) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { o ->
+            val text = textOf(o)?.takeIf { parseLyrics(it) != null && it.length <= SongWords.MOST } ?: return@mapNotNull null
+            WordsFound(o.musicText("trackName") ?: return@mapNotNull null, o.musicText("artistName"), o.musicText("albumName"), ((o["duration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0).let { (it * 1000).toLong() }, text)
+        }.sortedBy { if (it.timed) 0 else 1 }.distinctBy { it.text }.take(30)
+    }
+    private fun textOf(o: JsonObject) = (o["syncedLyrics"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: (o["plainLyrics"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    private suspend fun lrclib(s: Song): String? {
         val artist = s.artist ?: return null
-        fun pick(o: JsonObject?) = o?.let { (it["syncedLyrics"] as? JsonPrimitive)?.contentOrNull ?: (it["plainLyrics"] as? JsonPrimitive)?.contentOrNull }?.let(::parseLyrics)
+        fun pick(o: JsonObject?) = o?.let(::textOf)?.takeIf { parseLyrics(it) != null }
         val q = "track_name=${encodePart(s.title)}&artist_name=${encodePart(artist)}" + (s.album?.let { "&album_name=${encodePart(it)}" } ?: "") + (if (s.ms > 0) "&duration=${s.ms / 1000}" else "")
         val a = platform.send("https://lrclib.net/api/get?$q", agent, null, "GET")
         if (a.ok) pick(runCatching { Json.parseToJsonElement(a.text) as JsonObject }.getOrNull())?.let { return it }
@@ -111,28 +140,5 @@ class MusicFacts(private val platform: Platform) {
         // Busy (it says so to those who ask too often): asked again another time.
         if (got != null) known[s.key] = got
         got
-    }
-}
-
-/** The song's words as it plays: the line sung lit and kept in the middle, as the novel reader's sentence read aloud is; a line touched is gone to. */
-@Composable
-fun LyricsView(s: Song) {
-    val store = LocalStore.current; val type = LocalType.current; val p = store.music.player
-    var lyrics by remember(s.key) { mutableStateOf<Lyrics?>(null) }
-    var looked by remember(s.key) { mutableStateOf(false) }
-    LaunchedEffect(s.key) { lyrics = store.music.lyrics.of(s); looked = true }
-    val l = lyrics
-    if (l == null) { Box(Modifier.fillMaxSize(), Alignment.Center) { if (!looked) Busy() else Txt(if (s.live) tr("A station has no words to show") else tr("No words for this song"), type.body) }; return }
-    val now = if (l.timed) l.lineAt(p.positionMs + 300) else -1
-    val list = rememberLazyListState()
-    LaunchedEffect(now) { if (now >= 0) list.animateScrollToItem(now, -list.layoutInfo.viewportSize.height / 3) }
-    LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(vertical = 40.dp)) {
-        itemsIndexed(l.lines) { i, (at, words) ->
-            val lit = i == now; val past = l.timed && i < now
-            // The line sung in full ink, the rest faint; no box around it.
-            Txt(words.ifEmpty { "♪" }, type.title.copy(fontSize = if (LocalWide.current) 28.sp else 24.sp, lineHeight = if (LocalWide.current) 36.sp else 31.sp, fontWeight = FontWeight.Bold, color = if (lit || !l.timed) Ink.ivory else Ink.ivory.copy(alpha = if (past) .3f else .42f)),
-                Modifier.fillMaxWidth().then(if (at != null) Modifier.pressable(8.dp) { p.seek(at) } else Modifier).padding(vertical = 8.dp), maxLines = 6)
-        }
-        if (store.music.lyricsFrom(s) == "lrclib") item { Txt(tr("Words from LRCLIB"), type.small, Modifier.padding(10.dp)) }
     }
 }

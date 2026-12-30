@@ -14,19 +14,23 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
 import java.util.TreeSet
 
-/** [VideoShelf] on Android: Media3's cache, in the app's cache folder (which Android may empty). Each piece is called by its owner, then its address, both hashed. */
+/** One lock, as Mac and Windows have. */
+actual class Guard { private val l = java.util.concurrent.locks.ReentrantLock(); actual fun lock() = l.lock(); actual fun unlock() = l.unlock() }
+
+/** [VideoShelf] on Android, both players' (mpv's by [SocketKeep]): Media3's cache, in the app's cache folder (which Android may empty). Each piece is called by its owner, then its address, both hashed. */
 @OptIn(UnstableApi::class)
-internal class KeptVideo private constructor(private val context: Context) : VideoShelf {
+internal class KeptVideo private constructor(private val context: Context) : VideoPieces {
     companion object {
         // One for the app: Media3 lets a folder have one cache.
         @Volatile private var one: KeptVideo? = null
         fun of(c: Context) = one ?: synchronized(this) { one ?: KeptVideo(c.applicationContext).also { one = it } }
         private const val APART = "|"
-        private val run = System.currentTimeMillis()
+        val run = System.currentTimeMillis()
         fun nameOf(owner: String, uri: Uri) = videoPiece(owner, uri.toString(), run)
     }
     private val dir = File(context.cacheDir, "video")
@@ -50,6 +54,47 @@ internal class KeptVideo private constructor(private val context: Context) : Vid
     override fun free() = if (cache == null) 0L else runCatching { context.cacheDir.usableSpace }.getOrDefault(0L)
     override fun finished() = runCatching { list.readLines().filter { it.isNotBlank() }.toSet() }.getOrDefault(emptySet())
     override fun finished(owners: Set<String>) { runCatching { if (owners.isEmpty()) list.delete() else list.writeText(owners.joinToString("\n")) } }
+
+    // As mpv's relay reads and fills it: the same pieces under the same names, so what one player kept the other plays.
+    override fun whole(name: String): Long? = cache?.let { c -> runCatching { ContentMetadata.getContentLength(c.getContentMetadata(name)) }.getOrNull()?.takeIf { it > 0 } }
+    /** The stretch each was last read from: looked for, and marked as used (a write to the cache's own list), once for a stretch and not for each part of it. */
+    private val reading = java.util.concurrent.ConcurrentHashMap<String, CacheSpan>()
+    override fun read(name: String, at: Long, into: ByteArray, most: Int): Int {
+        val c = cache ?: return 0
+        fun part(s: CacheSpan): Int = runCatching {
+            val n = minOf(most.toLong(), into.size.toLong(), s.position + s.length - at).toInt()
+            java.io.RandomAccessFile(s.file!!, "r").use { it.seek(at - s.position); it.readFully(into, 0, n) }; n
+        }.getOrDefault(0)
+        reading[name]?.let { s -> if (at >= s.position && at < s.position + s.length) part(s).let { if (it > 0) return it }; reading.remove(name, s) }
+        return runCatching {
+            val s = c.startReadWriteNonBlocking(name, at, 1) ?: return 0
+            if (!s.isCached) { c.releaseHoleSpan(s); return 0 }
+            if (reading.size > 50) reading.clear()
+            reading[name] = s; part(s)
+        }.getOrDefault(0)
+    }
+    override fun next(name: String, at: Long): Long? = cache?.let { c -> runCatching { c.getCachedSpans(name).firstOrNull { it.position > at }?.position }.getOrNull() }
+    override fun put(name: String, whole: Long, from: Long, bytes: ByteArray, n: Int) {
+        val c = cache ?: return; val end = from + n; var at = from
+        if (n <= 0 || end > whole) return
+        runCatching {
+            val was = whole(name)
+            if (was != null && was != whole) return
+            while (at < end) {
+                // Null: the other player writes there now.
+                val s = c.startReadWriteNonBlocking(name, at, end - at) ?: return
+                if (s.isCached) { at = s.position + s.length; continue }
+                val some = if (s.isOpenEnded) end - at else minOf(s.length, end - at)
+                try {
+                    if (whole(name) == null) c.applyContentMetadataMutations(name, ContentMetadataMutations().also { ContentMetadataMutations.setContentLength(it, whole) })
+                    val f = c.startFile(name, at, some)
+                    try { f.outputStream().use { it.write(bytes, (at - from).toInt(), some.toInt()) }; c.commitFile(f, some) } catch (e: Throwable) { f.delete(); throw e }
+                } finally { c.releaseHoleSpan(s) }
+                at += some
+            }
+        }.onFailure { android.util.Log.w("StreamLah", "video cache: a piece wasn't kept: $it") }
+    }
+    override fun dropPiece(name: String) { reading.remove(name); runCatching { cache?.removeResource(name) } }
 }
 
 /** Media3's own way (LeastRecentlyUsedCacheEvictor), with a limit that can be changed. */

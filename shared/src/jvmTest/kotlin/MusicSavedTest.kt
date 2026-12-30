@@ -17,6 +17,15 @@ class MusicSavedTest {
         assertTrue(musicChanges("p", a, a).isEmpty())
     }
 
+    /** Words chosen or moved: to the other device, changed there, and back to those found by themselves. */
+    @Test fun words() {
+        val a = MusicSaved(words = listOf(SongWords("audius|1", "[00:01.00]Hello", null, 500), SongWords("audius|2", shift = -1000)))
+        val b = MusicSaved().taking(musicChanges("p", MusicSaved(), a)); assertEquals(a.words.toSet(), b.words.toSet())
+        val c = a.copy(words = listOf(SongWords("audius|1", "Mine", "lrclib"))); assertEquals(c.words, b.taking(musicChanges("p", a, c)).words)
+        // A backup's go beside those here, which stay as they are.
+        assertEquals(listOf("Mine", null), Saved(music = c).shelf().merged(Saved(music = a).shelf()).music.words.map { it.text })
+    }
+
     @Test fun backup() {
         val here = Saved(music = MusicSaved(liked = listOf(song(1)), lists = listOf(OwnPlaylist("x", "Mine", listOf(song(2))))))
         val text = kotlinx.serialization.json.Json.encodeToString(Backup.serializer(), Backup(saved = Saved(music = MusicSaved(liked = listOf(song(5)), lists = listOf(OwnPlaylist("x", "Mine", listOf(song(3))), OwnPlaylist("y", "Theirs")), following = listOf(MusicItem(MusicKind.Artist, "a", "A", "audius"))))))

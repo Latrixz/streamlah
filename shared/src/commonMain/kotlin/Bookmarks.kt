@@ -64,7 +64,7 @@ private fun chapterName(b: Bookmark) = b.name?.takeIf { it.isNotBlank() } ?: b.n
 /** Where [b] opens: its chapter at its page or paragraph, or its episode at its moment; the title's other chapters or episodes come with it. */
 fun openBookmark(b: Bookmark): Screen = when {
     b.manga -> Screen.Read(b.title, listOf(b.episode()), 0, b.page + 1, partial = true, startWithin = b.within)
-    b.novel -> Screen.Novel(b.title, listOf(b.episode()), 0, b.within, partial = true)
+    b.novel -> Screen.Novel(b.title, listOf(b.episode()), 0, b.within, partial = true, startChar = b.mark?.from ?: 0)
     else -> Screen.Play(b.title, listOf(b.episode()), 0, b.ms, null, partial = true)
 }
 
@@ -81,13 +81,16 @@ fun markHere(store: Store, nav: Nav, b: Bookmark, page: String? = null, player: 
     }
 }
 
-/** Held (or its menu key): open it, its note, or take it away. */
-fun bookmarkSheet(store: Store, nav: Nav, key: String, b: Bookmark) {
+/** What takes [b] away says. */
+private fun removes(b: Bookmark?) = if (b?.mark != null) tr("Remove highlight") else tr("Remove bookmark")
+
+/** Held (or its menu key): open it ([open], where it is opened otherwise than as a page of its own), its note, or take it away. */
+fun bookmarkSheet(store: Store, nav: Nav, key: String, b: Bookmark, open: () -> Unit = { nav.push(openBookmark(b)) }) {
     val (w, h) = if (b.video) MENU_WIDE else MENU_TALL
     nav.sheet = menuOf(bookmarkWhere(b).ifEmpty { b.title.name }, dayText(localDay(b.at)), listOf(
-        Doing(tr("Open"), if (b.video) Icons.play else Icons.book) { nav.push(openBookmark(b)) },
+        Doing(tr("Open"), if (b.video) Icons.play else Icons.book) { open() },
         Doing(if (b.note.isEmpty()) tr("Add a note") else tr("Edit note"), Icons.edit) { nav.noting = key },
-        Doing(tr("Remove bookmark"), Icons.bin, danger = true) { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) } },
+        Doing(removes(b), Icons.bin, danger = true) { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) } },
     ), main = true, over = b.title.name, note = b.note.ifEmpty { b.words }?.ifBlank { null }) {
         if (b.novel) posterArt(b.title)() else BookmarkPicture(key, b, Modifier.size(w, h).graphicsLayer { clip = true; shape = RoundedCornerShape(if (b.video) 12.dp else 8.dp) }, timed = false)
     }
@@ -108,7 +111,7 @@ fun BoxScope.NotePanel(key: String, nav: Nav, slide: Modifier) {
         if (b != null) Txt(b.title.name + "  ·  " + bookmarkWhere(b), type.small, Modifier.padding(horizontal = 24.dp), 2)
         Field(note, tr("Your note"), Modifier.padding(horizontal = 24.dp).fillMaxWidth().focusRequester(field), ImeAction.Done, ground = Ink.line) { done() }
         Button(tr("Save"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }
-        Button(tr("Remove bookmark"), null, Look.Danger, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) }; close() }
+        Button(removes(b), null, Look.Danger, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) }; close() }
     }
 }
 
@@ -135,7 +138,7 @@ fun BookmarkCard(key: String, b: Bookmark, w: Dp, nav: Nav, modifier: Modifier =
             Icon(Icons.bookmark, 16.dp, Ink.pandan)
             Txt(bookmarkWhere(b), type.label, Modifier.weight(1f), 1)
         }
-        b.words?.takeIf { it.isNotBlank() }?.let { Txt(it, type.small, maxLines = 2) }
+        b.words?.takeIf { it.isNotBlank() }?.let { if (b.mark != null) Txt(highlighted(it), type.small.copy(color = Ink.ivory), maxLines = 3) else Txt(it, type.small, maxLines = 2) }
         if (b.note.isNotEmpty()) Txt(b.note, type.small.copy(color = Ink.ivory, fontStyle = FontStyle.Italic), maxLines = 2)
         else Txt(dayText(localDay(b.at)), type.small, maxLines = 1)
     }

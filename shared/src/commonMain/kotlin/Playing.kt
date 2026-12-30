@@ -88,7 +88,12 @@ const val LIVE_HERE = "here"
     val seasons: Boolean = true,
     /** With [Prefs.hideSidePoster], a title's page never has its poster beside its head, whether it has a logo and a wide picture or not. Synced with the rest of "posters". */
     val noPoster: Boolean = false,
+    /** How a title already watched looks among others ([SeenLook]; Discord, Zaidu Baidu). Synced with the rest of "posters". */
+    val seen: SeenLook = SeenLook.Grey,
 )
+
+/** A watched title's poster: without its colour and with a tick, with the tick only, or as any other (its ribbon, where it is on a list). */
+enum class SeenLook(val word: String) { Grey("Grey, with a tick"), Tick("Tick only"), Plain("No mark"); val label get() = tr(word) }
 
 /**
  * A title page's episodes: [List] a line each (its picture, name and what it is about), [Cards] big pictures in a row along, [Numbers]
@@ -123,7 +128,7 @@ enum class EpisodeLayout(val word: String) {
     val first: List<FirstSource> = emptyList(),
     /** Of streams within the quality set, which file is first: as it suits (as before), the largest or the smallest. Each profile's own. */
     val fileSize: FileSize = FileSize.Auto,
-    /** While a video opens, the title's picture and logo ([OpeningCard]); off, a loading sign on black, and no picture is fetched for it. Here as Prefs has no room. */
+    /** While a video opens, the title's picture and logo ([OpeningCard]); off, straight into the player, its bars there before the picture ([Early]). Here as Prefs has no room. */
     val openingArt: Boolean = true,
     /** The library's update asks the saved titles that are in no collection too ([updatedOf]). Here as Prefs has no room. */
     val updateLoose: Boolean = true,
@@ -132,6 +137,34 @@ enum class EpisodeLayout(val word: String) {
     /** Over Shorts on a phone or tablet everything goes by itself after a moment, and a tap pauses and brings it back (issue 56). Off, as at first, the title's bar and
      *  the line of time stay and Hide takes its side buttons alone. Each profile's own (here as Prefs has no room). */
     val cleanShorts: Boolean = false,
+    /** A video opened waits, paused on its first picture, until the person plays it ([PlayerVars.waits]). Each profile's own (here as Prefs has no room). */
+    val startPaused: Boolean = false,
+    /** The phone's remote of a TV or computer: how its keys feel and what it opens with. Each profile's own (here as Prefs has no room). */
+    val remote: RemoteFeel = RemoteFeel(),
+    /** A TV's remote goes through Live TV's channels as a television's does ([Surf]); off, as at first, its keys are the player's. Each profile's own. */
+    val surf: Boolean = false,
+    /** The same of a computer's keyboard: a choice of its own, as Up and Down are the sound there until it is made. */
+    val surfDesk: Boolean = false,
+    /** The channels' numbers there are those their list or server gives; off, Favourites are 1, 2, 3… in their order ([numbered]). */
+    val listNumbers: Boolean = false,
+    /** Home has the row of what is saved and not watched yet ([HomeLine.Mine]), and the collection it shows ("": All). Each profile's own. Here, not among
+     *  [HomePart]: an app from before it can't read a part it doesn't know, and would leave all the settings synced to it. */
+    val homeMine: Boolean = true, val homeShelf: String = "",
+    /** Reports of sources with the wrong film: others' used, the person's own sent ([WrongReports]). */
+    val reports: ReportChoice = ReportChoice(),
+)
+
+/** How strongly a key of the phone's remote is felt. */
+enum class Buzz(val word: String) { Off("Off"), Gentle("Gentle"), Firm("Firm"); val label get() = tr(word) }
+/** The phone's remote (RemoteUi.kt): the person's, synced. */
+@Serializable @Immutable data class RemoteFeel(
+    /** Swiped on rather than pressed: what was used last is what it opens with. */
+    val pad: Boolean = false,
+    val buzz: Buzz = Buzz.Gentle,
+    /** Each key clicks as it is pressed. */
+    val click: Boolean = false,
+    /** Android: the phone's volume keys set the screen's volume while the remote is open. */
+    val volumeKeys: Boolean = true,
 )
 
 /** The choices of [Orders.pauseAfter], in seconds. */
@@ -247,10 +280,15 @@ fun speedMoved(o: JsonObject): JsonObject {
     val readDownloads: Boolean = false,
     /** Where the person put the torrent's card over the video ([StatsPlace]); null: where the app has it. Here as Prefs has no room for a field of its own. This device's. */
     val stats: CardSpot? = null,
+    /** The torrent's card opens and closes when it is pressed, not with the controls ([StatsPlace.whole]; anandver, Discord). Here as Prefs has no room for a field of its own. This device's. */
+    val statsByHand: Boolean = false,
     /** The languages have been asked for here, before Home ([Store.asksLanguages]). Here as Prefs has no room for a field of its own. This device's. */
     val langAsked: Boolean = false,
     /** Megabytes of streamed video kept on the disk ([VideoCache]); 0 none, -1 not chosen ([VIDEO_CACHE_USUAL]). Here as Prefs has no room for a field of its own. This device's. */
     val videoCache: Int = -1,
+    /** The languages of the sound a download keeps ([languagesOf]'s names; [ALL_SOUNDS] alone: every one; empty: the video's main one), as last chosen; null: those the
+     *  person listens in ([downloadSounds]). Here as Prefs has no room for a field of its own. This device's, as its other downloads' settings are. */
+    val downloadSounds: List<String>? = null,
 )
 
 /** The choices of [Turning.scrapers]: 0 is the device's own. */
@@ -280,8 +318,8 @@ data class Prefs(
     val showSubtitles: Boolean = true, val subtitleLang: String = "English",
     /** Second subtitles in this language ([languagesOf]'s name), drawn under the first: two people reading each their own. Null for none. */
     val subtitleToo: String? = null,
-    /** A subtitle file is moved by itself to where people speak, as the video plays ([SpeechTiming]). */
-    val timeBySpeech: Boolean = true,
+    /** A subtitle file is moved by itself to where people speak, as the video plays ([SpeechTiming]). Off at first: a wrong match moved subtitles that were right (Neko Daioh, Discord). */
+    val timeBySpeech: Boolean = false,
     val audio: String? = null,
     /** A second language for the sound, when [audio]'s isn't there (Settings → Player → Sound). */
     val audioToo: String? = null,
@@ -712,8 +750,10 @@ sealed interface HomeLine {
     data class Of(val name: String) : HomeLine
     /** One of friends' rows (plans, watched lately, what they like). */
     data class Friend(val row: FriendRow) : HomeLine
+    /** My list and the collections, one row ([HomeShelf]). */
+    data object Mine : HomeLine
     /** As kept in [Prefs.homeMix]: a part or a friends' row marked apart from a row of the same name. */
-    val key get() = when (this) { is Part -> "\u0001" + part.name; is Friend -> "\u0002" + row.name; is Of -> name }
+    val key get() = when (this) { is Part -> "\u0001" + part.name; is Friend -> "\u0002" + row.name; is Mine -> "\u0003Mine"; is Of -> name }
 }
 
 /** What Home's lines need of friends: their rows in order, which are on, and where they went before they could be dragged. */
@@ -731,7 +771,7 @@ fun Prefs.homeLines(source: String?, rowNames: List<String>, friends: FriendLine
     // The banner's slides are switched on and off on their own: where they are in the order says nothing.
     val plain = homeOrder().filter { it != HomePart.Banner }.flatMap { when (it) {
         HomePart.Rows -> rowNames.map { n -> HomeLine.Of(n) } + (if (friends.at == RowsAt.End) theirs else emptyList())
-        HomePart.Watching -> listOf(HomeLine.Part(it)) + (if (friends.at == RowsAt.AfterWatching) theirs else emptyList())
+        HomePart.Watching -> listOf(HomeLine.Part(it), HomeLine.Mine) + (if (friends.at == RowsAt.AfterWatching) theirs else emptyList())
         HomePart.Categories -> listOf(HomeLine.Part(it)) + (if (friends.at == RowsAt.AfterCategories) theirs else emptyList())
         else -> listOf(HomeLine.Part(it))
     } }
@@ -748,6 +788,7 @@ fun Prefs.homeLines(source: String?, rowNames: List<String>, friends: FriendLine
 fun Prefs.hidden(source: String?, l: HomeLine, friends: FriendLines = FriendLines.None) = when (l) {
     is HomeLine.Part -> l.part in homeOff
     is HomeLine.Friend -> l.row !in friends.on
+    is HomeLine.Mine -> !orders.homeMine
     is HomeLine.Of -> HomePart.Rows in homeOff || source != null && l.name in rowsOff[source].orEmpty()
 }
 
@@ -757,8 +798,8 @@ fun Prefs.withLines(source: String, lines: List<HomeLine>): Prefs {
     val kept = homeMix[source].orEmpty().filter { it !in keys }
     return copy(homeMix = homeMix + (source to keys + kept), homeRows = (lines.mapNotNull { (it as? HomeLine.Part)?.part } + HomePart.entries).distinct())
 }
-/** Whether Streamlah TV's Home has [l]: the source's rows, Keep watching and Live TV. The rest is only on the other app's. */
-fun onLiteHome(l: HomeLine) = l is HomeLine.Of || l is HomeLine.Part && (l.part == HomePart.Live || l.part == HomePart.Watching)
+/** Whether Streamlah TV's Home has [l]: the source's rows, Keep watching, My list and Live TV. The rest is only on the other app's. */
+fun onLiteHome(l: HomeLine) = l is HomeLine.Of || l is HomeLine.Mine || l is HomeLine.Part && (l.part == HomePart.Live || l.part == HomePart.Watching)
 /** [some] of these lines as they were put in order, in the places those same ones had: the ones not among them stay where they are. */
 fun List<HomeLine>.withOrder(some: List<HomeLine>): List<HomeLine> { val next = some.iterator(); val keys = some.map { it.key }.toSet(); return map { if (it.key in keys && next.hasNext()) next.next() else it } }
 enum class Corners(val word: String, val dp: Int) { Square("Square", 3), Soft("Soft", 10), Round("Round", 20); val label get() = tr(word) }
@@ -850,12 +891,18 @@ val encodings: Map<String, String> = linkedMapOf(
     "Central European" to "windows-1250", "Cyrillic" to "windows-1251", "Greek" to "windows-1253", "Turkish" to "windows-1254", "Hebrew" to "windows-1255", "Arabic" to "windows-1256", "Baltic" to "windows-1257",
 )
 
-/** Streams of a size the person asked to see; all of them when none is left. One that doesn't say its size stays. */
-fun kept(streams: List<Stream>, most: Int, hide: Hide): List<Stream> = if (most <= 0) streams else when (hide) {
-    Hide.None -> streams
-    Hide.Below -> streams.filter { it.quality <= 0 || it.quality >= most }
-    Hide.Above -> streams.filter { it.quality <= most }
-}.ifEmpty { streams }
+/**
+ * A site's own clip in place of the video ("bumper.m3u8": FrameX's fifteen seconds, given for any title it hasn't, under a server's usual
+ * name). It plays, so it was taken for the episode: its place and its end were kept as the episode's (the owner's sister, with a short).
+ */
+fun standsIn(url: String): Boolean = url.startsWith("http", true) && url.substringBefore('?').substringBefore('#').substringAfterLast('/').lowercase().let { it.substringBeforeLast('.') == "bumper" && it.substringAfterLast('.') in setOf("m3u8", "ts", "mp4") }
+
+/** Streams of a size the person asked to see; all of them when none is left. One that doesn't say its size stays; a site's own clip never does ([standsIn]). */
+fun kept(streams: List<Stream>, most: Int, hide: Hide): List<Stream> = streams.filterNot { standsIn(it.url) }.let { all -> if (most <= 0) all else when (hide) {
+    Hide.None -> all
+    Hide.Below -> all.filter { it.quality <= 0 || it.quality >= most }
+    Hide.Above -> all.filter { it.quality <= most }
+}.ifEmpty { all } }
 
 /** Names a person can tell apart: "unknown (und)" says nothing, and two of the same are numbered. */
 fun named(labels: List<String?>, what: String): List<String> {

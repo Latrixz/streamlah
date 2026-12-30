@@ -192,7 +192,7 @@ class SubtitleTimingPlayer {
             while (p.subtitleTracks.isEmpty() && System.currentTimeMillis() - t0 < 15_000) delay(50)
             p.selectSubtitle("s0")
             while (p.subtitleTracks.none { it.on } && System.currentTimeMillis() - t0 < 15_000) delay(50)
-            timing.shown(p.subtitleTracks.first { it.on }.id)
+            timing.shown(p.subtitleTracks.first { it.on }.id, "English", "e1")
             val t1 = System.currentTimeMillis()
             timing.now()
             while (timing.state == TimingState.Idle || timing.state == TimingState.Working) delay(50)
@@ -223,12 +223,84 @@ class SubtitleTimingStalls {
         val p = Stalls()
         val timing = SpeechTiming(p, this, { 0L }) {}
         timing.pieceMs = 300; timing.aheadMs = 1_000
-        timing.shown("s0")
+        timing.shown("s0", "English", "e1")
         assertTrue(timing.canTime)
         timing.now(); yield()
         assertEquals(TimingState.Working, timing.state)
         withTimeout(5_000) { while (timing.state == TimingState.Working) delay(20) }
         assertEquals(TimingState.Failed(tr("Couldn't read this stream's sound")), timing.state)
         assertEquals(1, p.reading)
+    }
+}
+
+/** Each subtitle's timing is its own, starts anew with each episode, and one set by hand stays (Neko Daioh, Discord). */
+class SubtitleTimingKept {
+    /** Speaks where its subtitle's lines are, [late] ms later and at [pace]. */
+    private class Speaks(var late: Long = 0, var pace: Double = 1.0) : Player {
+        override var positionMs = 0L; override val durationMs = 3_600_000L; override val bufferedMs = 0L
+        override val playing = true; override val buffering = false; override val ended = false; override val failure: Failure? = null; override val height = 1080; override val showing = true
+        override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {}
+        override fun toggle() {}; override fun pause() {}; override fun seekTo(ms: Long) { positionMs = ms }; override fun release() {}
+        override val deadSubtitles = emptySet<String>(); override val subtitleTracks = listOf(Track("s0", "English", "en", true)); override val audioTracks = emptyList<Track>()
+        override val heights = emptyList<Int>(); override val chosenHeight = 0; override val speed = 1f
+        var given = 0L
+        override fun selectSubtitle(id: String?) {}; override fun selectAudio(id: String) {}; override fun selectHeight(height: Int) {}; override fun changeSpeed(to: Float) {}; override fun delaySubtitles(ms: Long) { given = ms }; override fun look(prefs: Prefs) {}
+        val lines = java.util.Random(7).let { r -> var t = 1_000L; List(400) { val a = t; val b = a + 700 + r.nextInt(2_500); t = b + 300 + r.nextInt(4_000); Said(a, b) } }
+        private fun clock(ms: Long) = "%02d:%02d:%02d,%03d".format(ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+        override suspend fun subtitleFile() = lines.withIndex().joinToString("") { (i, l) -> "${i + 1}\n${clock(l.fromMs)} --> ${clock(l.toMs)}\nLine\n\n" }
+        override suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear): Boolean {
+            val rate = 8_000; val said = lines.map { (it.fromMs * pace + late).toLong()..(it.toMs * pace + late).toLong() }
+            for (sec in fromMs / 1000 until toMs / 1000) {
+                val near = said.filter { it.last >= sec * 1000 && it.first <= sec * 1000 + 1000 }
+                ear.hear(FloatArray(rate) { i -> val ms = sec * 1000 + i * 1000L / rate; (if (near.any { ms in it }) .3 * kotlin.math.sin(2 * Math.PI * 600 * i / rate) else .001 * kotlin.math.sin(2 * Math.PI * 500 * i / rate)).toFloat() }, rate, rate, sec * 1_000_000L)
+            }
+            return true
+        }
+    }
+    private class Case(scope: CoroutineScope, val p: Speaks) {
+        var delay = 0L
+        val t = SpeechTiming(p, scope, { delay }) { delay = it.coerceIn(-60_000, 60_000); p.delaySubtitles(delay) }
+        suspend fun press() { t.now(); yield(); withTimeout(30_000) { while (t.state == TimingState.Idle || t.state == TimingState.Working) delay(20) } }
+    }
+
+    @Test fun anotherEpisodeStartsAnew() = runBlocking {
+        val c = Case(this, Speaks())
+        c.t.shown("s0", "English", "e1"); c.t.byHand(-3_000); assertEquals(-3_000L, c.p.given)
+        c.t.opened(); c.t.shown("s0", "English", "e2")
+        assertEquals(0L, c.delay); assertEquals(0L, c.p.given)
+        // The next one taken over from a player that waited: nothing opened, the same track's name.
+        c.t.byHand(500); c.t.shown("s0", "English", "e3"); assertEquals(0L, c.delay); assertEquals(0L, c.p.given)
+    }
+
+    @Test fun byHandStays() = runBlocking {
+        val c = Case(this, Speaks())
+        c.t.shown("s0", "English", "e1"); c.t.byHand(-3_000)
+        // Off and on again; another subtitle has its own.
+        c.t.shown(null, null, "e1"); c.t.shown("s0", "English", "e1"); assertEquals(-3_000L, c.delay)
+        c.t.shown("s1", "Malay", "e1"); assertEquals(0L, c.delay)
+        c.t.shown("s0", "English", "e1"); assertEquals(-3_000L, c.p.given)
+        // Another stream of the same episode, where it is another track.
+        c.t.opened(); c.t.shown(null, null, "e1"); c.t.shown("s2", "English", "e1"); assertEquals(-3_000L, c.delay)
+    }
+
+    @Test fun resetTakesTheSpeedToo() = runBlocking {
+        val c = Case(this, Speaks(pace = 25 / 23.976))
+        c.t.shown("s0", "English", "e1"); assertNull(c.t.reset)
+        c.press(); assertTrue(c.t.state is TimingState.Moved, "${c.t.state}"); assertTrue(c.t.speed != 1.0)
+        c.p.positionMs = 1_800_000
+        // Moved a little by hand, its speed stays; reset, or 0 typed, it is as made.
+        c.t.byHand(200); assertTrue(c.t.speed != 1.0); assertTrue(abs(c.p.given) > 10_000)
+        assertNotNull(c.t.reset).invoke(); assertEquals(0L, c.delay); assertEquals(0L, c.p.given); assertEquals(1.0, c.t.speed); assertNull(c.t.reset)
+    }
+
+    @Test fun undoGoesToTheFirst() = runBlocking {
+        val c = Case(this, Speaks(late = 3_000))
+        c.t.shown("s0", "English", "e1"); c.t.byHand(400)
+        c.press(); assertTrue(abs(c.delay - 3_000) <= 200, "${c.delay}")
+        // The sound is elsewhere now (a cut): timed again, Undo still goes to where the person had it.
+        c.p.late = 8_000; c.p.positionMs = 1_200_000
+        c.press(); assertTrue(abs(c.delay - 8_000) <= 200, "${c.delay}")
+        assertEquals(400L, (c.t.state as TimingState.Moved).beforeMs)
+        c.t.undo(); assertEquals(400L, c.delay); assertEquals(400L, c.p.given)
     }
 }

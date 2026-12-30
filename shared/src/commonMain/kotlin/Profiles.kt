@@ -72,6 +72,8 @@ fun Saved.kit() = Kit(repos, installed, addons, nuvio, currentSource, categorise
 fun Saved.with(k: Kit) = copy(repos = k.repos, installed = k.installed, addons = k.addons, nuvio = k.nuvio, currentSource = k.currentSource, categorised = k.categorised)
 /** How a new profile, or one that changes, comes by its extensions. */
 enum class Kits { Shared, Fresh, Copy }
+/** The settings a profile that starts empty begins with: these, but for what names sources it doesn't have (the category and source Home was at, their order and rows). */
+fun Prefs.startingEmpty(): Prefs { val d = Prefs(); return copy(media = d.media, mediaSource = d.mediaSource, mediaOrder = d.mediaOrder, homeMix = d.homeMix, rowsOff = d.rowsOff, catalogs = d.catalogs, orders = orders.copy(first = d.orders.first)) }
 
 fun pinHash(id: String, pin: String) = sha256("skystream-profile:$id:$pin")
 /** In hexadecimal. */

@@ -5,13 +5,15 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 
 /**
  * A proxy on this device alone, for what looks names up itself (mpv and the browser on a computer, Android's web view) while
  * secure DNS is on and no proxy is set: it reaches each site by the names secure DNS finds ([DesktopDns] through Java on a
- * computer, [lookup] where Java doesn't ask it). https goes through it untouched (CONNECT), as through any proxy.
+ * computer, [lookup] where Java doesn't ask it). Where the proxy set is a SOCKS one, which mpv doesn't speak, it is what they
+ * are told of, and it goes on through that one, which finds the names: never straight, even where that fails. https goes through it untouched (CONNECT), as through any proxy.
  */
 object DnsRelay {
     @Volatile private var server: ServerSocket? = null
@@ -55,6 +57,10 @@ object DnsRelay {
     private fun refuse(o: OutputStream) = runCatching { o.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); o.flush() }.let { }
 
     private fun reach(host: String, port: Int): Socket? {
+        Proxying.now?.takeIf { it.socks && !nearby(host) }?.let { p ->
+            val s = Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress(p.host, p.port)))
+            return runCatching { s.apply { connect(InetSocketAddress.createUnresolved(host, port), 15_000); tcpNoDelay = true } }.onFailure { runCatching { s.close() } }.getOrNull()
+        }
         val found = lookup?.let { l -> runCatching { l(host) }.getOrNull() ?: return null }
         val to = found?.map { InetSocketAddress(it, port) } ?: listOf(InetSocketAddress(host, port))
         for (a in to) runCatching { return Socket().apply { connect(a, 15_000); tcpNoDelay = true } }

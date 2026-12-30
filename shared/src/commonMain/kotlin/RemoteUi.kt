@@ -3,6 +3,7 @@ package com.streamlah
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,20 +20,26 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -47,6 +54,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.put
+import kotlin.math.abs
+import kotlin.math.sign
 
 /** What of the phone's remote is open: where to play [ask] (a screen alone, to control it, where it is null), or the remote. */
 sealed interface RemoteView {
@@ -107,7 +116,7 @@ internal fun BoxScope.RemoteLayer(nav: Nav, wide: Boolean) {
                 override fun stop() { clear(); if (nav.stack.lastOrNull() is Screen.Play) nav.pop(); nav.mini = null }
                 override fun home() { clear(); nav.stack.clear(); nav.tab = Tab.Home }
                 override fun search() { clear(); nav.stack.clear(); nav.tab = Tab.Search }
-                override val canBack get() = nav.stack.isNotEmpty() || nav.tab != Tab.Home || nav.sheet != null || nav.party != null || nav.visiting != null || nav.mediaOpen || nav.profileMenu != null || nav.saveTo != null
+                override val canBack get() = nav.stack.isNotEmpty() || nav.tab != Tab.Home || nav.sheet != null || nav.party != null || nav.visiting != null || nav.mediaOpen || nav.profileMenu != null || nav.saveTo != null || nav.placesFor != null || nav.moveFor != null
                 override fun ask(title: String, note: String, yes: () -> Unit, no: () -> Unit): () -> Unit { val s = Sheet(title, note, listOf(tr("Allow") to yes, tr("Not now") to no)); nav.sheet = s; return { if (nav.sheet === s) nav.sheet = null } }
             }
             host.stage = stage; onDispose { if (host.stage === stage) host.stage = null }
@@ -404,28 +413,36 @@ private fun BoxScope.RemotePage(nav: Nav, slide: Modifier) {
     val l = r.now
     fun close() { nav.remote = null; nav.closedSheet++ }
     if (r.on == null) { LaunchedEffect(Unit) { close() }; return }
-    // Nothing on yet: the ring; something put on: its controls.
-    var part by remember { mutableIntStateOf(if (l?.play == null && l?.step == null) 1 else 0) }
+    // Nothing on yet: the ring, or the touchpad where that was used last; something put on: its controls.
+    val feel = store.prefs.orders.remote
+    var part by remember { mutableIntStateOf(if (l?.play == null && l?.step == null) { if (feel.pad) 2 else 1 } else 0) }
+    fun turn(to: Int) { part = to; if (to > 0 && (to == 2) != feel.pad) store.setPrefs { it.copy(orders = it.orders.copy(remote = it.orders.remote.copy(pad = to == 2))) } }
     LaunchedEffect(l?.step) { if (l?.step == RemoteStep.Locked || l?.step == RemoteStep.Finding || l?.step == RemoteStep.Adding || l?.step == RemoteStep.Loading) part = 0 }
     var name by remember { mutableStateOf("") }; if (l != null) name = l.name
     var open by remember { mutableStateOf<Choices?>(null) }; if (l?.play == null || part != 0 || l.hush && open == Choices.Episodes) open = null
     val art = l?.takeIf { part == 0 }?.play?.let { it.word("art") ?: it.word("poster") }
-    Box(Modifier.fillMaxSize().then(slide).background(Ink.base).pointerInput(Unit) { detectTapGestures { } }.semantics { testTag = "remote-page" }) {
+    // The phone's volume keys are the screen's while this is open, where its volume can be set. The page has the focus for them, again once what lay over it is gone.
+    val keys = remember { FocusRequester() }; val byKeys = store.platform.volumeKeys && feel.volumeKeys
+    if (byKeys) LaunchedEffect(part, l?.typing == null, open, nav.sheet == null) { if (nav.sheet == null && open == null) keys.take() }
+    Box(Modifier.fillMaxSize().then(slide).background(Ink.base).then(if (!byKeys) Modifier else Modifier.focusRequester(keys).onPreviewKeyEvent { k ->
+        if (k.key != Key.VolumeUp && k.key != Key.VolumeDown || r.now?.volume == null) false
+        else { if (k.type == KeyEventType.KeyDown) r.louder(if (k.key == Key.VolumeUp) .05f else -.05f); true }
+    }.focusable()).pointerInput(Unit) { detectTapGestures { } }.semantics { testTag = "remote-page" }) {
         if (art != null) Box(Modifier.fillMaxWidth().fillMaxHeight(.6f)) {
             coil3.compose.AsyncImage(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Ink.base.copy(alpha = .62f), .4f to Ink.base.copy(alpha = .2f), 1f to Ink.base)))
         }
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).widthIn(max = 520.dp).align(Alignment.TopCenter).padding(horizontal = 18.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Box(Modifier.pressable(21.dp, onClick = ::close).semantics { contentDescription = tr("Close") }.size(42.dp).background(Ink.raised.copy(alpha = .8f), CircleShape), Alignment.Center) { Icon(Icons.forward, 18.dp, Ink.ivory, Modifier.rotate(90f)) }
+                Box(Modifier.pressable(21.dp, onClick = ::close).semantics { contentDescription = tr("Close") }.size(42.dp).background(Ink.panel.copy(alpha = .8f), CircleShape), Alignment.Center) { Icon(Icons.forward, 18.dp, Ink.ivory, Modifier.rotate(90f)) }
                 Column(Modifier.weight(1f).pressable(14.dp) { nav.remote = RemoteView.Pick(null) }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(8.dp).background(if (l != null) Hue.green else Ink.mute, CircleShape)); Txt(name.ifEmpty { tr("Phone remote") }, type.label.copy(fontSize = 15.sp)) }
                     Txt(if (l == null) tr("Not connected") else if (l.near) tr("On the same Wi-Fi") else tr("You are away from it"), type.small.copy(color = if (art != null) Ink.ivory else Ink.mute), Modifier.padding(top = 1.dp))
                 }
-                Round(Icons.close, tr("Stop controlling it"), ground = Ink.raised.copy(alpha = .8f)) { r.leave(); close() }
+                Round(Icons.close, tr("Stop controlling it"), ground = Ink.panel.copy(alpha = .8f)) { r.leave(); close() }
             }
-            SlidingChoice(listOf(tr("Playing"), tr("Remote")), part, Modifier.fillMaxWidth().padding(top = 14.dp), height = 42.dp, fill = true) { part = it }
-            if (part == 1) Ring(nav, l, Modifier.weight(1f))
+            SlidingChoice(listOf(tr("Playing"), tr("Remote"), tr("Touchpad")), part, Modifier.fillMaxWidth().padding(top = 14.dp, bottom = if (part == 2) 14.dp else 0.dp), height = 42.dp, fill = true) { turn(it) }
+            if (part > 0) Ring(l, part == 2, Modifier.weight(1f))
             else if (l == null) Middle(Icons.cloud, tr("Not connected"), tr("Is Streamlah still open on {1}? What plays there goes on by itself.", name))
             else {
                 val step = l.step
@@ -523,22 +540,30 @@ private fun RowScope.Under(icon: ImageVector, name: String, ready: Boolean, onCl
     }
 }
 
-/** The screen's own volume, where it can be set from the app. */
+/** The screen's own volume, where it can be set from the app; its sign silences it, and brings it back. */
 @Composable
 private fun Loudness(l: RemoteLive) {
-    val r = LocalStore.current.remote; val v = l.volume ?: return
+    val r = LocalStore.current.remote; val v = r.loud ?: l.volume ?: return
     var held by remember { mutableStateOf<Float?>(null) }
-    LaunchedEffect(held) { val h = held ?: return@LaunchedEffect; delay(120); r.say("volume") { put("v", h) }; delay(1200); held = null }
+    LaunchedEffect(held) { val h = held ?: return@LaunchedEffect; delay(120); r.volume(h); delay(1200); held = null }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp).semantics { contentDescription = tr("Volume") }, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Icon(if ((held ?: v) <= 0f) Icons.mute else Icons.sound, 20.dp, Ink.mute); DialTrack(held ?: v, false, Modifier.weight(1f)) { held = it } }
+        val none = (held ?: v) <= 0f
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Round(if (none) Icons.mute else Icons.sound, if (none) tr("Unmute") else tr("Mute"), 42.dp, Color.Transparent, Ink.mute) { held = null; r.mute() }; DialTrack(held ?: v, false, Modifier.weight(1f).semantics { contentDescription = tr("Volume") }) { held = it } }
     }
 }
 
-/** The ring: arrows round OK, each a small buzz; held, an arrow goes on. Under it Back, Home and Search, and what is typed there. */
+/** The ring, arrows round OK (held, an arrow goes on), or the [pad], swiped on. Each key is felt as the person set it. Under it Back, Home, Search and Menu, and what is typed there. */
 @Composable
-private fun Ring(nav: Nav, l: RemoteLive?, modifier: Modifier) {
+private fun Ring(l: RemoteLive?, pad: Boolean, modifier: Modifier) {
     val store = LocalStore.current; val type = LocalType.current; val r = store.remote; val felt = LocalHapticFeedback.current
-    fun press(k: RemoteKey) { felt.performHapticFeedback(HapticFeedbackType.TextHandleMove); r.press(k) }
+    fun press(k: RemoteKey) {
+        if (k == RemoteKey.Menu && r.now?.menu != true) return
+        val f = store.prefs.orders.remote
+        // A text handle's tick was too faint to feel on many phones.
+        when (f.buzz) { Buzz.Off -> {}; Buzz.Gentle -> felt.performHapticFeedback(HapticFeedbackType.VirtualKey); Buzz.Firm -> felt.performHapticFeedback(HapticFeedbackType.LongPress) }
+        if (f.click) store.platform.click()
+        r.press(k)
+    }
     @Composable fun arrow(k: RemoteKey, name: String, turn: Float, at: Modifier) {
         val scope = rememberCoroutineScope()
         Box(at.size(92.dp).pointerInput(k) { awaitEachGesture {
@@ -547,23 +572,61 @@ private fun Ring(nav: Nav, l: RemoteLive?, modifier: Modifier) {
             try { waitForUpOrCancellation() } finally { on.cancel() }
         } }.semantics { contentDescription = name; onClick { press(k); true } }, Alignment.Center) { Icon(Icons.forward, 26.dp, Ink.ivory, Modifier.rotate(turn)) }
     }
-    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(26.dp), Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(6.dp))
+    // The pad has what is left by all under it, so nothing of that is out of sight.
+    BoxWithConstraints(modifier.fillMaxWidth()) { val tall = (maxHeight - 236.dp - (if (l?.typing != null) 86.dp else 0.dp) - if (l?.play != null) 86.dp else 0.dp).coerceIn(200.dp, 420.dp)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), Arrangement.spacedBy(26.dp), Alignment.CenterHorizontally) {
+        if (!pad) Spacer(Modifier.height(6.dp))
+        if (pad) Pad(Modifier.fillMaxWidth().height(tall)) { press(it) }
         // Left is left, whatever is read.
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Box(Modifier.size(280.dp).background(Brush.verticalGradient(listOf(Ink.line, Ink.raised)), CircleShape).border(1.dp, Ink.line, CircleShape)) {
+        else CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Box(Modifier.size(280.dp).background(Brush.verticalGradient(listOf(Ink.line, Ink.raised)), CircleShape).border(1.dp, Ink.line, CircleShape)) {
             arrow(RemoteKey.Up, tr("Up"), -90f, Modifier.align(Alignment.TopCenter)); arrow(RemoteKey.Down, tr("Down"), 90f, Modifier.align(Alignment.BottomCenter))
             arrow(RemoteKey.Left, tr("Left"), 180f, Modifier.align(Alignment.CenterStart)); arrow(RemoteKey.Right, tr("Right"), 0f, Modifier.align(Alignment.CenterEnd))
-            Box(Modifier.align(Alignment.Center).size(112.dp).background(Ink.base, CircleShape).padding(8.dp).pressable(48.dp) { press(RemoteKey.Ok) }.fillMaxSize().background(Ink.pandan, CircleShape), Alignment.Center) { Txt(tr("OK"), type.row.copy(color = Ink.on, fontSize = 20.sp)) }
+            Box(Modifier.align(Alignment.Center).size(112.dp).background(Ink.base, CircleShape).padding(8.dp).pressable(48.dp, onLong = { press(RemoteKey.Menu) }) { press(RemoteKey.Ok) }.fillMaxSize().background(Ink.pandan, CircleShape), Alignment.Center) { Txt(tr("OK"), type.row.copy(color = Ink.on, fontSize = 20.sp)) }
         } }
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
-            for ((k, icon, name) in listOf(Triple(RemoteKey.Back, Icons.back, tr("Back")), Triple(RemoteKey.Home, Icons.home, tr("Home")), Triple(RemoteKey.Search, Icons.search, tr("Search"))))
-                Column(Modifier.widthIn(max = 100.dp), Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally) { Round(icon, name, 58.dp) { press(k) }; Txt(name, type.small) }
+        Row(Modifier.fillMaxWidth()) {
+            for ((k, icon, name) in listOfNotNull(Triple(RemoteKey.Back, Icons.back, tr("Back")), Triple(RemoteKey.Home, Icons.home, tr("Home")), Triple(RemoteKey.Search, Icons.search, tr("Search")), if (l?.menu == true) Triple(RemoteKey.Menu, Icons.dots, tr("Menu")) else null))
+                Column(Modifier.weight(1f), Arrangement.spacedBy(7.dp), Alignment.CenterHorizontally) { Round(icon, name, 58.dp) { press(k) }; Txt(name, type.small.copy(textAlign = TextAlign.Center), maxLines = 2) }
         }
         l?.typing?.let { there -> TypeThere(there) }
         if (l != null) Loudness(l)
         if (l?.play != null) RemoteNow(l)
         Spacer(Modifier.height(10.dp))
-    }
+    } }
+}
+
+/** How far a finger goes on the [Pad] for its first step, so a flick is one, and for each after it. */
+private val FIRST_STEP = 22.dp; private val EACH_STEP = 52.dp
+
+/** The touchpad: a swipe goes that way, further the longer it is; a tap is OK, and held it is Menu. A light follows the finger. */
+@Composable
+private fun Pad(modifier: Modifier, onKey: (RemoteKey) -> Unit) {
+    val press by rememberUpdatedState(onKey); var at by remember { mutableStateOf<Offset?>(null) }; val light = Ink.pandan
+    Box(modifier.clip(RoundedCornerShape(28.dp)).background(Brush.verticalGradient(listOf(Ink.line, Ink.raised))).border(1.dp, Ink.line, RoundedCornerShape(28.dp))
+        .drawBehind { at?.let { drawCircle(Brush.radialGradient(listOf(light.copy(alpha = .45f), light.copy(alpha = 0f)), it, 70.dp.toPx()), 70.dp.toPx(), it) } }
+        .pointerInput(Unit) { awaitEachGesture {
+            val down = awaitFirstDown(); down.consume(); at = down.position
+            var from = down.position
+            /** The finger now; null once it is lifted. */
+            suspend fun AwaitPointerEventScope.next(): Offset? { val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return null; c.consume(); return if (c.pressed) c.position.also { at = it } else null }
+            /** A step from [from] towards [to], where it is [far] enough. */
+            fun step(to: Offset, far: Float): Boolean {
+                val d = to - from; val along = abs(d.x) >= abs(d.y)
+                if ((if (along) abs(d.x) else abs(d.y)) < far) return false
+                press(if (along) { if (d.x > 0) RemoteKey.Right else RemoteKey.Left } else if (d.y > 0) RemoteKey.Down else RemoteKey.Up)
+                from = if (along) Offset(from.x + sign(d.x) * far, to.y) else Offset(to.x, from.y + sign(d.y) * far)
+                return true
+            }
+            try {
+                val went = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { while (true) { val p = next() ?: return@withTimeoutOrNull false; if (step(p, FIRST_STEP.toPx())) return@withTimeoutOrNull true }; @Suppress("UNREACHABLE_CODE") false }
+                if (went == false) press(RemoteKey.Ok) else {
+                    if (went == null) press(RemoteKey.Menu)
+                    while (true) { val p = next() ?: break; if (went == true) while (step(p, EACH_STEP.toPx())) Unit }
+                }
+            } finally { at = null }
+        } }
+        .semantics { contentDescription = tr("Touchpad"); testTag = "remote-pad"; onClick { press(RemoteKey.Ok); true }
+            customActions = listOf(RemoteKey.Up to tr("Up"), RemoteKey.Down to tr("Down"), RemoteKey.Left to tr("Left"), RemoteKey.Right to tr("Right"), RemoteKey.Menu to tr("Menu")).map { (k, w) -> CustomAccessibilityAction(w) { press(k); true } } },
+        Alignment.Center) { Txt(tr("Swipe to move, tap for OK"), LocalType.current.body.copy(textAlign = TextAlign.Center), Modifier.padding(24.dp), 3) }
 }
 
 /** Typed here with the phone's keyboard, written there as it is. */

@@ -11,7 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 /** How many pieces of a download are asked for at once where the person hasn't chosen ([Prefs.downloadParts] 0). */
-fun downloadParts(chosen: Int, lowMemory: Boolean) = if (chosen > 0) chosen else if (lowMemory) 2 else 4
+fun downloadParts(chosen: Int, lowMemory: Boolean) = if (chosen > 0) chosen else if (lowMemory) 4 else 8
 /** A server saying it is read too fast: some sites stop a download that asks for many pieces at once. */
 internal fun tooFast(e: Throwable) = e.message == "HTTP 429" || e.message == "HTTP 503"
 /** How long the engine is waited for to say what an extension does to a stream's requests (iPhone, computers), in ms. */
@@ -148,6 +148,18 @@ internal fun hlsPieces(text: String, prefix: String, resolve: (String) -> String
     return HlsPieces(out.toString(), all, seconds)
 }
 
+/** Every sound a video has, where the languages to keep are said ([downloadSounds]); asked of a saver's wants as a language, whether all are. */
+const val ALL_SOUNDS = "*"
+/** No more sounds than this are kept of one video. */
+private const val MOST_SOUNDS = 24
+/** What a list gives to choose from: the heights of its pictures ([heightsIn]), and its sounds' languages, as it says them; none where its sound is in its picture. */
+class ListInside(val heights: List<Int>, val sounds: List<String>)
+internal suspend fun listInside(url: String, text: suspend (String) -> Pair<String, String>): ListInside {
+    val top = text(url).second
+    val sounds = top.lines().map { it.trim() }.filter { it.startsWith("#EXT-X-MEDIA:") }.map(::attributes).filter { it["TYPE"] == "AUDIO" }.map { (it["LANGUAGE"] ?: it["NAME"]).orEmpty() }
+    return ListInside(heightsOf(top), sounds.filter { it.isNotBlank() }.distinct())
+}
+
 /** What keeping a list comes to: the pieces to fetch, the lists to write, and the one to play. */
 internal class HlsPlan(val todo: List<HlsPiece>, val writes: Map<String, String>) {
     val sign get() = "${todo.size} ${todo.map { it.name + it.length }.hashCode()}"
@@ -163,9 +175,14 @@ internal suspend fun hlsPlan(url: String, most: Int, wants: (String, String) -> 
     val all = renditions(top).filter { it.type == "AUDIO" && it.group == v.audio || it.type == "SUBTITLES" && it.group == v.subs }
     // The sound that goes with the picture always; other languages as they are wanted.
     val sound = all.filter { it.type == "AUDIO" }
-    val main = sound.firstOrNull { wants("AUDIO", it.language) } ?: sound.firstOrNull { it.default } ?: sound.firstOrNull()
-    val kept = all.filter { it === main || wants(it.type, it.language) }.distinctBy { it.type + it.language }.take(6)
-    val lines = ArrayList<String>()
+    val every = wants("AUDIO", ALL_SOUNDS)
+    // A sound with no address of its own is in the picture itself, and comes with it.
+    val within = top.lines().map { it.trim() }.filter { l -> l.startsWith("#EXT-X-MEDIA:") && attributes(l).let { it["TYPE"] == "AUDIO" && it["GROUP-ID"].orEmpty() == v.audio && it["URI"] == null } }
+    val main = (if (every) null else sound.firstOrNull { wants("AUDIO", it.language) }) ?: if (within.isNotEmpty()) null else sound.firstOrNull { it.default } ?: sound.firstOrNull()
+    // Of one language several (a commentary, one for those who can't see): only where every sound is wanted.
+    val kept = (if (every) sound.sortedBy { it !== main }.distinctBy { it.url } else sound.filter { it === main || wants("AUDIO", it.language) }.distinctBy { it.language }).take(MOST_SOUNDS) +
+        all.filter { it.type == "SUBTITLES" && wants(it.type, it.language) }.distinctBy { it.language }.take(6)
+    val lines = ArrayList(within)
     for ((i, r) in kept.withIndex()) {
         val got = try { val (u, t) = text(resolve(at, r.url)!!); hlsPieces(t, "r$i") { resolve(u, it) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { if (r === main) throw e else null } ?: continue
         todo += got.all; writes["r$i.m3u8"] = got.text
@@ -230,9 +247,9 @@ internal fun joinVtt(parts: List<String>): String = buildString {
  * it says how long they are, else a few of each kind asked for (at its start, middle and end) and the rest taken to be as
  * large. [length]: a file's bytes, -1 where its server doesn't say, null where it is a list. -1 where it can't be told.
  */
-internal suspend fun keptBytes(url: String, hls: Boolean, most: Int, resolve: (String, String) -> String?, text: suspend (String) -> Pair<String, String>, length: suspend (String) -> Long?): Long = kotlinx.coroutines.coroutineScope {
-    if (!hls) return@coroutineScope length(url) ?: keptBytes(url, true, most, resolve, text, length)
-    val plan = hlsPlan(url, most, { _, _ -> false }, resolve, text)
+internal suspend fun keptBytes(url: String, hls: Boolean, most: Int, resolve: (String, String) -> String?, text: suspend (String) -> Pair<String, String>, wants: (String, String) -> Boolean = { _, _ -> false }, length: suspend (String) -> Long?): Long = kotlinx.coroutines.coroutineScope {
+    if (!hls) return@coroutineScope length(url) ?: keptBytes(url, true, most, resolve, text, wants, length)
+    val plan = hlsPlan(url, most, wants, resolve, text)
     // By list and kind: a key is a few bytes; the picture's start and its pieces, and the sound's, are what it comes to.
     val kinds = plan.todo.mapNotNull { p -> pieceName.matchEntire(p.name)?.let { p.name.substring(0, it.groupValues[1].length + 1) }?.takeIf { !it.endsWith('k') }?.let { it to p } }.groupBy({ it.first }, { it.second })
     var sum = 0L
@@ -250,7 +267,8 @@ internal suspend fun keptBytes(url: String, hls: Boolean, most: Int, resolve: (S
 
 /** The heights of the pictures a list gives to choose from; a single 0 where there is nothing to choose: it is one picture's own pieces, or doesn't say. [text] as [hlsPlan]'s. */
 internal suspend fun heightsIn(url: String, text: suspend (String) -> Pair<String, String>): List<Int> =
-    variants(text(url).second).map { it.height }.distinct().sortedDescending().ifEmpty { listOf(0) }
+    heightsOf(text(url).second)
+private fun heightsOf(top: String): List<Int> = variants(top).map { it.height }.distinct().sortedDescending().ifEmpty { listOf(0) }
 /** Which of [heights] is kept at [most] (see [fit]). */
 internal fun fitHeight(heights: List<Int>, most: Int): Int = fit(heights.map { Variant("", it, 0, null, null, "") }, most)?.height ?: 0
 

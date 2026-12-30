@@ -32,7 +32,7 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 class WebsiteKeeper(private val store: Store) {
     private val platform get() = store.platform
-    val all: List<MediaServer> get() = store.saved.servers.filter { it.kind.web }
+    val all: List<MediaServer> get() = store.servers.filter { it.kind.web }
     /** A website being looked at, as it is added: its address, and how each step stands. */
     class Looking(val address: String, id: String) {
         /** What it is kept as: one added already, or its own. Known for good once it is seen what is at its address ([idFor]). */
@@ -167,8 +167,9 @@ class WebsiteKeeper(private val store: Store) {
         val map = (l.map ?: SiteMap()).let { if (asSource) it else it.copy(works = false) }
         val had = all.firstOrNull { it.id == l.id }
         // Its name is what its titles are kept under: one added already keeps it.
-        val name = had?.name ?: uniqueName(l.name.text.toString().trim().take(40).ifBlank { nameOf(l.address, map) })
-        val kept = MediaServer(l.id, ServerKind.Website, name, l.address, site = map.copy(popups = had?.site?.popups == true), label = had?.label)
+        val wanted = l.name.text.toString().trim().take(40).ifBlank { nameOf(l.address, map) }
+        val name = had?.name ?: uniqueName(wanted)
+        val kept = MediaServer(l.id, ServerKind.Website, name, l.address, site = map.copy(popups = had?.site?.popups == true), label = if (had != null) had.label else shownAs(wanted, name))
         // Its sign-in kept with it: the one made as it was looked at, where its titles showed with it; else the one it had.
         store.keepServer(kept, l.signIn?.takeIf { map.signIn == null }?.text() ?: store.library.secretOf(kept))
         if (l.signIn != null) loadSignIns()
@@ -179,7 +180,12 @@ class WebsiteKeeper(private val store: Store) {
 
     /** A website is one for its host; a TVBox link is its whole address, as one host (GitHub's) holds many. */
     private fun at(address: String, box: Boolean?) = all.firstOrNull { w -> if (w.site?.tvBox == true) box != false && TvBox.sameLink(w.address, address) else box != true && hostIn(w.address) == hostIn(address) }
-    private fun idFor(address: String, box: Boolean? = null) = at(address, box)?.id ?: ("site-" + md5(address).take(12))
+    /** One another profile has among its own is another, with a sign-in and a name of its own ([MediaServer.whose]). */
+    private fun newId(address: String) = ("site-" + md5(address).take(12)).let { id -> if (hidden(id)) "site-" + md5(address + "|" + store.saved.kitId()).take(12) else id }
+    private fun hidden(id: String) = all.none { it.id == id } && store.saved.servers.any { it.id == id }
+    /** The name it shows, where [name] had a number put after [wanted] only for another profile's sake. */
+    private fun shownAs(wanted: String, name: String) = wanted.takeIf { it != name && store.sources.none { s -> s.name == it } && all.none { s -> s.name == it || s.shown == it } }
+    private fun idFor(address: String, box: Boolean? = null) = at(address, box)?.id ?: newId(address)
     /** What a website is called until the person names it. */
     fun nameOf(address: String, map: SiteMap?) = if (map?.tvBox == true) TvBox.nameFor(address) else siteName(address)
     /** Whether one of the person's websites is at [address]'s site; for a TVBox link ([box]), that very link. */
@@ -191,8 +197,9 @@ class WebsiteKeeper(private val store: Store) {
     suspend fun take(item: PackItem): Boolean {
         val address = websiteAddress(item.url) ?: return false
         if (has(address, item.site?.tvBox ?: false)) return false
-        val name = uniqueName(item.name.trim().take(40).ifBlank { nameOf(address, item.site) })
-        store.keepServer(MediaServer("site-" + md5(address).take(12), ServerKind.Website, name, address, site = item.site?.taken() ?: SiteMap()), null)
+        val wanted = item.name.trim().take(40).ifBlank { nameOf(address, item.site) }
+        val name = uniqueName(wanted)
+        store.keepServer(MediaServer(newId(address), ServerKind.Website, name, address, site = item.site?.taken() ?: SiteMap(), label = shownAs(wanted, name)), null)
         return true
     }
 
@@ -326,6 +333,8 @@ class WebsiteKeeper(private val store: Store) {
         if (players.isEmpty()) {
             // Its page out of sight would play the episode it opens on, not this one.
             if (SiteReader.POSTED in url) throw ServerError(tr("No video was caught on its page"))
+            // A page that only leads to its player's (animezid.org's /watch.php to /play.php): that page's.
+            page?.let { SiteReader.playPage(platform.dom!!, it, url) }?.let { return streamsOn(it) }
             // A person's or a list's page has no video of its own: what its page would play out of sight is its ads.
             if (page != null && SiteReader.listedTitles(platform.dom!!, page, url).isNotEmpty()) throw ServerError(tr("No video was caught on its page"))
             // A site whose pages gave no video twice running (its videos sealed, as vegaplay's): the person's other sources are

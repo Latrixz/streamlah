@@ -10,13 +10,15 @@ class HomeAheadTest {
     @AfterTest fun done() { scope.cancel() }
     private val files = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+    private val opened = java.util.Collections.synchronizedList(ArrayList<String>())
     private var clock = 1_800_000_000_000L
-    private var takes = 0L; private var none = false; private var short = false; private var onData = false; private var most = Int.MAX_VALUE
+    private var takes = 0L; private var none = false; private var short = false; private var tv = false; private var onData = false; private var most = Int.MAX_VALUE
     private fun title(n: String) = Title(n, n, "P")
     private fun store(): Store {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
         return Store(object : Platform by real {
             override val lowMemory get() = short
+            override val isTv get() = tv
             override val engineAtOnce get() = most
             override val metered get() = onData
             override val countsData get() = onData
@@ -28,6 +30,7 @@ class HomeAheadTest {
                 "loadPlugin" in request -> """{"id":1,"result":{"providers":[{"name":"P","lang":"en","hasMainPage":true,"sections":[]}]}}"""
                 "loadLinks" in request -> { val d = Regex("\"data\":\"([^\"]+)\"").find(request)!!.groupValues[1]; asked += d; delay(takes)
                     if (none) """{"id":1,"result":{"links":[],"subtitles":[]}}""" else """{"id":1,"result":{"links":[{"name":"S","url":"http://127.0.0.1:5000/g/$d","quality":1080,"type":"M3U8"}],"subtitles":[]}}""" }
+                "\"load\"" in request -> { opened += "load"; """{"id":1,"result":{"name":"a","url":"a","type":"TvSeries","episodes":[{"name":"One","season":1,"episode":1,"data":"a-1"},{"name":"Two","season":1,"episode":2,"data":"a-2"}],"syncIds":{"imdb":"tt0409591"}}}""" }
                 "\"behind\"" in request -> """{"id":1,"result":{"url":"https://far/${request.substringAfter("/g/").substringBefore('"')}.m3u8","headers":{"Referer":"https://vid/"}}}"""
                 else -> """{"id":1,"result":{}}"""
             }
@@ -53,11 +56,28 @@ class HomeAheadTest {
         // Grown old: asked anew too.
         s.on { readyNext() }; val n = asked.size; clock += 11 * 60_000; s.on { streams(of("b"), "b-1") }; assertEquals(n + 1, asked.size)
     }
+    /** A title come by sync, its page never opened here: the picture of the episode it was left at is found as Home is looked at, its page asked for once. */
+    @Test fun episodePicturesFound() = runBlocking<Unit> {
+        val s = store(); s.watched("a"); val still = "https://episodes.metahub.space/tt0409591/1/1/"
+        fun left() = s.progress(s.of("a"))!!
+        assertTrue(s.watchPictures(left(), false, false).all { it == null })
+        // Where memory is short, not the whole row ahead; nor on counted data, with the setting off, or where the cards are posters.
+        short = true; s.on { findStills() }; short = false; onData = true; s.on { findStills() }; onData = false
+        s.on { setPrefs { it.copy(watchCards = WatchCards.Posters) }; findStills(); setPrefs { it.copy(watchCards = WatchCards.Wide, early = false) }; findStills(); setPrefs { it.copy(early = true) } }
+        assertEquals(0, opened.size)
+        s.on { findStills() }; assertEquals(1, opened.size)
+        assertEquals(true, s.watchPictures(left(), false, false).firstOrNull { it != null }?.startsWith(still), "${s.watchPictures(left(), false, false)}")
+        // Found: not asked again; and kept with it as it plays on, for the other devices.
+        s.on { findStills(); findStill(left()) }; assertEquals(1, opened.size)
+        s.watched("a"); assertEquals(true, left().ownStill?.startsWith(still))
+    }
     @Test fun notMoreThanItShould() = runBlocking<Unit> {
         val s = store(); s.watched("a", "b")
         onData = true; s.on { readyNext() }; assertEquals(listOf("a-1"), asked.toList())
         onData = false; short = true; s.on { readyNext() }; assertEquals(1, asked.size)
-        short = false; s.on { setPrefs { it.copy(early = false) }; readyNext() }; assertEquals(1, asked.size)
+        // Nor on a TV: a source's scripts beside a remote going along Home made it lag.
+        short = false; tv = true; s.on { readyNext() }; assertEquals(1, asked.size); tv = false
+        s.on { setPrefs { it.copy(early = false) }; readyNext() }; assertEquals(1, asked.size)
         // Its kept link plays by itself: only the other is looked for.
         s.on { setPrefs { it.copy(early = true) }; playedWith(of("b"), "b-1", Stream("S", "https://x/b", 1080, "M3U8", emptyMap(), false), emptyList()) }; delay(200)
         s.on { readyNext() }; assertEquals(1, asked.size)

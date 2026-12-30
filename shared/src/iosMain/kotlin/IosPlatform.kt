@@ -16,6 +16,8 @@ import kotlinx.serialization.json.*
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
+import okio.buffer
+import okio.use
 import okio.SYSTEM
 import okio.openZip
 import platform.Foundation.*
@@ -57,7 +59,7 @@ private object Asked {
 private val moved = Regex("/[^\"\\\\]*?/Containers/Data/Application/[0-9A-Fa-f-]{36}(?:/Documents/Data/Application/[0-9A-Fa-f-]{36})?")
 internal fun hereNow(path: String, home: String = NSHomeDirectory()) = moved.replace(path, Regex.escapeReplacement(home))
 
-class IosPlatform(private val scope: CoroutineScope) : Platform {
+class IosPlatform(private val scope: CoroutineScope) : Platform, LineFiles {
     // Notifications of what is new (IosNotes.kt): local ones, and iOS's background refresh while the app is closed.
     override val hasNotifications get() = true
     override val notifies get() = IosNotes.allowed.also { IosNotes.refresh() }
@@ -193,7 +195,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun pageGrounds(path: String, words: List<PageWords>) = IosPageWords.grounds(path, words)
     // Models (Translate on this device) are GBs the phone fetches again itself: their folder is kept out of iCloud's backups.
     override fun dataPath(name: String): String = (root / name).also { p ->
-        if (name == "models" && !files.exists(p)) { files.createDirectories(p); NSURL.fileURLWithPath(p.toString()).setResourceValue(NSNumber(bool = true), NSURLIsExcludedFromBackupKey, null) }
+        // The person's own files are kept elsewhere too, and can be large.
+        if (name in setOf("models", "own-books", "own-songs") && !files.exists(p)) { files.createDirectories(p); NSURL.fileURLWithPath(p.toString()).setResourceValue(NSNumber(bool = true), NSURLIsExcludedFromBackupKey, null) }
     }.toString()
     override suspend fun moveFile(from: String, to: String) = withContext(Dispatchers.Default) {
         runCatching { val t = hereNow(to).toPath(); t.parent?.let { files.createDirectories(it) }; if (files.exists(t)) false else { files.atomicMove(hereNow(from).toPath(), t); true } }.getOrDefault(false)
@@ -201,6 +204,14 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun read(name: String) = withContext(Dispatchers.Default) { (root / name).takeIf { files.exists(it) }?.let { p -> files.read(p) { readUtf8() } } }
     private val writing = Mutex()
     override suspend fun write(name: String, text: String) { withContext(Dispatchers.Default) { writing.withLock { val t = root / "$name.tmp"; t.parent?.let { files.createDirectories(it) }; files.write(t) { writeUtf8(text) }; if (goesThrough(name)) toDisk(t.toString()); files.atomicMove(t, root / name) } } }
+    override suspend fun <T> readLines(name: String, take: (Sequence<String>) -> T): T? = withContext(Dispatchers.Default) { (root / name).takeIf { files.exists(it) }?.let { p -> files.read(p) { take(generateSequence { readUtf8Line() }) } } }
+    // A long one keeps only others like it waiting, not every other file's.
+    private val writingLines = Mutex()
+    override suspend fun writeLines(name: String, lines: Sequence<String>) { withContext(Dispatchers.Default) { writingLines.withLock {
+        val t = root / "$name.tmp"; t.parent?.let { files.createDirectories(it) }
+        try { files.write(t) { for (l in lines) { writeUtf8(l); writeUtf8("\n") } } } catch (e: Throwable) { runCatching { files.delete(t) }; throw e }
+        if (goesThrough(name)) toDisk(t.toString()); files.atomicMove(t, root / name)
+    } } }
     /** What was written to [path], on the disk itself before it takes the old file's place ([goesThrough]). */
     private fun toDisk(path: String) { val f = platform.posix.open(path, platform.posix.O_RDONLY); if (f >= 0) { platform.posix.fsync(f); platform.posix.close(f) } }
     override suspend fun secret(name: String) = read("$name.secret")
@@ -398,6 +409,10 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override fun sideloadFile(names: List<String>) = names.firstOrNull { Regex("streamlah-ios-.*\\.ipa").matches(it) }
     override fun openPage(url: String): Boolean { val u = NSURL.URLWithString(url) ?: return false; UIApplication.sharedApplication.openURL(u, emptyMap<Any?, Any>(), null); return true }
     override val deviceFiles: DeviceFiles? by lazy { IosVideos(this, dataPath("device-folders.json"), scope) }
+    override val songFiles: SongFiles? by lazy { IosSongs(this, IosVideos(this, dataPath("song-folders.json"), scope)) }
+    override fun lanAddress() = lanHere()
+    override fun openFilesDoor(port: Int, answer: suspend (String) -> ByteArray?): Door? = lanAddress()?.let { openIosDoor(it, port, answer) }
+    override suspend fun appendBytes(path: String, bytes: ByteArray) { withContext(Dispatchers.Default) { val f = hereNow(path).toPath(); f.parent?.let { files.createDirectories(it) }; files.appendingSink(f).buffer().use { it.write(bytes) } } }
     private var picking: NSObject? = null
     override fun pickSubtitle(onPicked: (Subtitle) -> Unit): Boolean {
         val from = topController() ?: return false
@@ -407,7 +422,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
                 val u = didPickDocumentsAtURLs.firstOrNull() as? NSURL ?: return
                 val open = u.startAccessingSecurityScopedResource(); val b = NSData.dataWithContentsOfURL(u)?.toBytes(); if (open) u.stopAccessingSecurityScopedResource()
                 val name = u.lastPathComponent.orEmpty(); val ext = name.substringAfterLast('.', "").lowercase()
-                if (b != null && b.isNotEmpty() && b.size < 8_000_000) scope.launch { onPicked(Subtitle(name.substringBeforeLast('.').take(40), keep(name.filter { it.isLetterOrDigit() || it == '.' }.takeLast(40), b), kind = if (ext in setOf("srt", "ass", "ssa", "vtt", "ttml")) ext else "srt")) }
+                if (b != null && b.isNotEmpty() && b.size < 8_000_000) scope.launch { onPicked(Subtitle(chosenSubtitleName(name), keep(name.filter { it.isLetterOrDigit() || it == '.' }.takeLast(40), b), kind = if (ext in setOf("srt", "ass", "ssa", "vtt", "ttml")) ext else "srt")) }
             }
             override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
         }
@@ -444,6 +459,23 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         }
         picking = told
         from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = listOf(platform.UniformTypeIdentifiers.UTTypeData), asCopy = true).apply { delegate = told }, true, null)
+        return true
+    }
+    override fun textOf(bytes: ByteArray) = textOf(bytes, null)
+    override fun pickFiles(ends: Set<String>, onPicked: (List<PickedFile>) -> Unit): Boolean {
+        val from = topController() ?: return false
+        val told = object : NSObject(), UIDocumentPickerDelegateProtocol {
+            override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                picking = null
+                // Copies iOS made for this app: moved where they go, or taken away.
+                val all = didPickDocumentsAtURLs.mapNotNull { (it as? NSURL)?.let { u -> u.path?.let { p -> PickedFile(u.lastPathComponent.orEmpty(), p, copy = true) } } }
+                if (all.isNotEmpty()) scope.launch { onPicked(all) }
+            }
+            override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
+        }
+        picking = told
+        val kinds = ends.mapNotNull { platform.UniformTypeIdentifiers.UTType.typeWithFilenameExtension(it.removePrefix(".")) }.ifEmpty { listOf(platform.UniformTypeIdentifiers.UTTypeData) }
+        from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = kinds, asCopy = true).apply { delegate = told; allowsMultipleSelection = true }, true, null)
         return true
     }
     override fun pickPicture(onPicked: (ByteArray) -> Unit): Boolean {
@@ -483,17 +515,17 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = listOf(platform.UniformTypeIdentifiers.UTTypeMovie, platform.UniformTypeIdentifiers.UTTypeVideo, platform.UniformTypeIdentifiers.UTTypeData), asCopy = false).apply { delegate = told }, true, null)
         return true
     }
-    override fun saveFile(name: String, text: String, onFailed: () -> Unit, place: FilePlace?, onSaved: () -> Unit): Boolean {
+    override fun saveFiles(files: List<Pair<String, ByteArray>>, onFailed: () -> Unit, place: FilePlace?, onSaved: () -> Unit): Boolean {
         val from = topController() ?: return false
         // Written beside the app first; the picker copies it where the person chooses (Files, iCloud Drive).
-        val path = NSTemporaryDirectory().toPath() / name
-        if (runCatching { files.write(path) { writeUtf8(text) } }.isFailure) { onFailed(); return true }
+        val paths = files.map { NSTemporaryDirectory().toPath() / it.first }
+        if (runCatching { files.forEachIndexed { i, f -> this.files.write(paths[i]) { write(f.second) } } }.isFailure) { onFailed(); return true }
         val told = object : NSObject(), UIDocumentPickerDelegateProtocol {
             override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) { picking = null; scope.launch { onSaved() } }
             override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
         }
         picking = told
-        from.presentViewController(UIDocumentPickerViewController(forExportingURLs = listOf(NSURL.fileURLWithPath(path.toString())), asCopy = true).apply { delegate = told }, true, null)
+        from.presentViewController(UIDocumentPickerViewController(forExportingURLs = paths.map { NSURL.fileURLWithPath(it.toString()) }, asCopy = true).apply { delegate = told }, true, null)
         return true
     }
     override fun pickText(onFailed: () -> Unit, place: FilePlace?, onPicked: (String) -> Unit): Boolean {
@@ -529,6 +561,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val sound get() = loudness
     private var buttons by mutableStateOf<Float?>(null)
     override val keyedVolume get() = buttons
+    /** The keyboard's own click, for the remote's keys. */
+    override fun click() { platform.AudioToolbox.AudioServicesPlaySystemSound(1104u) }
     override fun nudgeVolume(by: Float): Float {
         val slider = systemSlider()
         if (now() - loudAt > 1500) loudness = AVAudioSession.sharedInstance().outputVolume
@@ -661,8 +695,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
 
     private val saver = IosSaver()
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
-    override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
-    override suspend fun listHeights(stream: Stream) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.heights(relay(stream.url, h, stream.url) ?: stream.url, h) }
+    override suspend fun keptSize(stream: Stream, most: Int, wants: (String, String) -> Boolean) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most, wants) }
+    override suspend fun listInside(stream: Stream) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.inside(relay(stream.url, h, stream.url) ?: stream.url, h) }
     override suspend fun pace(stream: Stream, most: Int, bytes: Long) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.pace(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most, bytes) }
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T): T? = withContext(Dispatchers.Default) {
         runCatching {

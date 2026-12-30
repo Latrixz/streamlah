@@ -111,6 +111,10 @@ class GraphicsTest {
         val back = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)!!
         assertEquals(8, back.width); assertEquals(6, back.height)
         near(0xFF3366CC.toInt(), back.getPixel(4, 3), 6)
+        // Half clear: over black, each colour where it belongs.
+        val half = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(0x80FF8000.toInt()) }
+        val dark = ByteArrayOutputStream().also { assertTrue(half.compress(Bitmap.CompressFormat.JPEG, 95, it)) }.toByteArray()
+        near(0xFF804000.toInt(), BitmapFactory.decodeByteArray(dark, 0, dark.size)!!.getPixel(4, 4), 6)
         val png = ByteArrayOutputStream().also { assertTrue(b.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
         assertEquals(0xFF3366CC.toInt(), BitmapFactory.decodeByteArray(png, 0, png.size)!!.getPixel(0, 0))
         val webp = Base64.getDecoder().decode("UklGRiIAAABXRUJQVlA4TBYAAAAvB0ABAAdQs86Uuf8BgCD8b5uI6H8I")

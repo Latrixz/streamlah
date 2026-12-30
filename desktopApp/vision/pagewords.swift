@@ -1,7 +1,7 @@
 // The words on a manga page, read with Apple's Vision (on the Mac itself: nothing is sent), for StreamLah to translate.
-// pagewords <picture> <language, as "ko", or "-"> [<top> <bottom>] prints a JSON list of blocks: x, y, w, h (pixels from the
-// top left of the whole picture), text, lines; only rows top to bottom where they are given (a long page read a band at a time).
-// A tall webtoon slice is read in overlapping pieces, so its words aren't shrunk to nothing; lines close together are one block (a balloon).
+// pagewords <picture> <language, as "ko", or "-"> [<top> <bottom>] prints a JSON list of lines: x, y, w, h (pixels from the
+// top left of the whole picture), text; only rows top to bottom where they are given (a long page read a band at a time).
+// A tall webtoon slice is read in overlapping pieces, so its words aren't shrunk to nothing. The app makes balloons of the lines (pageBlocks).
 import Foundation
 import Vision
 import CoreGraphics
@@ -33,12 +33,11 @@ let lookAlikes: [Character: Character] = ["А": "A", "В": "B", "Е": "E", "К":
     "Т": "T", "Х": "X", "У": "Y", "І": "I", "Ј": "J", "Ѕ": "S", "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o",
     "р": "p", "с": "c", "т": "t", "х": "x", "у": "y", "і": "i", "ј": "j", "ѕ": "s", "Ү": "Y", "ԛ": "q", "ԝ": "w"]
 func latin(_ t: String) -> String { cyrillic ? t : String(t.map { lookAlikes[$0] ?? $0 }) }
-let spaced = !(lang.hasPrefix("ja") || lang.hasPrefix("zh"))
 
 let W = image.width
 let H = args.count >= 5 ? min(image.height, max(0, Int(args[4]) ?? image.height)) : image.height
 let step = max(1200, Int(Double(W) * 1.5)), overlap = min(step / 4, 400)
-var lines: [Line] = []
+var lines: [Line] = [], cut: [Line] = []
 // Read quickly somewhere, as the careful reading failed: said by leaving with 3, so its words aren't kept as the page's.
 var rough = false
 // PAGEWORDS_QUICK=1: read quickly only (no model to ready, a fraction of a second; rougher), as the careful reading is readied.
@@ -74,6 +73,9 @@ while top < H {
         guard let t = o.topCandidates(1).first.map({ latin($0.string).trimmingCharacters(in: .whitespaces) }), !t.isEmpty else { continue }
         let b = o.boundingBox  // 0 to 1, from the bottom left
         let l = Line(x: b.minX * Double(W), y: Double(top) + (1 - b.maxY) * ph, w: b.width * Double(W), h: b.height * ph, text: t)
+        // A piece's end cut through it: half a line, read as other words. Whole in the piece this one overlaps, unless too tall (cutOff, Translate.kt).
+        let edge = max(4, l.h * 0.2)
+        if l.h <= Double(overlap) / 2, (top > 0 && l.y < Double(top) + edge) || (bottom < image.height && l.y + l.h > Double(bottom) - edge) { cut.append(l); continue }
         // Found twice where the pieces overlap: kept once.
         let cx = l.x + l.w / 2, cy = l.y + l.h / 2
         if lines.contains(where: { cx >= $0.x && cx <= $0.x + $0.w && cy >= $0.y && cy <= $0.y + $0.h }) { continue }
@@ -83,24 +85,9 @@ while top < H {
     top = bottom - overlap
 }
 
-// Lines one under another, overlapping across and close down, are one balloon's.
-lines.sort { $0.y < $1.y }
-var blocks: [(x: Double, y: Double, r: Double, b: Double, lines: [Line])] = []
-for l in lines {
-    if let i = blocks.lastIndex(where: { k in
-        let gap = l.y - k.b, lh = k.lines.last!.h
-        let across = min(k.r, l.x + l.w) - max(k.x, l.x)
-        return gap < lh * 0.9 && gap > -lh * 0.5 && across > min(l.w, k.r - k.x) * 0.3
-    }) {
-        blocks[i].x = min(blocks[i].x, l.x); blocks[i].r = max(blocks[i].r, l.x + l.w); blocks[i].b = max(blocks[i].b, l.y + l.h); blocks[i].lines.append(l)
-    } else { blocks.append((l.x, l.y, l.x + l.w, l.y + l.h, [l])) }
-}
+// Cut lines: only where no other piece read anything in their place.
+for l in cut where !lines.contains(where: { min($0.x + $0.w, l.x + l.w) > max($0.x, l.x) && min($0.y + $0.h, l.y + l.h) > max($0.y, l.y) }) { lines.append(l) }
 
-let out: [[String: Any]] = blocks.compactMap { k in
-    let text = k.lines.map { $0.text }.joined(separator: spaced ? " " : "")
-    guard text.contains(where: { $0.isLetter }) else { return nil }
-    return ["x": Int(k.x), "y": Int(k.y), "w": Int(k.r - k.x), "h": Int(k.b - k.y), "text": text, "lines": k.lines.count]
-}
-let data = try! JSONSerialization.data(withJSONObject: out)
-FileHandle.standardOutput.write(data)
+let out: [[String: Any]] = lines.map { ["x": $0.x, "y": $0.y, "w": $0.w, "h": $0.h, "text": $0.text] }
+FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: out))
 if rough { exit(3) }

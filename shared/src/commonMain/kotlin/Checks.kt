@@ -51,12 +51,18 @@ fun othersSites(installed: List<Installed>, source: String?): Set<String> {
     return installed.filter { it !== mine }.flatMapTo(HashSet(), ::sites) - sites(mine).toSet()
 }
 
+/** The check [error] of [source] (its id) came from ([checkFor]), if any. */
+@Composable
+fun Store.siteCheck(error: String?, source: String?): Check? {
+    val others = remember(saved.installed, source) { othersSites(saved.installed, source) }
+    return checkFor(platform.checks, error, platform.now(), others)
+}
+
 /** Where something of [source] (its id, where it is one's) couldn't be reached ([error]) and a site asks for a person: shows it to them, then [again]. */
 @Composable
 fun CheckButton(error: String?, modifier: Modifier = Modifier, source: String? = null, again: () -> Unit) {
     val store = LocalStore.current
-    val others = remember(store.saved.installed, source) { othersSites(store.saved.installed, source) }
-    val check = checkFor(store.platform.checks, error, store.platform.now(), others) ?: return
+    val check = store.siteCheck(error, source) ?: return
     val scope = rememberCoroutineScope()
     Button(tr("Open {1}'s check", check.site), null, Look.Primary, modifier) { scope.launch { if (store.platform.openCheck(check)) again() } }
 }

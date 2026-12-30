@@ -32,11 +32,12 @@ class AddBoxLooksTest {
         "https://dir.example/lists.json" to """{"lists":[{"kind":"cloudstream","url":"https://cs.example/repo.json"},{"kind":"stremio","url":"https://tor.example/manifest.json"}]}""",
         "https://site.example" to "<!doctype html><html><head><title>Site</title></head><body><a href='/film/1'>A film</a></body></html>",
     )
-    private fun store(tv: Boolean, touch: Boolean): Store {
+    private fun store(tv: Boolean, touch: Boolean, manga: Boolean = false): Store {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
         val p = object : Platform by real {
             override val isTv = tv; override val hasTouch = touch; override val hasWindow = !tv && !touch
             override val keyed get() = tv
+            override val reads get() = manga
             override suspend fun read(name: String): String? = null
             override suspend fun write(name: String, text: String) {}
             override suspend fun fetch(url: String): String = pages[url] ?: throw Exception("HTTP 404")
@@ -48,7 +49,9 @@ class AddBoxLooksTest {
 
     private fun shot(name: String, where: String, lang: String, adding: (Store) -> Adding, checks: ComposeUiTest.(Store, Nav) -> Unit) = runComposeUiTest {
         try {
-            val s = store(tv = where == "tv", touch = where == "phone")
+            val s = store(tv = where == "tv", touch = where == "phone", manga = name == "unopened")
+            // Once the store has started, which says the language it has kept.
+            runBlocking { Lang.use(lang) }
             val nav = Nav()
             nav.adding = adding(s)
             val (w, h) = areaOf(where)
@@ -152,6 +155,12 @@ class AddBoxLooksTest {
         shot("site", "phone", "ta", { Adding(link = "site.example") }) { _, _ ->
             waitFor(tr("Look at this site")); onNodeWithText(tr("Website")).assertExists()
         }
+        for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "tv" to "zh", "wide" to "en")) shot("unopened", where, lang, { Adding(link = "https://kotatsu-83g.pages.dev/kotatsu/kaisoku-parsers.json") }) { _, nav ->
+            waitFor(tr("Not supported yet"))
+            if (where == "wide") { onNodeWithText(tr("Show Gekkoushi")).performClick(); waitForIdle(); assertEquals(KotatsuParts.GEKKOUSHI, nav.adding?.link) }
+        }
+        // A device that can't run manga's extensions isn't offered the other.
+        shot("unopenedlite", "tv", "en", { Adding(link = "https://kotatsu-83g.pages.dev/kotatsu/kaisoku-parsers.json") }) { _, _ -> waitFor(tr("Not supported yet")); onNodeWithText(tr("Show Gekkoushi")).assertDoesNotExist(); waitUntil(timeoutMillis = 10_000) { onAllNodes(hasText(tr("Try another link")) and isFocused()).fetchSemanticsNodes().isNotEmpty() } }
         shot("nothing", "wide", "en", { Adding(link = "https://gone.example/x") }) { _, _ -> waitFor(tr("Nothing to add")) }
     }
 

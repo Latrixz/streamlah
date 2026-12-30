@@ -123,11 +123,11 @@ fun Modifier.ownLayer(): Modifier = if (!LocalStore.current.platform.isTv) this 
  * to them built every card once more, on a weak TV in the middle of the remote's presses. Worked out once, at the top ([App]).
  */
 @Immutable
-data class CardLook(val corners: Dp, val tags: Boolean, val names: Names, val thickRing: Boolean, val feel: Boolean, val motion: Motion, val scores: Boolean = true, val whole: Boolean = false, val nameTags: Boolean = false) {
+data class CardLook(val corners: Dp, val tags: Boolean, val names: Names, val thickRing: Boolean, val feel: Boolean, val motion: Motion, val scores: Boolean = true, val whole: Boolean = false, val nameTags: Boolean = false, val seen: SeenLook = SeenLook.Grey) {
     /** [t]'s name on its card: as its site writes it where that was asked for (Title page, Source's own name). */
     fun nameOf(t: Title) = if (whole) t.whole else t.name
 }
-fun Store.cardLook() = prefs.let { CardLook(it.corners.dp.dp, it.tags, it.names, it.thickRing, it.feel, motion, it.posters.scores, it.posters.siteNames, it.posters.nameTags) }
+fun Store.cardLook() = prefs.let { CardLook(it.corners.dp.dp, it.tags, it.names, it.thickRing, it.feel, motion, it.posters.scores, it.posters.siteNames, it.posters.nameTags, it.posters.seen) }
 val LocalCardLook = compositionLocalOf<CardLook?> { null }
 /** The settings a card reads (see [CardLook]). */
 val cardLook: CardLook @Composable get() = LocalCardLook.current ?: LocalStore.current.cardLook()
@@ -372,6 +372,7 @@ private val arrivals = kotlinx.coroutines.sync.Mutex()
  */
 @Composable
 fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? = t.poster, radius: Dp = 10.dp, /** Tried in turn where [url] won't load (an episode's picture a site lacks: the title's). */ or: List<String?> = emptyList(),
+    /** Without its colour and darker ([seenGrey]), a title already watched: read as it is drawn, so its colour comes back under a remote or mouse with nothing composed. */ grey: (() -> Boolean)? = null,
     /** What shows where there is no picture, on a plain tile, in place of the coloured wash and our mark (a source's first letter). */ standIn: (@Composable () -> Unit)? = null) {
     val store = LocalStore.current; val blank = blankGround
     // Its sharper poster first where one was found (TMDB's or AniList's: [Store.findCovers]), its source's own if that won't load.
@@ -426,6 +427,8 @@ fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? =
         val ease = late && !store.light && !Probe.on(1)
         if (late && Probe.on(2)) arrivals.withLock { withFrameNanos { } }
         if (ease && shown.value == null) fade.floatValue = 0f
+        // A card that changed size as its picture was fading in: that fade was given up part way, and one had at once now has none of its own to end it.
+        if (!ease) fade.floatValue = 1f
         shown.value = picture
         if (ease) {
             val start = withFrameNanos { it }
@@ -439,14 +442,22 @@ fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? =
         val r = CornerRadius(radius.toPx())
         val (brush, of) = kept ?: shown.value ?: (null to size)
         val a = if (kept != null) 1f else fade.floatValue
-        if (none) { if (standIn != null) drawRoundRect(blank, cornerRadius = r) else drawRoundRect(placeholderBrush(t.name, size), cornerRadius = r) }
+        val tint = if (grey?.invoke() == true) seenGrey else null
+        if (none) { if (standIn != null) drawRoundRect(blank, cornerRadius = r) else drawRoundRect(placeholderBrush(t.name, size), cornerRadius = r, colorFilter = tint) }
         else if (brush == null || a < 1f) drawRoundRect(if (Ink.light) Ink.line else Ink.raised, cornerRadius = r)
         if (brush == null) {}
-        else if (abs(of.width - size.width) < 1.5f && abs(of.height - size.height) < 1.5f) drawRoundRect(brush, cornerRadius = r, alpha = a)
+        else if (abs(of.width - size.width) < 1.5f && abs(of.height - size.height) < 1.5f) drawRoundRect(brush, cornerRadius = r, alpha = a, colorFilter = tint)
         // Stretched, until it is fitted to this size.
-        else { val x = size.width / of.width; val y = size.height / of.height; scale(x, y, Offset.Zero) { drawRoundRect(brush, size = of, cornerRadius = CornerRadius(r.x / x, r.y / y), alpha = a) } }
+        else { val x = size.width / of.width; val y = size.height / of.height; scale(x, y, Offset.Zero) { drawRoundRect(brush, size = of, cornerRadius = CornerRadius(r.x / x, r.y / y), alpha = a, colorFilter = tint) } }
     }) { if (none) { if (standIn != null) Box(Modifier.size(w, h), Alignment.Center) { standIn() } else PosterStandIn(t.name, w, h) } }
 }
+
+/** A watched title's picture: no colour, and 28% darker (the owner's choice of three). A filter of the paint's own, so no layer a card. */
+private val seenGrey = androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(0f); for (row in 0..2) for (c in 0..2) this[row, c] *= .72f })
+
+/** The tick a finished title wears at a poster's top right. */
+@Composable
+internal fun SeenTick(modifier: Modifier) = Box(modifier.padding(7.dp).size(22.dp).background(Ink.pandan, CircleShape).semantics { contentDescription = tr("Completed") }, Alignment.Center) { Icon(Icons.check, 13.dp, Ink.on) }
 
 /** A soft two-colour wash, its colour picked by [name], so a row of titles without pictures isn't all one colour. */
 private fun placeholderBrush(name: String, size: Size): Brush {
@@ -540,13 +551,17 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
     /** Finished (Completed): a tick at its other corner. */ done: Boolean = false, /** On a tracker's list: held, it can be moved there. */ tracked: Pair<Tracker, Listed>? = null,
     /** Whether a saved one wears its ribbon ([Ribbon]): not where everything shown is saved (Library, My list's rows). */ marks: Boolean = true,
     /** Posters being chosen (the Library's Select): whether this one is, a round mark at its corner saying so; null when not choosing. */ chosen: Boolean? = null,
-    /** Its name as it is said here, where that isn't the one it is kept by (a film's in the app's language). */ called: String? = null, onClick: () -> Unit) {
+    /** Its name as it is said here, where that isn't the one it is kept by (a film's in the app's language). */ called: String? = null,
+    /** On a page of several sources' titles: a picture of the other shape than the card's is shown whole ([WholePoster]), not cut to it. */ whole: Boolean = false, onClick: () -> Unit) {
     val type = LocalType.current
     val store = LocalStore.current
     val look = cardLook; val names = look.names
     // Saved already, here or from another source, or on a tracker's list: its ribbon, and what is at that corner goes beside it.
     val plain = if (marks) remember(t.name) { plainTitle(t.name) } else ""
-    val saved = marks && store.savedMarks.has(t, plain)
+    // Watched already, on whichever source or tracker: its tick in place of the ribbon, and grey where that is the look chosen.
+    val watched = done || marks && look.seen != SeenLook.Plain && store.watchedMarks.has(t, plain)
+    val grey = marks && watched && look.seen == SeenLook.Grey
+    val saved = marks && (!watched || look.seen == SeenLook.Plain) && store.savedMarks.has(t, plain)
     val besideRibbon = if (saved) 26.dp else 0.dp
     // Held, it lifts out of its row (see Lift.kt), unless the page has something else for a long press.
     val lifter = LocalLifter.current
@@ -560,15 +575,16 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
     Column(modifier.arrives().width(w)) {
         // Lifted out of its row, it isn't drawn here: read while drawing, so nothing composes, and no layer of its own (one a card, sixty on Home, cost a weak TV its frames).
         Box(Modifier.onPlaced { at[0] = it }.drawWithContent { if (lifter?.now?.token !== at) drawContent() }
-            .focusRequester(back).then(if (look.nameTags) Modifier.watched(over) else Modifier).pressable(look.corners, onFocus = onFocus, onLong = hold, grows = true, grown = grown, onClick = onClick)) {
-            Poster(t, w, w * tall, radius = look.corners)
+            .focusRequester(back).then(if (look.nameTags || grey) Modifier.watched(over) else Modifier).pressable(look.corners, onFocus = onFocus, onLong = hold, grows = true, grown = grown, onClick = onClick)) {
+            if (whole) WholePoster(t, w, w * tall, look.corners, if (grey) ({ !over.value }) else null)
+            else Poster(t, w, w * tall, radius = look.corners, grey = if (grey) ({ !over.value }) else null)
             if (store.christmasDressed && christmasSnowed(t.key)) ChristmasCardSnow(w, Modifier.align(Alignment.TopStart))
             if (saved) Ribbon(Modifier.align(Alignment.TopStart).padding(start = 9.dp))
             // Its quality, DUB · SUB under it, at the top left (beside a ribbon); its score at the top right: as sites that show both do.
-            val star = if (look.scores && !done && chosen == null) shownStar(t.score) else null
+            val star = if (look.scores && !watched && chosen == null) shownStar(t.score) else null
             // A mark (Part 12, New · E10) and the score share the top when both fit; else the score goes under it, at the right, never over its words.
             if (badge != null) androidx.compose.ui.layout.Layout({
-                Box(Modifier.padding(start = besideRibbon).padding(7.dp).widthIn(max = w - besideRibbon - if (done) 44.dp else 14.dp).background(Ink.pandan, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
+                Box(Modifier.padding(start = besideRibbon).padding(7.dp).widthIn(max = w - besideRibbon - if (watched) 44.dp else 14.dp).background(Ink.pandan, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
                     Txt(badge, type.small.copy(color = Ink.on, fontWeight = FontWeight.Black), maxLines = 1)
                 }
                 if (star != null) ScoreTag(star, Modifier)
@@ -583,9 +599,9 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
                     }
                 }
             }
-            if (badge == null) PosterTags(t, w, look, besideRibbon, star != null, over.value, low = names != Names.On && progress == null)
+            if (badge == null) PosterTags(t, w, look, besideRibbon, star != null, look.nameTags && over.value, low = names != Names.On && progress == null)
             if (star != null && badge == null) ScoreTag(star, Modifier.align(Alignment.TopEnd))
-            if (done && chosen == null) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(22.dp).background(Ink.pandan, CircleShape).semantics { contentDescription = tr("Completed") }, Alignment.Center) { Icon(Icons.check, 13.dp, Ink.on) }
+            if (watched && chosen == null) SeenTick(Modifier.align(Alignment.TopEnd))
             if (names == Names.On) Txt(called ?: look.nameOf(t), type.small.copy(color = Color.White), Modifier.align(Alignment.BottomStart).width(w).drawBehind {
                 drawRoundRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))), Offset(0f, -18.dp.toPx()), Size(size.width, size.height + 18.dp.toPx()), CornerRadius(look.corners.toPx()))
             }.padding(start = 9.dp, end = 9.dp, top = 6.dp, bottom = 9.dp), 2)
@@ -778,6 +794,7 @@ internal fun Modifier.fieldLook(on: Boolean, ground: Color, edge: Color, round: 
 fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, action: ImeAction = ImeAction.Search, numeric: Boolean = false, most: Int = 5, hidden: Boolean = false, /** Hidden while it is typed in, too: a private space's password. */ secret: Boolean = false, icon: ImageVector? = null, onClear: (() -> Unit)? = null, onPress: (() -> Unit)? = null, ground: Color = Ink.raised, /** Examples the empty field goes through after its hint, one at a time, as a ticker. */ ticker: List<String> = emptyList(), /** Where it searches, a small tag at its end (a service's name). */ badge: String? = null,
     /** Where Down goes, where the next row's place isn't found by looking below (a row of chips that scrolls). */ down: FocusRequester? = null,
     /** A name written large in the middle, as a profile's page shows it. */ large: Boolean = false,
+    /** What it is, small over its words: one of a page's several. */ label: String? = null, /** Outlined: it isn't what it was. */ marked: Boolean = false,
     /** At its end, inside its pill and its ring: buttons that go with it (the Add box's Paste and Add). Pressed, not stops for a remote's focus: OK in the field does their work. */ end: (@Composable RowScope.() -> Unit)? = null, onSubmit: () -> Unit) {
     val type = LocalType.current
     val focus = LocalFocusManager.current
@@ -827,13 +844,14 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
         keyboardOptions = KeyboardOptions(keyboardType = if (numeric) (if (hidden || secret) androidx.compose.ui.text.input.KeyboardType.NumberPassword else androidx.compose.ui.text.input.KeyboardType.Number) else if (hidden || secret) androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text, imeAction = action, showKeyboardOnFocus = !tv || wanted, autoCorrectEnabled = if (hidden || secret) false else null),
         onKeyboardAction = { keyboard?.hide(); onSubmit() },
         decorator = { inner ->
-            Row(Modifier.height(54.dp).fieldLook(on, ground, if (icon != null) Ink.line else Color.Transparent, 27.dp).padding(start = 22.dp, end = if (end != null) 6.dp else 22.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            Row(Modifier.height(if (label != null) 62.dp else 54.dp).fieldLook(on, ground, if (marked) Ink.pandan else if (icon != null) Ink.line else Color.Transparent, if (label != null) 16.dp else 27.dp).padding(start = if (label != null) 16.dp else 22.dp, end = if (end != null) 6.dp else if (label != null) 16.dp else 22.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 if (icon != null) Icon(icon, 20.dp, if (on && softField) Ink.ivory else Ink.mute)
                 // Drawn along the top (TypingAbove): its words moved out of its own sight, so its handles, which go where it is, don't show under the bar's.
-                Box(Modifier.weight(1f).then(if (typed.showing) Modifier.clipToBounds() else Modifier), if (large) Alignment.Center else Alignment.CenterStart) {
+                Column(Modifier.weight(1f)) { if (label != null) Txt(label, type.small, Modifier.padding(bottom = 1.dp), 1)
+                Box(Modifier.fillMaxWidth().then(if (typed.showing) Modifier.clipToBounds() else Modifier), if (large) Alignment.Center else Alignment.CenterStart) {
                     if (text.text.isEmpty()) { if (ticker.isEmpty()) Txt(hint, if (large) type.hero.copy(fontSize = 28.sp, lineHeight = 34.sp, color = Ink.mute) else type.label.copy(color = Ink.mute)) else Ticker(listOf(hint) + ticker) }
                     Box(if (typed.showing) Modifier.layout { m, c -> val p = m.measure(c); layout(p.width, p.height) { p.place(-p.width - 64, 0) } } else Modifier) { inner() }
-                }
+                } }
                 if (badge != null) Txt(badge, type.small.copy(color = Ink.mute), Modifier.border(1.dp, Ink.line, RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 3.dp))
                 if (onClear != null && text.text.isNotEmpty()) Box(
                     Modifier.focusRequester(cross).onFocusChanged { onCross = it.isFocused; if (!it.isFocused) reach = false }.focusProperties { canFocus = reach }.pressable(18.dp) { me.requestFocus(); onClear() }.size(36.dp), Alignment.Center,
@@ -852,7 +870,7 @@ fun Meta(t: Title, minutes: Int? = null, modifier: Modifier = Modifier, /** Its 
     val type = LocalType.current
     val parts = listOfNotNull(
         t.year?.toString(), t.type?.takeIf { it != OWN_PLAY }?.let { typeName(it) }, minutes?.takeIf { it > 0 }?.let(::runTime),
-        qualityTag(t.quality), dubTag(t.dub), t.source.substringAfter('/').takeUnless { t.explored },
+        qualityTag(t.quality), dubTag(t.dub), (if (t.ownBook) tr("Your books") else t.source.substringAfter('/')).takeUnless { t.explored },
     )
     Row(modifier, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         t.score?.let { Txt("★ ${(it * 10).toInt() / 10.0}", type.small.copy(color = Ink.pandan)) }
@@ -903,6 +921,28 @@ object Shapes {
         LaunchedEffect(url) { measure(context, first, url) }
         return wide[url] ?: (first.type == "Live")
     }
+    /**
+     * Whether a page of [titles] from several sources is laid out for wide pictures: most of its first ones have them. Upright until
+     * that is known; those that come at its end change nothing.
+     */
+    @Composable fun most(titles: List<Title>): Boolean {
+        val store = LocalStore.current; val first = titles.take(12)
+        val context = LocalPlatformContext.current
+        // One with a sharper poster found has that, and it stands.
+        fun stands(t: Title) = upright(t) || store.coverOf(t) != null
+        LaunchedEffect(first.map { it.poster }) { for (t in first) if (!stands(t)) launch { measure(context, t, t.poster!!) } }
+        // Derived: the map tells every reader of each picture measured, and few change this.
+        return remember(first) { derivedStateOf { first.count { !stands(it) && wide[it.poster!!] == true } * 2 > first.size } }.value
+    }
+    /** Whether [t]'s own picture is wide; null until it is known. */
+    @Composable fun one(t: Title): Boolean? {
+        if (upright(t) || LocalStore.current.coverOf(t) != null) return false
+        val url = t.poster!!; val context = LocalPlatformContext.current
+        LaunchedEffect(url) { measure(context, t, url) }
+        return remember(url) { derivedStateOf { wide[url] } }.value
+    }
+    /** Known without looking: Explore's posters all stand. */
+    private fun upright(t: Title) = t.poster.isNullOrBlank() || t.source == TMDB || t.source == ANILIST
     /** Whether [t]'s picture at [url] is wide, by looking at it once; null where it doesn't load. */
     suspend fun measure(context: coil3.PlatformContext, t: Title, url: String): Boolean? {
         wide[url]?.let { return it }
@@ -915,12 +955,26 @@ object Shapes {
 }
 /** As wide as a poster is tall, near enough. */
 fun wideCard(w: Dp) = w * 1.55f
+/** A card's height over its width, for wide pictures or posters. */
+fun cardTall(across: Boolean) = if (across) .5625f else 1.5f
+
+/** [t]'s picture on a card [w] by [h]. Of the other shape than the card's, all of it is shown in the middle of a plain tile, where filling the card would cut most of it away. */
+@Composable
+fun WholePoster(t: Title, w: Dp, h: Dp, radius: Dp, grey: (() -> Boolean)? = null, or: List<String?> = emptyList()) {
+    val across = h > w; val lies = Shapes.one(t)
+    if (lies == null || lies != across) return Poster(t, w, h, radius = radius, grey = grey, or = or)
+    Box(Modifier.size(w, h).background(if (Ink.light) Ink.line else Ink.raised, RoundedCornerShape(radius)), Alignment.Center) {
+        Poster(t, if (across) w else h / 1.5f, if (across) w * .5625f else h, radius = if (across) 0.dp else radius, grey = grey)
+    }
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Title) -> Unit, first: FocusRequester? = null, progress: ((Title) -> Float?)? = null, back: Pair<String?, FocusRequester>? = null, pager: Pager? = null, note: ((Title) -> String?)? = null, onLong: ((Title) -> Unit)? = null, /** Each one's mark at its corner ([PosterCard]). */ badge: ((Title) -> String?)? = null, onAll: (() -> Unit)? = null, /** Whose the row is, small after its name (an add-on's, in Explore). */ whose: String? = null, /** Before its name, the tracker whose list it is. */ mark: Tracker? = null, /** Finished: a tick at its corner ([PosterCard]). */ done: ((Title) -> Boolean)? = null, /** Saved ones wear their ribbon ([PosterCard]): not in a row of what is saved. */ marks: Boolean = true, onOpen: (Title) -> Unit) {
+fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Title) -> Unit, first: FocusRequester? = null, progress: ((Title) -> Float?)? = null, back: Pair<String?, FocusRequester>? = null, pager: Pager? = null, note: ((Title) -> String?)? = null, onLong: ((Title) -> Unit)? = null, /** Each one's mark at its corner ([PosterCard]). */ badge: ((Title) -> String?)? = null, onAll: (() -> Unit)? = null, /** Whose the row is, small after its name (an add-on's, in Explore). */ whose: String? = null, /** Before its name, the tracker whose list it is. */ mark: Tracker? = null, /** Finished: a tick at its corner ([PosterCard]). */ done: ((Title) -> Boolean)? = null, /** Saved ones wear their ribbon ([PosterCard]): not in a row of what is saved. */ marks: Boolean = true,
+    /** Between its name and its cards ([ShelfChips]), given the cards for the focus to go to; and which of several lists it shows: another, and it starts at its first. */ under: (@Composable (FocusRequester) -> Unit)? = null, which: String? = null, onOpen: (Title) -> Unit) {
     val type = LocalType.current
     val state = rememberAheadState()
+    if (which != null) { var was by remember { mutableStateOf(which) }; LaunchedEffect(which) { if (was != which) { was = which; state.scrollToItem(0) } } }
     // Titles that come after the row showed (its first page asked for as it opened): it starts at the first of them. A list keeps
     // in view what it showed, and that was the placeholder after where they came, so it was left scrolled to the end.
     var had by remember { mutableStateOf(items.isNotEmpty()) }
@@ -944,16 +998,21 @@ fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Ti
             // filters, on the projector).
             if (onAll != null) Row(Modifier.focusProperties { left = cards }.pressable(16.dp, onClick = onAll).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("View more"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) }
         }
+        under?.invoke(cards)
         // A row of one source's titles is as big as that source's are.
         val one = items.firstOrNull()?.source?.takeIf { s -> items.all { it.source == s } }; val cardW = cardW * sourceScale(one)
-        val across = Shapes.of(items.firstOrNull()); val w = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
+        // Of several sources, each picture is whole, whatever the first one's shape. (Audiobooks' covers are cut to stand, on purpose.)
+        val mixed = one == null && !LocalStanding.current
+        // What is saved is of any source: shaped as most of it is.
+        val across = if (which != null && mixed) Shapes.most(items) else Shapes.of(items.firstOrNull()); val w = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
         Sideways(state, cardW * .75f) { Margins(edge, edge) { LazyRow(
             Modifier.focusRequester(cards).focusRestorer(first ?: FocusRequester.Default).focusGroup(), state,
             contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(if (tight) 9.dp else 14.dp),
         ) {
-            items(items.size, key = { items[it].url }, contentType = { 0 }) { i ->
+            // By source and address: two sources can have the same one ("/1").
+            items(items.size, key = { items[it].key }, contentType = { 0 }) { i ->
                 val t = items[i]
-                PosterCard(t, w, (if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier).then(if (back != null && back.first == name + t.key) Modifier.focusRequester(back.second) else Modifier), progress?.invoke(t), { onFocus(t) }, onLong?.let { { it(t) } }, note?.invoke(t), tall, keep = t.source != TRACKED, badge = badge?.invoke(t), done = done?.invoke(t) == true, marks = marks) { onOpen(t) }
+                PosterCard(t, w, (if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier).then(if (back != null && back.first == name + t.key) Modifier.focusRequester(back.second) else Modifier), progress?.invoke(t), { onFocus(t) }, onLong?.let { { it(t) } }, note?.invoke(t), tall, keep = t.source != TRACKED, badge = badge?.invoke(t), done = done?.invoke(t) == true, marks = marks, whole = mixed) { onOpen(t) }
             }
             if (pager != null && pager.more) item(key = " more", contentType = 1) { Bone(Modifier.size(w, w * tall), 10.dp) }
         } } }
@@ -1078,10 +1137,9 @@ fun WatchCard(p: Progress, w: Dp, now: Long, modifier: Modifier = Modifier, onFo
             // The episode's picture found for its page (TMDB's, IMDb's) where its source gave none: a source's own art may be its poster or its title's picture
             // (CineTv's Naruto had only its poster, though its page showed each episode's).
             val store = LocalStore.current
-            val found = if (posters) null else store.looks(p.title)?.of(p)?.picture
-            val own = p.art?.takeIf { found == null || it != p.title.poster && it != p.backdrop }
-            val order = if (posters) listOf(p.title.poster, p.art, p.backdrop) else if (backdrops) listOf(p.backdrop, own, found, p.title.poster) else listOf(own, found, p.backdrop, p.title.poster)
-            Poster(p.title, w, h, url = order.firstOrNull { it != null }, radius = look.corners + if (posters) 0.dp else 2.dp, or = order)
+            val order = store.watchPictures(p, posters, backdrops)
+            if (posters && !LocalStanding.current && p.title.poster != null) WholePoster(p.title, w, h, look.corners, or = order)
+            else Poster(p.title, w, h, url = order.firstOrNull { it != null }, radius = look.corners + if (posters) 0.dp else 2.dp, or = order)
             // On a narrow poster it keeps within it, a long word cut rather than over the edge.
             if (fresh != null || p.newEpisode || p.caughtUp) Box(
                 Modifier.align(Alignment.TopStart).padding(start = if (placed && !posters) PLACE + 5.dp else 0.dp, top = if (placed && posters) PLACE + 5.dp else 0.dp).padding(if (posters) 6.dp else 8.dp).widthIn(max = w - (if (posters) 12.dp else 16.dp) - if (placed && !posters) PLACE + 5.dp else 0.dp).background(if (fresh != null || p.newEpisode) Ink.pandan else Color(0xD9000000), RoundedCornerShape(9.dp)).padding(horizontal = if (posters) 7.dp else 9.dp, vertical = 4.dp),
@@ -1385,7 +1443,8 @@ fun SlidingChoice(names: List<String>, chosen: Int, modifier: Modifier = Modifie
     /** On the one chosen, for the focus to come to it. */ focus: FocusRequester? = null, /** A choice the focus comes to, with a remote or keys. */ onFocus: ((Int) -> Unit)? = null,
     /** How wide each is, where that is decided outside ([SwitchLine]). */ widths: List<Dp>? = null,
     /** Its light soft, not ivory: a choice of how a page looks, which shouldn't outshine what plays (the Library's Planner | All titles on a phone). */ quiet: Boolean = false,
-    /** One that opens something (Choose…) answers again though it is the one chosen. */ again: Int = -1, pick: (Int) -> Unit) {
+    /** One that opens something (Choose…) answers again though it is the one chosen. */ again: Int = -1,
+    /** Where its light is, between the choices (1.5: half-way from the second to the third), where something else moves it: pages turned by a finger. */ along: (() -> Float)? = null, pick: (Int) -> Unit) {
     val type = LocalType.current; val density = androidx.compose.ui.platform.LocalDensity.current; val still = LocalStore.current.light
     // Where each choice is, in the pill: measured as it is laid out.
     val spots = remember(names.size) { androidx.compose.runtime.mutableStateListOf<Pair<Float, Float>>().apply { repeat(names.size) { add(0f to 0f) } } }
@@ -1398,15 +1457,18 @@ fun SlidingChoice(names: List<String>, chosen: Int, modifier: Modifier = Modifie
         val ease = androidx.compose.animation.core.tween<Float>(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)
         launch { x.animateTo(spot.first, ease) }; w.animateTo(spot.second, ease)
     }
+    val led = along?.let { f -> f().coerceIn(0f, (names.size - 1).toFloat()).let { at -> val i = at.toInt(); val a = spots[i]; val b = spots.getOrNull(i + 1) ?: a; val by = at - i
+        if (a.second <= 0f || b.second <= 0f) null else a.first + (b.first - a.first) * by to a.second + (b.second - a.second) * by } }
+    val left = led?.first ?: x.value; val broad = led?.second ?: w.value
     val inner = height - 8.dp
     Box(modifier.height(height).background(ground, RoundedCornerShape(height / 2)).padding(4.dp)) {
         // From the pill's left, as the choices are measured, in a language written from the right too.
-        if (w.value > 0f) Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.TopLeft).absoluteOffset { androidx.compose.ui.unit.IntOffset(kotlin.math.round(x.value).toInt(), 0) }.size(with(density) { w.value.toDp() }, inner).background(if (quiet) Ink.ivory.copy(alpha = .16f) else Ink.ivory, RoundedCornerShape(inner / 2)))
+        if (broad > 0f) Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.TopLeft).absoluteOffset { androidx.compose.ui.unit.IntOffset(kotlin.math.round(left).toInt(), 0) }.size(with(density) { broad.toDp() }, inner).background(if (quiet) Ink.ivory.copy(alpha = .16f) else Ink.ivory, RoundedCornerShape(inner / 2)))
         // [fill]: as wide as it is given, its choices sharing it alike (a phone's line of its own).
         Row(if (fill) Modifier.fillMaxSize() else Modifier.fillMaxHeight(), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
             names.forEachIndexed { i, name ->
                 // Lit as far as the light has come over it, from middle to middle: a long word beside a short one lit was dimmed.
-                val lit = if (w.value <= 0f) (if (i == chosen) 1f else 0f) else spots.getOrNull(i)?.let { (sx, sw) -> if (sw <= 0f) 0f else (1f - kotlin.math.abs(x.value + w.value / 2 - sx - sw / 2) / ((sw + w.value) / 2)).coerceIn(0f, 1f) } ?: 0f
+                val lit = if (broad <= 0f) (if (i == chosen) 1f else 0f) else spots.getOrNull(i)?.let { (sx, sw) -> if (sw <= 0f) 0f else (1f - kotlin.math.abs(left + broad / 2 - sx - sw / 2) / ((sw + broad) / 2)).coerceIn(0f, 1f) } ?: 0f
                 Box((if (widths != null) Modifier.width(widths[i]) else if (fill) Modifier.weight(1f) else Modifier).onPlaced { c -> val at = c.positionInParent().x to c.size.width.toFloat(); if (spots.getOrNull(i) != at) spots[i] = at }
                     .then(if (focus != null && i == chosen) Modifier.focusRequester(focus) else Modifier).then(if (onFocus != null) Modifier.onFocusChanged { if (it.isFocused) onFocus(i) } else Modifier)
                     .pressable(inner / 2) { if (i != chosen || i == again) pick(i) }.fillMaxHeight().padding(horizontal = if (widths != null) 0.dp else 14.dp), Alignment.Center) {
@@ -1422,23 +1484,23 @@ fun SlidingChoice(names: List<String>, chosen: Int, modifier: Modifier = Modifie
  * words, and where they are more than fit, the pill is swiped along, faded at an end that has more, the one chosen kept in sight.
  */
 @Composable
-fun SwitchLine(names: List<String>, chosen: Int, modifier: Modifier = Modifier, height: Dp = 44.dp, again: Int = -1, ground: Color = Ink.raised, pick: (Int) -> Unit) {
+fun SwitchLine(names: List<String>, chosen: Int, modifier: Modifier = Modifier, height: Dp = 44.dp, again: Int = -1, ground: Color = Ink.raised, /** As [SlidingChoice]'s. */ along: (() -> Float)? = null, pick: (Int) -> Unit) {
     val style = LocalType.current.small.copy(fontWeight = FontWeight.Bold); val density = androidx.compose.ui.platform.LocalDensity.current
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     val own = remember(names, style, density) { with(density) { names.map { measurer.measure(it, style, maxLines = 1).size.width.toDp() + 27.dp } } }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val spare = maxWidth - 8.dp - 4.dp * (names.size - 1) - own.fold(0.dp) { a, w -> a + w }
-        if (spare >= 0.dp) { SlidingChoice(names, chosen, Modifier.fillMaxWidth(), height, ground, widths = own.map { it + spare / names.size }, again = again, pick = pick); return@BoxWithConstraints }
-        val along = androidx.compose.foundation.rememberScrollState(); val room = with(density) { maxWidth.toPx() }
-        LaunchedEffect(chosen, along.maxValue) {
+        if (spare >= 0.dp) { SlidingChoice(names, chosen, Modifier.fillMaxWidth(), height, ground, widths = own.map { it + spare / names.size }, again = again, along = along, pick = pick); return@BoxWithConstraints }
+        val scroll = androidx.compose.foundation.rememberScrollState(); val room = with(density) { maxWidth.toPx() }
+        LaunchedEffect(chosen, scroll.maxValue) {
             val before = own.take(chosen).fold(4.dp) { a, w -> a + w + 4.dp }
-            along.animateScrollTo(with(density) { (before + (own.getOrNull(chosen) ?: 0.dp) / 2).toPx() - room / 2 }.toInt().coerceIn(0, along.maxValue))
+            scroll.animateScrollTo(with(density) { (before + (own.getOrNull(chosen) ?: 0.dp) / 2).toPx() - room / 2 }.toInt().coerceIn(0, scroll.maxValue))
         }
         Box(Modifier.fillMaxWidth().graphicsLayer { shape = RoundedCornerShape(height / 2); clip = true }.background(ground).drawWithContent {
             drawContent()
             val w = 34.dp.toPx(); val clear = ground.copy(alpha = 0f)
-            if (along.canScrollBackward) drawRect(Brush.horizontalGradient(listOf(ground, clear), 0f, w), size = androidx.compose.ui.geometry.Size(w, size.height))
-            if (along.canScrollForward) drawRect(Brush.horizontalGradient(listOf(clear, ground), size.width - w, size.width), androidx.compose.ui.geometry.Offset(size.width - w, 0f), androidx.compose.ui.geometry.Size(w, size.height))
-        }.mouseDrags(along).horizontalScroll(along)) { SlidingChoice(names, chosen, height = height, ground = Color.Transparent, widths = own, again = again, pick = pick) }
+            if (scroll.canScrollBackward) drawRect(Brush.horizontalGradient(listOf(ground, clear), 0f, w), size = androidx.compose.ui.geometry.Size(w, size.height))
+            if (scroll.canScrollForward) drawRect(Brush.horizontalGradient(listOf(clear, ground), size.width - w, size.width), androidx.compose.ui.geometry.Offset(size.width - w, 0f), androidx.compose.ui.geometry.Size(w, size.height))
+        }.mouseDrags(scroll).horizontalScroll(scroll)) { SlidingChoice(names, chosen, height = height, ground = Color.Transparent, widths = own, again = again, along = along, pick = pick) }
     }
 }

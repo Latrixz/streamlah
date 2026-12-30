@@ -36,6 +36,7 @@ class ExtensionUi(
     private val callClock: BrokerClock = BrokerClock.shared,
     private val holdLimitMs: Long = WAITING_HOLD_LIMIT_MS,
     private val pageSortMs: Long = PAGE_SORT_MS,
+    private val heldLimitMs: Long = HELD_LIMIT_MS,
 ) : UiSession.Listener, Popups {
     private val nextId = AtomicInteger(1)
     private val sessions = ConcurrentHashMap<Int, UiSession>()
@@ -45,6 +46,10 @@ class ExtensionUi(
     private val personCalls = ConcurrentHashMap<String, Int>()
     private val personEnded = ConcurrentHashMap<String, Long>()
     private val calls = ConcurrentHashMap<String, Int>()
+
+    /** StreamLah: Home's calls running, by extension; and the checks held for the person, each with its own number. */
+    private val homeCalls = ConcurrentHashMap<String, Int>()
+    private val heldChecks = ConcurrentHashMap<String, Int>()
 
     /** Screens the person waits on that hold calls' clocks still. */
     private val holding: MutableSet<Int> = ConcurrentHashMap.newKeySet()
@@ -161,6 +166,23 @@ class ExtensionUi(
         }
     }
 
+    /**
+     * StreamLah: runs [call], Home's own of [plugin]'s: a site's check it meets isn't shown over what the person does, nor
+     * closed unseen, but held for them ([Sorting.Hold], `checkHeld`).
+     */
+    suspend fun <T> homeCall(plugin: File?, call: suspend () -> T): T {
+        val key = plugin?.absolutePath ?: return call()
+        homeCalls.merge(key, 1, Int::plus)
+        try {
+            return call()
+        } finally {
+            homeCalls.compute(key) { _, running -> if (running == null || running <= 1) null else running - 1 }
+        }
+    }
+
+    /** StreamLah: whether a check of [plugin]'s waits for the person: its calls' time stands still meanwhile. */
+    fun checkHeld(plugin: File): Boolean = heldChecks.containsKey(plugin.absolutePath)
+
     /** Whether a call of [plugin]'s runs now ([call]). */
     fun callRunning(plugin: File): Boolean = (calls[plugin.absolutePath] ?: 0) > 0
 
@@ -196,7 +218,60 @@ class ExtensionUi(
         return if (holdsPage) Sorting.Later(pageSortMs) else Sorting.Keep
     }
 
-    override fun sortPage(plugin: File): Sorting = if (callRunning(plugin)) Sorting.Drop else Sorting.Keep
+    override fun sortPage(plugin: File, check: Boolean): Sorting = when {
+        !callRunning(plugin) -> Sorting.Keep
+        check && (homeCalls[plugin.absolutePath] ?: 0) > 0 && !checkHeld(plugin) -> Sorting.Hold
+        else -> Sorting.Drop
+    }
+
+    override fun held(plugin: File) {
+        val key = plugin.absolutePath
+        val number = nextId.getAndIncrement()
+        heldChecks[key] = number
+        emit("checkHeld", mapOf("plugin" to key))
+        scope.launch {
+            delay(heldLimitMs)
+            // Not one held since, after this one was done with.
+            if (heldChecks[key] == number) leaveCheck(plugin)
+        }
+    }
+
+    override fun heldGone(plugin: File) {
+        if (heldChecks.remove(plugin.absolutePath) != null) emit("checkGone", mapOf("plugin" to plugin.absolutePath, "reason" to "closed"))
+    }
+
+    /** StreamLah: [plugin]'s held check, shown to the person now; `{session}`, or none where it has gone meanwhile. */
+    suspend fun openCheck(plugin: File): Map<String, Any?> {
+        val host = host()
+        if (!checkHeld(plugin)) return emptyMap()
+        for (open in sessions.values.toList()) {
+            open.end("replaced")
+            host.close(open, force = true)
+        }
+        val session = UiSession(nextId.getAndIncrement(), plugin, this)
+        sessions[session.id] = session
+        hold(session)
+        val opened = try {
+            host.openHeld(session, plugin)
+        } catch (t: Throwable) {
+            session.end("error")
+            throw t
+        }
+        if (heldChecks.remove(plugin.absolutePath) != null) emit("checkGone", mapOf("plugin" to plugin.absolutePath, "reason" to if (opened) "opened" else "closed"))
+        if (!opened) {
+            session.end("nothing")
+            return emptyMap()
+        }
+        emit("uiOpened", mapOf("session" to session.id, "plugin" to plugin.absolutePath, "why" to "check"))
+        return mapOf("session" to session.id)
+    }
+
+    /** StreamLah: nobody came for [plugin]'s held check, or Home went on to another source: closed, and its call goes on. */
+    suspend fun leaveCheck(plugin: File) {
+        if (heldChecks.remove(plugin.absolutePath) == null) return
+        host?.dropHeld(plugin)
+        emit("checkGone", mapOf("plugin" to plugin.absolutePath, "reason" to "left"))
+    }
 
     /** The person reads [session]: calls' clocks stand still until it ends, or [holdLimitMs] passes. */
     private fun hold(session: UiSession) {
@@ -271,6 +346,7 @@ class ExtensionUi(
      * classes go (on the desktops and iOS its class loader closes with it, and nothing could run them).
      */
     suspend fun pluginUnloaded(plugin: File) {
+        heldGone(plugin)
         for (session in sessions.values.filter { it.plugin.absolutePath == plugin.absolutePath }) {
             session.end("unloaded")
             withTimeoutOrNull(CLOSE_TIMEOUT_MS) { runCatching { host?.close(session, force = true) } }
@@ -336,6 +412,9 @@ class ExtensionUi(
 
         /** The longest a screen the person waits on holds calls' clocks: a sheet left open doesn't stop every call timing out. */
         const val WAITING_HOLD_LIMIT_MS = 300_000L
+
+        /** StreamLah: how long a check waits for the person, unseen, before its call goes on without it. */
+        const val HELD_LIMIT_MS = 120_000L
 
         /** How long a background page is parked before it's sorted: its call has had time to end, or still waits on it. */
         const val PAGE_SORT_MS = 5_000L

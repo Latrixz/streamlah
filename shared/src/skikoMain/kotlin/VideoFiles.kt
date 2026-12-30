@@ -5,16 +5,12 @@ import okio.Path
 import okio.buffer
 import okio.use
 
-/** One at a time, on whatever thread. */
-expect class Guard() { fun lock(); fun unlock() }
-internal inline fun <T> Guard.hold(f: () -> T): T { lock(); try { return f() } finally { unlock() } }
-
 /**
- * [VideoShelf] as files, where mpv plays (Mac, Windows, iPhone; Android has Media3's, KeptVideo). Each is one stretch of a video, called by
+ * [VideoShelf] as files, on Mac, Windows and iPhone (Android has Media3's, KeptVideo). Each is one stretch of a video, called by
  * whose it is, its address (both hashed), how long the whole is and where the stretch begins. A stretch is written whole and then
  * given its name, so one cut short by the app's end is never taken for whole.
  */
-class VideoFiles(private val dir: Path, private val files: FileSystem, private val now: () -> Long, private val room: () -> Long) : VideoShelf {
+class VideoFiles(private val dir: Path, private val files: FileSystem, private val now: () -> Long, private val room: () -> Long) : VideoPieces {
     private class Stretch(val from: Long, val size: Int, val path: Path, var used: Long)
     private class Whole(val length: Long) { val stretches = ArrayList<Stretch>() }
     private val guard = Guard()
@@ -67,8 +63,7 @@ class VideoFiles(private val dir: Path, private val files: FileSystem, private v
         if (lastUsed.keys.removeAll { o -> o in owners && all.keys.none { ownerOf(it) == o } }) keepUsed(now())
     }
     private fun forget(name: String) { val w = all[name] ?: return; w.stretches.removeAll { gone(it) }; if (w.stretches.isEmpty()) all.remove(name) }
-    /** Another file is at its address now. */
-    fun dropPiece(name: String) = guard.hold { look(); forget(name) }
+    override fun dropPiece(name: String) = guard.hold { look(); forget(name) }
     override fun used(): Long = guard.hold { look(); size }
     override fun most(bytes: Long) = guard.hold { limit = bytes; look(); trim(0); Unit }
     override fun free(): Long = runCatching { room() }.getOrDefault(0L)
@@ -83,10 +78,8 @@ class VideoFiles(private val dir: Path, private val files: FileSystem, private v
         return size + more <= limit
     }
 
-    /** How long the file kept as [name] is; null where nothing of it is. */
-    fun whole(name: String): Long? = guard.hold { look(); all[name]?.length }
-    /** What is kept of it from [at] into [into]: how many bytes, 0 where none are kept from there. */
-    fun read(name: String, at: Long, into: ByteArray, most: Int): Int = guard.hold {
+    override fun whole(name: String): Long? = guard.hold { look(); all[name]?.length }
+    override fun read(name: String, at: Long, into: ByteArray, most: Int): Int = guard.hold {
         look()
         val w = all[name] ?: return@hold 0
         val s = w.stretches.lastOrNull { it.from <= at }?.takeIf { at < it.from + it.size } ?: return@hold 0
@@ -96,10 +89,8 @@ class VideoFiles(private val dir: Path, private val files: FileSystem, private v
         if (n <= 0) { gone(s); w.stretches.remove(s); if (w.stretches.isEmpty()) all.remove(name) } else used(name, s)
         n
     }
-    /** Where what is kept of it goes on after [at]; null where nothing more is. */
-    fun next(name: String, at: Long): Long? = guard.hold { look(); all[name]?.stretches?.firstOrNull { it.from > at }?.from }
-    /** Keeps [n] of [bytes] as [name]'s from [from], but for what is kept already (two asked for the same); nothing where it is kept of a file of another length. */
-    fun put(name: String, whole: Long, from: Long, bytes: ByteArray, n: Int) {
+    override fun next(name: String, at: Long): Long? = guard.hold { look(); all[name]?.stretches?.firstOrNull { it.from > at }?.from }
+    override fun put(name: String, whole: Long, from: Long, bytes: ByteArray, n: Int) {
         val end = from + n; var at = from
         while (at < end) {
             val until = guard.hold {
@@ -128,7 +119,6 @@ class VideoFiles(private val dir: Path, private val files: FileSystem, private v
     }
     companion object {
         private const val END = ".piece"; private const val HALF = ".half"
-        /** A stretch is no longer than this: it is put together in memory, and goes whole when room is made. */
-        const val MOST = 2 * 1024 * 1024
+        const val MOST = VideoPieces.MOST
     }
 }

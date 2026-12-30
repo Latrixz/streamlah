@@ -10,7 +10,23 @@ class ProxyTest {
         assertEquals(ProxyAt("::1", 8080), proxyAt("[::1]:8080"))
         assertEquals("[::1]:8080", proxyAt("[::1]:8080").toString())
         assertEquals("http://127.0.0.1:10000", proxyAt("127.0.0.1:10000")!!.url)
-        for (bad in listOf("", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:70000", "socks5://127.0.0.1:1080", "a b:80", "user:pass@h:80")) assertNull(proxyAt(bad), bad)
+        for (bad in listOf("", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:70000", "socks5://127.0.0.1", "ftp://127.0.0.1:21", "a b:80", "user:pass@h:80")) assertNull(proxyAt(bad), bad)
+    }
+
+    /** wireproxy's usual one (Eclipsia's developer): kept with its scheme, read back as the same. */
+    @Test fun socks() {
+        val p = ProxyAt("127.0.0.1", 1080, socks = true)
+        for (w in listOf("socks5://127.0.0.1:1080", " SOCKS5://127.0.0.1:1080/ ", "socks5h://127.0.0.1:1080", "socks://127.0.0.1:1080")) assertEquals(p, proxyAt(w), w)
+        assertEquals("socks5://127.0.0.1:1080", p.toString()); assertEquals(p, proxyAt(p.toString()))
+        assertEquals(ProxyAt("::1", 1080, true), proxyAt("socks5://[::1]:1080"))
+        val was = Proxying.now to Proxying.relay
+        try {
+            // The player goes by the relay, which goes on through it; without one it isn't sent straight.
+            Proxying.now = p; Proxying.relay = ProxyAt("127.0.0.1", 4000)
+            assertEquals("http://127.0.0.1:4000", Proxying.forUrl("https://example.com/a.m3u8")?.url)
+            Proxying.relay = null
+            assertEquals(p, Proxying.forUrl("https://example.com/a.m3u8"))
+        } finally { Proxying.now = was.first; Proxying.relay = was.second }
     }
 
     @Test fun nearbyGoesStraight() {

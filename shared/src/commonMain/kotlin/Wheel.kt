@@ -179,7 +179,8 @@ fun BoxScope.WheelBar(wheel: Wheel, tabs: List<Tab>, nav: Nav) {
                 Txt(tr("Hold it to see them all"), LocalType.current.small)
             }
         }
-        Row(Modifier.onGloballyPositioned { wheel.bar = it.boundsInRoot() }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        // Opened, clear of the screen's edges, as the other docks ([TabsRow]).
+        Row(Modifier.then(if (wheel.open) Modifier.padding(horizontal = 16.dp) else Modifier).onGloballyPositioned { wheel.bar = it.boundsInRoot() }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             // Each tab's buttons come in as the others go, a little smaller; at once where graphics are light.
             fun AnimatedContentTransitionScope<*>.change() =
                 if (still) fadeIn(snap()) togetherWith fadeOut(snap()) using SizeTransform(clip = false) { _, _ -> snap() }

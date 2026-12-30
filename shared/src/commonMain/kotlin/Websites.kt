@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -1146,12 +1147,12 @@ object SiteReader {
             val named = episodes.associateBy { it.url }
             episodes = seasons.flatMap { (sn, n) -> (1..n).map { e -> way(sn, e).let { u -> EpisodeLink(e, named[u]?.name, u, sn) } } }
         }
-        val watch = dom.select(doc, "a[href]").orEmpty().firstOrNull { a -> watchWords.matches(dom.text(a)) }?.let { resolveAddress(base, dom.attr(it, "href")) }?.takeIf { siteOf(it) == siteOf(base) }
+        val watch = dom.select(doc, "a[href]").orEmpty().firstOrNull { a -> saysWatch(dom.text(a)) }?.let { resolveAddress(base, dom.attr(it, "href")) }?.takeIf { siteOf(it) == siteOf(base) } ?: playPage(dom, html, base)
         // Its own, not the site's menu of every genre (m4uhdfree's: Action, Adventure, Animation… on every page).
         val tags = dom.select(doc, "a[href*=genre], a[href*=/category/], a[rel=tag]").orEmpty().filterNot { a -> generateSequence(dom.parent(a)) { dom.parent(it) }.any { p ->
             dom.tagName(p).lowercase().let { it == "nav" || it == "header" || it == "footer" } || menuWords.containsMatchIn(dom.className(p) + " " + dom.id(p))
         } }.map { dom.text1(it) }.filter { it.length in 2..30 }.distinct().take(8)
-        val plays = watch == null && dom.select(doc, "button, [role=button], a:not([href])").orEmpty().any { b -> watchWords.matches(dom.text(b).trim()) }
+        val plays = watch == null && dom.select(doc, "button, [role=button], a:not([href])").orEmpty().any { b -> saysWatch(dom.text(b).trim()) }
         val related = groups(dom, html, base).filter { g -> g.heading?.let { relatedHeading.containsMatchIn(it) } == true }.flatMap { it.cards }
             .filter { it.url.substringBefore('#').trimEnd('/') != here }.distinctBy { it.url }.take(30)
         return Facts(name?.let { yearInName(it).first }, poster, plot?.let { siteUnsaid(plainPlot(it), base) }, year, if (episodes.size >= 2 || episodes.singleOrNull()?.url != base) episodes else emptyList(), watch, tags, plays, castOf(dom, doc, base), related, seasons, idsOf(html, base))
@@ -1190,7 +1191,57 @@ object SiteReader {
         Person(name, picture(dom, img, base), words.firstOrNull { it != name })
     }.distinctBy { it.name }.take(40)
 
-    private val watchWords = Regex("(?i)^\\s*(watch( now| online| movie| film)?|play( now)?|stream( now)?)\\s*$")
+    private val watchWords = Regex("(?i)^\\s*(watch( now| online| movie| film)?|play( now)?|stream( now)?|(شاهد|مشاهدة)( و\\s?(حمل|تحميل))?( الآن| الان)?( اونلاين| أونلاين| اون لاين)?)\\s*$")
+    /** Arabic's marks over its letters ("وحمّل"), which a button's word may have or not. */
+    private val arabicMarks = Regex("[\\u064B-\\u0652]")
+    private fun saysWatch(words: String) = watchWords.matches(words.replace(arabicMarks, ""))
+
+    /** A page whose address says it plays: "/play.php", "/player/550", "/watch-online/…". */
+    private val playPath = Regex("(?i)^(play|player|playing|watch-?online|stream)(\\.\\w{2,5})?$")
+    /**
+     * The page a title's player is on, where its own page only leads to it: the same title at an address that says play
+     * (animezid.org's /watch.php?vid=9ad and /play.php?vid=9ad). Null where there is none, or where [base] is that page.
+     */
+    fun playPage(dom: AidokuDom, html: String, base: String): String? {
+        fun pieces(u: String) = pathOf(u).split('/').filter { it.isNotEmpty() }
+        val mine = pieces(base); val asked = paramsOf(base)
+        if (mine.isEmpty() || mine.any { playPath.matches(it) }) return null
+        return dom.select(dom.parse(html, base, false), "a[href]").orEmpty().firstNotNullOfOrNull { a ->
+            val url = resolveAddress(base, dom.attr(a, "href"))?.substringBefore('#') ?: return@firstNotNullOfOrNull null
+            if (siteOf(url) != siteOf(base)) return@firstNotNullOfOrNull null
+            val there = pieces(url)
+            if (there.none { playPath.matches(it) }) return@firstNotNullOfOrNull null
+            // The same title: by the same query, or its own name in the path where neither has one.
+            val same = if (asked.isNotEmpty()) paramsOf(url).let { q -> asked.all { (k, v) -> q[k] == v } } else there.any { it == mine.last() }
+            url.takeIf { same }
+        }
+    }
+
+    /** Whether a page says it is a film's, a show's or an episode's to watch, in what it tells search engines: no chapter, whatever pictures it has. */
+    fun saysVideo(html: String) = Regex("\"@type\"\\s*:\\s*\"(TVEpisode|TVSeries|Movie|VideoObject)\"|property=[\"']og:type[\"']\\s+content=[\"']video\\b", RegexOption.IGNORE_CASE).containsMatchIn(html)
+
+    /** The show an episode's page says it is part of (schema.org's `partOfSeries`), with its name; null where it says none on this site. */
+    fun showOf(html: String, base: String): Pair<String, String>? = Regex("(?is)<script[^>]*application/ld\\+json[^>]*>(.*?)</script>").findAll(html).firstNotNullOfOrNull { m ->
+        fun find(e: JsonElement): JsonObject? = when (e) {
+            is JsonObject -> (e["partOfSeries"] as? JsonObject) ?: e.values.firstNotNullOfOrNull(::find)
+            is JsonArray -> e.firstNotNullOfOrNull(::find)
+            else -> null
+        }
+        val show = runCatching { find(Json.parseToJsonElement(m.groupValues[1].trim())) }.getOrNull() ?: return@firstNotNullOfOrNull null
+        fun said(k: String) = (show[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val url = (said("url") ?: said("@id"))?.let { resolveAddress(base, it) }?.substringBefore('#') ?: return@firstNotNullOfOrNull null
+        (url to said("name").orEmpty()).takeIf { siteOf(url) == siteOf(base) && url.trimEnd('/') != base.substringBefore('#').trimEnd('/') }
+    }
+
+    /** A show's seasons, each a page of its own under the show's ("/series/spy-x-family/season/2/" on "/series/spy-x-family/"), first to last. */
+    fun seasonPages(dom: AidokuDom, html: String, base: String): List<Pair<Int, String>> {
+        val own = pathOf(base).trimEnd('/').ifEmpty { return emptyList() }
+        return dom.select(dom.parse(html, base, false), "a[href]").orEmpty().mapNotNull { a ->
+            val url = resolveAddress(base, dom.attr(a, "href"))?.substringBefore('#') ?: return@mapNotNull null
+            if (siteOf(url) != siteOf(base) || !pathOf(url).startsWith("$own/")) return@mapNotNull null
+            Regex("(?i)^/seasons?[/-](\\d{1,3})/?$").find(pathOf(url).removePrefix(own))?.let { it.groupValues[1].toInt() to url }
+        }.distinctBy { it.first }.sortedBy { it.first }.take(40)
+    }
 
     /**
      * A show's main page linked from an episode page. Some sites put only Previous/Next on the page that plays an
@@ -1237,6 +1288,8 @@ object SiteReader {
             .replace(Regex("(?i)\\b(episode|eps?|ep)\\.?\\s*\\d+(\\s*[-–]\\s*\\d+)?\\b"), " ")
             .replace(Regex("^\\s*\\d+\\b"), " ")
             .replace(Regex("\\s+"), " ").trim().trim('-', '–', ':', '|', '·', '.', ',', ' ')
+        // Arabic's own ("انمي … الموسم الثالث الحلقة 13 والأخيرة مدبلجة"): its number, its season, dubbed or subtitled, how long it is.
+        if (arabicEpisode.containsMatchIn(w)) w = arabicEpisode.replace(w, " ").replace(Regex("(?<!\\d)\\d{1,3}(:\\d{2}){1,2}(?!\\d)"), " ").replace(Regex("\\s+"), " ").trim().trim('-', '–', ':', '|', '·', '.', ',', ' ')
         // A badge's word ("New", "Latest episode") isn't a name.
         if (Regex("(?i)^((new|latest|hot|upcoming|final)\\s*)*(episode|ep)?$").matches(w)) return null
         // Nor a button's that goes to it ("Prev", "Next episode").
@@ -1283,6 +1336,8 @@ object SiteReader {
         return emptyList()
     }
 
+    private val arabicEpisode = Regex("(?:^|(?<=\\s))(?:(?:ال)?حلقة\\s*\\d+|ابد[أا]|الموسم(?:\\s+(?!الحلقة)\\S+)?|و?ال[أا]خيرة|مدبلجة?|مترجمة?|[أا]نمي|مسلسل|كرتون|مشاهدة)(?=\\s|$)")
+
     /** A page's name without the site's added to it ("Frieren | AniKai", "Watch Frieren Online Free - AniKai"). */
     fun cleanName(name: String, base: String): String {
         var n = plainLabel(name)
@@ -1294,6 +1349,8 @@ object SiteReader {
         n = n.replace(Regex("(?i)^watch\\s+"), "").replace(Regex("(?i)\\s+(online|free|online free|in hd|full movie|english sub(bed|titles?)?|eng sub)(\\s+(online|free|in hd))*\\s*$"), "")
             // What it is after its year ("Ghosts (2021 ) TV series", m4uhdfree's).
             .replace(Regex("(?i)(\\))\\s+(tv series|tv show|series|movie|film)\\s*$"), "$1")
+        // Arabic's: what it is before its name, dubbed or subtitled after it ("فيلم Ebenezer 2026 مترجم").
+        n = n.trim().replace(Regex("^(?:(?:مشاهدة|تحميل|و?تحميل|فيلم|مسلسل|[أا]نمي|كرتون)\\s+)+(?=\\S{2})"), "").replace(Regex("(?:\\s+(?:مترجمة?|مدبلجة?|كاملة?|[أا]ونلاين|[أا]ون لاين))+$"), "")
         return n.trim().ifEmpty { name.trim() }
     }
 }
@@ -1865,6 +1922,22 @@ class WebsiteShelf(private val platform: Platform, private val server: MediaServ
                 if (candidate.episodes.size > f.episodes.size) { f = candidate; at = url }
             }
         }
+        // An episode's page that says which show it is part of: that show, all of it.
+        if (map.kind != MangaParts.KIND) {
+            var showHtml = firstHtml
+            SiteReader.showOf(firstHtml, t.url)?.let { (url, name) ->
+                val page = runCatching { html(url) }.getOrNull() ?: return@let
+                val s = SiteReader.facts(dom, page, url)
+                showHtml = page; at = url
+                f = s.copy(name = name.ifEmpty { null } ?: s.name, episodes = if (s.episodes.size > f.episodes.size) s.episodes else f.episodes)
+            }
+            // Its seasons on pages of their own (its own page has only its newest episodes): every season's.
+            val seasons = SiteReader.seasonPages(dom, showHtml, at)
+            if (seasons.isNotEmpty()) {
+                val all = coroutineScope { seasons.map { (n, url) -> async { runCatching { SiteReader.facts(dom, html(url), url).episodes.map { it.copy(season = n) } }.getOrNull().orEmpty() } }.awaitAll() }.flatten().distinctBy { it.url }
+                if (all.size >= f.episodes.size) f = f.copy(episodes = all)
+            }
+        }
         // An episode's page goes by its show's name ("Warriors Brisk in Snow", not "… Episode 4"), where the show's page says it.
         show?.name?.takeIf { s -> s.isNotBlank() && f.name?.let { it.contains(s, true) && it.length > s.length } == true }?.let { f = f.copy(name = it) }
         // A site of comics: its chapters, read.
@@ -2301,14 +2374,20 @@ suspend fun lookAtSite(platform: Platform, dom: AidokuDom, address: String, catc
     val guessed = if (facts?.watch == null && facts?.episodes.isNullOrEmpty() && facts?.plays == true && sample != null) SiteReader.watchGuesses(sample.url).firstOrNull { u ->
         runCatching { readPage(platform, u, rendered) }.getOrNull()?.let { p -> SiteReader.embedsOf(dom, p, u).isNotEmpty() || Regex("(?i)<video[\\s>]").containsMatchIn(p) } == true
     } else null
-    val watch = facts?.episodes?.firstOrNull()?.url ?: facts?.watch ?: guessed ?: sample?.url
+    val opens = facts?.episodes?.firstOrNull()?.url ?: facts?.watch ?: guessed ?: sample?.url
     // Named by the page's own player, as it is played ([SiteReader.ownVideos]): not caught, which would catch its ad first.
-    val watchPage = watch?.let { w -> runCatching { readPage(platform, w, rendered) }.getOrNull() }
-    val own = watchPage?.let { runCatching { SiteReader.ownVideos(dom, it, watch) }.getOrNull() }.orEmpty()
+    val opened = opens?.let { w -> runCatching { readPage(platform, w, rendered) }.getOrNull() }
+    // An episode's page that only leads to its player's (animezid.org's): that page is looked at.
+    val led = if (opens != null && opened != null) runCatching { SiteReader.playPage(dom, opened, opens) }.getOrNull()?.let { play -> runCatching { readPage(platform, play, rendered) }.getOrNull()?.let { play to it } } else null
+    val watch = led?.first ?: opens
+    val watchPage = led?.second ?: opened
+    val watched = watch.orEmpty()
+    val own = watchPage?.let { runCatching { SiteReader.ownVideos(dom, it, watched) }.getOrNull() }.orEmpty()
     // Or a chapter's pictures, one after another: a site of comics, read ([SiteReader.chapterPictures]), with no video to catch.
     // Not a page with a player (a video site's episode with a gallery of its stills).
-    val player = watchPage != null && (Regex("(?i)<video[\\s>]").containsMatchIn(watchPage) || runCatching { SiteReader.embedsOf(dom, watchPage, watch) }.getOrNull().orEmpty().isNotEmpty() || SiteReader.macCmsVideo(watchPage) != null)
-    var pictures = if (own.isNotEmpty() || watchPage == null || player) emptyList() else runCatching { SiteReader.chapterPictures(dom, watchPage, watch) }.getOrNull().orEmpty()
+    // Nor one that says it is an episode's or a film's to watch, or led to its player: its pictures are its app's banner (animezid.org's).
+    val player = watchPage != null && (led != null || SiteReader.saysVideo(watchPage) || Regex("(?i)<video[\\s>]").containsMatchIn(watchPage) || runCatching { SiteReader.embedsOf(dom, watchPage, watched) }.getOrNull().orEmpty().isNotEmpty() || SiteReader.macCmsVideo(watchPage) != null)
+    var pictures = if (own.isNotEmpty() || watchPage == null || player) emptyList() else runCatching { SiteReader.chapterPictures(dom, watchPage, watched) }.getOrNull().orEmpty()
     // A comics site's chapter whose pictures its scripts put in: read after it loads.
     if (pictures.isEmpty() && saysComics && !rendered && watch != null && own.isEmpty() && !player)
         pictures = runCatching { readPage(platform, watch, true)?.let { SiteReader.chapterPictures(dom, it, watch) } }.getOrNull().orEmpty()
@@ -2322,7 +2401,7 @@ suspend fun lookAtSite(platform: Platform, dom: AidokuDom, address: String, catc
         return SiteMap(search = search, rows = rows, rendered = rendered, searchRendered = searchRendered, works = search != null || rows.isNotEmpty(), episodes = facts?.episodes?.isNotEmpty() == true, icon = runCatching { SiteReader.iconOf(dom, page, address) }.getOrNull(), kind = MangaParts.KIND)
     }
     // Else its download page's mirrors that lead to the file ([downloadVideos], microtv.cv's), before its page is caught out of sight.
-    val downloads = if (own.isNotEmpty() || watchPage == null) emptyList() else runCatching { downloadVideos(platform, dom, watchPage, watch) }.getOrNull().orEmpty()
+    val downloads = if (own.isNotEmpty() || watchPage == null) emptyList() else runCatching { downloadVideos(platform, dom, watchPage, watched) }.getOrNull().orEmpty()
     val videos = if (own.isNotEmpty() || downloads.isNotEmpty()) emptyList() else watch?.let { runCatching { catch(it) }.getOrNull() }.orEmpty()
     val best = own.firstOrNull()?.second ?: downloads.firstOrNull()?.quality ?: videos.firstOrNull()?.quality
     told(SiteStep.Video, if (own.isNotEmpty() || downloads.isNotEmpty() || videos.isNotEmpty()) StepSaid(StepState.Done, best?.takeIf { it > 0 }?.let { "${it}p" } ?: tr("Caught on the page")) else StepSaid(StepState.None, tr("Not caught out of sight: it may want a press")))

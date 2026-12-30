@@ -30,7 +30,7 @@ private const val ANSWER_MS = 4_000L
     /** Which sync [seen] and [away] are of ([syncMark]). */ val of: String = "", /** On a phone: screens taken off its list that haven't been told yet. */ val leaving: List<RemoteScreen> = emptyList())
 
 /** The keys a phone presses on a screen. */
-enum class RemoteKey { Up, Down, Left, Right, Ok, Back, Home, Search }
+enum class RemoteKey { Up, Down, Left, Right, Ok, Back, Home, Search, /** What holding OK does on the one in focus; in the player its panel. Only to a screen that knows it ([RemoteLive.menu]). */ Menu }
 /** How opening something on a screen goes, as it says to the phone. */
 enum class RemoteStep { /** The profile it is for asks its PIN on the screen. */ Locked, Finding, Adding, Loading, Missing, Failed, Asking, Declined, Away, Queued }
 
@@ -38,7 +38,7 @@ enum class RemoteStep { /** The profile it is for asks its PIN on the screen. */
 @OptIn(ExperimentalEncodingApi::class) internal fun newRemoteKey() = Base64.encode(randomBytes(32))
 private val whole = Json { encodeDefaults = true; ignoreUnknownKeys = true; explicitNulls = false }
 private fun plain(vararg x: Pair<String, JsonElement>) = JsonObject(mapOf(*x)).toString()
-private fun hexBytes(h: String) = ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+internal fun hexBytes(h: String) = ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 /** The line all devices of one sync meet on, and the key they seal with: both of the sync code, neither tells it. */
 fun syncRoom(code: String) = sha256("streamlah-remote-line|$code").take(32)
 fun syncRemoteKey(code: String) = hexBytes(sha256("streamlah-remote-key|$code"))
@@ -495,6 +495,7 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
     /** All of it but where the video is, which moves by itself. */
     private fun state(p: On): JsonObject = buildJsonObject {
         put("t", "state"); put("s", session); put("name", screenName()); markOf(store.sync.state.device)?.let { put("dev", it) }; put("tv", platform.isTv); if (!p.near) door?.let { put("door", it.address) }
+        put("menu", true)
         if (platform.setsVolume) put("volume", kotlin.math.round(platform.nudgeVolume(0f) * 100) / 100.0)
         RemoteTyping.now()?.let { put("typing", it.text.toString().take(500)) }
         step?.let { (s, m) -> put("step", s.name); if (m != null && !hushed) put("about", m.label) }
@@ -555,6 +556,7 @@ class RemoteLive(val key: String, val near: Boolean, val state: JsonObject, val 
     fun words(k: String) = (play?.get(k) as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
     fun tracks(k: String) = (play?.get(k) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { Triple(it.word("id").orEmpty(), it.word("name").orEmpty(), it.isOn("on")) }
     val typing get() = state.word("typing"); val volume get() = state.real("volume")?.toFloat(); val next get() = state.word("next")
+    /** It knows the Menu key: not one of 1.5.1. */ val menu get() = state.isOn("menu")
 }
 /** A line on the phone's list of screens: one here now ([live]), or one added that isn't. */
 class RemoteRow(val key: String?, val name: String, val tv: Boolean, val live: RemoteLive?, val added: RemoteScreen?)
@@ -677,7 +679,18 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
         n = maxOf(n + 1, platform.now())
         l.say(key.substringAfter('/'), buildJsonObject { put("t", t); put("s", s); put("n", n); with() })
     }
-    fun press(k: RemoteKey) = say("key") { put("key", k.name) }
+    fun press(k: RemoteKey) { onPress?.invoke(k); say("key") { put("key", k.name) } }
+    /** A test's ear. */
+    internal var onPress: ((RemoteKey) -> Unit)? = null
+    /** The volume just asked of the screen, till it says its own: keys pressed fast go on from here, not from what it last said. */
+    var loud by mutableStateOf<Float?>(null); private set
+    private var loudOff: Job? = null; private var before = 0f
+    fun volume(v: Float) { if (now?.volume == null) return
+        val to = v.coerceIn(0f, 1f); loud = to; say("volume") { put("v", to) }
+        loudOff?.cancel(); loudOff = scope.launch { delay(1_500); loud = null } }
+    fun louder(by: Float) { volume((loud ?: now?.volume ?: return) + by) }
+    /** Silent, or as loud as it was. */
+    fun mute() { val v = loud ?: now?.volume ?: return; if (v > 0f) { before = v; volume(0f) } else volume(before.takeIf { it > 0f } ?: .3f) }
     /** What was asked for and not answered yet: said again once the screen is back, where its line dropped just then. */
     private class Unheard(val key: String, val at: Long, val words: JsonObject)
     private var unheard: Unheard? = null
@@ -696,7 +709,7 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
             unheard = null; val room = key.substringBefore('/'); lines.remove(room)?.close(); live.keys.filter { it.startsWith("$room/") }.forEach { gone(it) }; settle()
         }
     }
-    fun take(key: String) { if (on != key) { sent = null; episodes = null; on = key }; rest?.cancel(); settle(); if (key in left) hello(key) }
+    fun take(key: String) { if (on != key) { sent = null; episodes = null; loudOff?.cancel(); loud = null; before = 0f; on = key }; rest?.cancel(); settle(); if (key in left) hello(key) }
     /** Leaves it playing there, this phone no longer its remote. */
     fun leave() { unheard = null; on?.let { left += it }; say("bye"); val was = on; on = null; sent = null; episodes = null; if (listening && !active) was?.let { k -> lines[k.substringBefore('/')]?.let { l -> l.say(k.substringAfter('/'), me("here")) } }; rest() }
     fun stop() { unheard = null; say("stop") }

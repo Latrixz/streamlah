@@ -67,9 +67,11 @@ fun form(p: Progress, raw: JsonObject?, names: SourceNames): JsonObject? {
     val url = token(p.data); val sameEpisode = raw?.text("lastEpisodeUrl") == url
     return buildJsonObject {
         about(p.title, raw, provider)
-        if (raw?.text("bannerUrl") == null && (p.backdrop ?: p.art) != null) put("bannerUrl", p.backdrop ?: p.art)
+        if (raw?.text("bannerUrl") == null && (p.backdrop ?: p.art) != null) (p.backdrop ?: p.art?.takeIf { p.ownStill == null })?.let { put("bannerUrl", it) }
         put("contentType", raw?.text("contentType") ?: contentType(p.title.type)); put("position", p.positionMs); put("duration", p.durationMs); put("lastEpisodeUrl", url)
         if (!sameEpisode) { put("lastStreamUrl", JsonNull); put("episodePosterUrl", JsonNull) }
+        // The episode's own picture, for a device that never opened its title's page: a television showed the poster where the phone had the episode.
+        p.ownStill?.takeIf { it.startsWith("http") }?.let { put("episodePosterUrl", it) }
         put("season", p.season?.let(::JsonPrimitive) ?: JsonNull); put("episode", p.number?.let(::JsonPrimitive) ?: JsonNull); put("episodeTitle", p.episode?.let(::JsonPrimitive) ?: JsonNull)
         put("timestamp", p.at); put("status", raw?.text("status") ?: "unknown"); put("caughtUp", p.caughtUp); put("newEpisode", p.newEpisode)
         // StreamLah's own: the category it was started in from Explore, and the subtitle picked for it.
@@ -98,6 +100,14 @@ fun progress(o: JsonObject, names: SourceNames): Progress? {
         media = (o["streamlah"] as? JsonObject)?.text("media"), subtitle = (o["streamlah"] as? JsonObject)?.text("subtitle"),
     )
     return p.takeIf { !(o.text("contentType") == "movie" && finished(p.positionMs, p.durationMs)) }?.let { if (o.text("contentType") == "movie") it.copy(season = null, number = null, episode = null) else it }
+}
+/**
+ * The picture [new], come from another device, is kept with: its own; else the one here ([old]) where it is of the same episode, or there is
+ * nothing else. Another episode's isn't kept over the title's.
+ */
+internal fun keptArt(new: Progress, old: Progress?): String? {
+    val same = old != null && (old.data == new.data || old.number != null && old.number == new.number && (old.season ?: 1) == (new.season ?: 1))
+    return new.ownStill ?: (if (same) old?.ownStill else null) ?: new.art ?: old?.let { if (same) it.art else it.backdrop }
 }
 fun bookmark(o: JsonObject, names: SourceNames): Title? = title(o, names)
 /** The title's key, with the marks an entry holds: one episode's place, or all of them in StreamLah's own. */

@@ -17,8 +17,18 @@ data class MusicSaved(
     val keptDown: List<String> = emptyList(),
     /** How songs downloaded elsewhere come here ([MusicChoices]). */
     val choices: MusicChoices = MusicChoices(),
+    /** Songs' words the person chose, pasted or moved in time ([SongWords]). */
+    val words: List<SongWords> = emptyList(),
+    /** What the person says songs of theirs are ([SongDetails]). */
+    val details: List<SongDetails> = emptyList(),
 ) {
-    fun likes(s: Song) = liked.any { it.key == s.key }
+    private val detailsBy by lazy(LazyThreadSafetyMode.PUBLICATION) { details.associateBy { it.key } }
+    fun detailsFor(s: Song) = if (details.isEmpty()) null else detailsBy[s.key]
+    private val wordsOf by lazy(LazyThreadSafetyMode.PUBLICATION) { words.associateBy { it.key } }
+    fun wordsFor(s: Song) = wordsOf[s.key]
+    /** Asked for each line of a list: looked up, never searched for. */
+    private val likedKeys by lazy(LazyThreadSafetyMode.PUBLICATION) { liked.mapTo(HashSet(liked.size * 2)) { it.key } }
+    fun likes(s: Song) = s.key in likedKeys
     fun follows(i: MusicItem) = following.any { it.key == i.key } || kept.any { it.key == i.key }
     /** What is here, with what [b] has that isn't (restoring a backup): nothing here is lost. */
     fun merged(b: MusicSaved) = MusicSaved(
@@ -28,8 +38,16 @@ data class MusicSaved(
         kept + b.kept.filter { x -> kept.none { it.key == x.key } },
         (recent + b.recent.filter { x -> recent.none { it.key == x.key } }).take(RECENT),
         (keptDown + b.keptDown).distinct(), choices,
-    )
+        words + b.words.filter { x -> words.none { it.key == x.key } },
+        details + b.details.filter { x -> details.none { it.key == x.key } },
+    ).detailed()
     companion object { const val RECENT = 50 }
+}
+
+/** What the person set of a song's words ([key]: the song's): other ones than those found by themselves ([text], from [from]; their own where that is null), and how much later they come ([shift], ms). */
+@Serializable @Immutable
+data class SongWords(val key: String, val text: String? = null, val from: String? = null, val shift: Long = 0) {
+    companion object { /** Longer than any song's. */ const val MOST = 20_000 }
 }
 
 /** The person's choices of their music's downloads: the same on each of their devices. */
@@ -39,4 +57,6 @@ data class MusicChoices(
     val fromOthers: Boolean = true,
     /** An audio file downloaded in the Browser is a song in Music (in its Browser playlist), not a file alone. */
     val fromBrowser: Boolean = true,
+    /** How each page of Your music is looked at ([YoursView]), by its name. */
+    val views: Map<String, String> = emptyMap(),
 )

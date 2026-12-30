@@ -19,10 +19,10 @@ import kotlinx.serialization.json.*
  *   lyrics(song) → an LRC or plain lines, or null (may be left out)
  * where a Song is { id, title, artist, artistId, album, albumId, art, ms, live, keepable, genre } and an Item is
  * { kind: "Album" | "Artist" | "Playlist" | "Genre" | "Stations", id, name, sub, art }. What is on a list is the list's
- * maker's to answer for: StreamLah carries none of them.
+ * maker's to answer for: StreamLah carries none of them. Mornye's registry of extensions is read as such a list too ([Mornye]).
  */
 
-@Serializable @Immutable data class MusicSourceInfo(val id: String, val name: String, val url: String, val version: Int = 0, val lang: String? = null, val icon: String? = null, val about: String? = null)
+@Serializable @Immutable data class MusicSourceInfo(val id: String, val name: String, val url: String, val version: Int = 0, val lang: String? = null, val icon: String? = null, val about: String? = null, /** It has no sound of its own ([MusicSource.catalogue]). */ val catalogue: Boolean = false)
 @Serializable @Immutable data class MusicList(val url: String, val name: String, val sources: List<MusicSourceInfo> = emptyList())
 /** A source turned on: its file, and the list it came from. */
 @Serializable @Immutable data class MusicPlugin(val info: MusicSourceInfo, val list: String, val path: String) { val id get() = "plugin:" + md5(list + "|" + info.id).take(12) }
@@ -31,7 +31,7 @@ object MusicLists {
     /** [text] as a music list at [url], or null where it isn't one. */
     fun parse(url: String, text: String): MusicList? {
         val o = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return null
-        val all = (o["music"] as? JsonArray) ?: return null
+        val all = (o["music"] as? JsonArray) ?: return Mornye.list(url, o)
         val base = url.substringBefore('?').substringBeforeLast('/') + "/"
         val sources = all.mapNotNull { it as? JsonObject }.mapNotNull { s ->
             val id = s.musicText("id") ?: return@mapNotNull null; val at = s.musicText("url") ?: return@mapNotNull null
@@ -42,8 +42,9 @@ object MusicLists {
 }
 
 /** Runs music sources' scripts: a few calls at once, each in an engine of its own ([Platform.sky]). */
-class MusicPlugins(private val platform: Platform) {
+class MusicPlugins(private val platform: Platform, servers: () -> List<MediaServer> = { emptyList() }) {
     private var nuvioJs: String? = null; private var env: String? = null
+    val mornye = Mornye(platform, servers)
     private val code = HashMap<String, String>()
     private val room = kotlinx.coroutines.sync.Semaphore(if (platform.lowMemory) 2 else 4)
     private val lock = Mutex()
@@ -51,26 +52,32 @@ class MusicPlugins(private val platform: Platform) {
 
     fun forget(path: String) { code.remove(path) }
     private suspend fun codeOf(path: String): String = lock.withLock {
-        code[path] ?: (platform.readBytes(path)?.decodeToString()?.takeIf { it.isNotBlank() } ?: throw MusicError(tr("Its extension is not installed"))).also { code[path] = it }
+        code[path] ?: (platform.readBytes(path)?.let { if (Mornye.isFile(path)) Mornye.code(platform.unzip(it)) else it.decodeToString() }?.takeIf { it.isNotBlank() } ?: throw MusicError(tr("Its extension is not installed"))).also { code[path] = it }
     }
 
     suspend fun call(path: String, id: String, fn: String, args: JsonArray, timeoutMs: Long = 45_000): JsonElement? {
         val js = codeOf(path)
         val nuvio = nuvioJs ?: com.streamlah.res.Res.readBytes("files/nuvio.js").decodeToString().also { nuvioJs = it }
         val music = env ?: com.streamlah.res.Res.readBytes("files/music.js").decodeToString().also { env = it }
+        fun ran(text: String): JsonElement? {
+            val o = runCatching { lax.parseToJsonElement(text).jsonObject }.getOrNull() ?: throw MusicError(tr("The source failed"))
+            (o["error"] as? JsonPrimitive)?.contentOrNull?.let { throw MusicError(it.lineSequence().first().take(200)) }
+            return o["value"]?.takeIf { it !is JsonNull }
+        }
+        if (Mornye.isFile(path)) return mornye.call(nuvio, js, id, fn, args) { setup, code, call, ask -> room.withPermit { platform.sky(setup, code, call, timeoutMs, ask) } }.let(::ran)
         val setup = listOf(nuvio.replace("__NUVIO_SCRAPER_ID__", JsonPrimitive(id).toString()).replace("__NUVIO_SETTINGS__", "{}").replace("__NUVIO_TMDB_KEY__", "\"\""), music)
         val module = "globalThis.__music_module = { exports: {} };\n(function (module, exports) {\n$js\n}).call(globalThis, globalThis.__music_module, globalThis.__music_module.exports);"
-        val text = room.withPermit { platform.sky(setup, module, "__music_call(${JsonPrimitive(fn)}, $args);", timeoutMs) }
-        val o = runCatching { lax.parseToJsonElement(text).jsonObject }.getOrNull() ?: throw MusicError(tr("The source failed"))
-        (o["error"] as? JsonPrimitive)?.contentOrNull?.let { throw MusicError(it.lineSequence().first().take(200)) }
-        return o["value"]?.takeIf { it !is JsonNull }
+        return ran(room.withPermit { platform.sky(setup, module, "__music_call(${JsonPrimitive(fn)}, $args);", timeoutMs) })
     }
 }
 
 /** One source of a list, as Music asks of any source. */
-class ScriptSource(private val runner: MusicPlugins, private val p: MusicPlugin) : MusicSource {
+class ScriptSource(private val runner: MusicPlugins, private val p: MusicPlugin, private val finder: SongFinder? = null) : MusicSource {
     override val id = p.id
     override val name = p.info.name
+    override val catalogue get() = p.info.catalogue
+    override val playsFirst get() = when (p.info.id) { Mornye.JELLYFIN -> 0; Mornye.YOUTUBE -> 1; else -> 2 }
+    override val takesLinks get() = Mornye.isFile(p.path)
     private val lax = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
 
     private fun song(e: JsonElement?): Song? { val o = e as? JsonObject ?: return null; if (o.musicText("id") == null || o.musicText("title") == null) return null
@@ -95,10 +102,11 @@ class ScriptSource(private val runner: MusicPlugins, private val p: MusicPlugin)
         return MusicPage(item(o["item"]) ?: item, songs(o["tracks"]), o.musicText("about"), o.jInt("year"), items(o["albums"]), items(o["playlists"]), o.musicText("banner"))
     }
     override suspend fun stream(t: Song): MusicStream {
+        if (catalogue) return (finder ?: throw MusicError(tr("This song can't be played"))).stream(t)
         val o = ask("stream", songJson(t)) as? JsonObject ?: throw MusicError(tr("This song can't be played"))
         val headers = (o["headers"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap().orEmpty()
         return MusicStream(o.musicText("url") ?: throw MusicError(tr("This song can't be played")), headers)
     }
-    override suspend fun keep(t: Song) = if (t.keepable) stream(t) else null
+    override suspend fun keep(t: Song) = if (!t.keepable) null else if (catalogue) finder?.keep(t) else stream(t)
     override suspend fun lyrics(t: Song) = (ask("lyrics", songJson(t)) as? JsonPrimitive)?.contentOrNull
 }

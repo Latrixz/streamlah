@@ -43,4 +43,22 @@ class MpvRealLive {
             println("SMOOTH shown after $shown ms, stopped $stops times, $stopped ms in all, at ${p.positionMs} of ${p.durationMs} ${p.failure ?: ""}"); p.release()
         }
     }
+
+    /** How soon a stream shows, plays on after a seek and has its sounds: OPENS=<url> OPENSREF=<referer>. */
+    @Test fun opens() {
+        val url = System.getenv("OPENS") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val one = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        runBlocking(one) {
+            val p = mpvVideo(okhttp3.OkHttpClient(), File("/tmp/none/opens"), 0, false, previews = false); p.size(640, 360); p.look(Prefs(volume = 0))
+            val from = System.currentTimeMillis()
+            p.open(Stream("opens", url, 0, "M3U8", System.getenv("OPENSREF")?.let { mapOf("Referer" to it) }.orEmpty(), false), emptyList(), 0, false, 720)
+            suspend fun wait(ms: Long, ok: () -> Boolean): Long { val t = System.currentTimeMillis(); while (!ok() && System.currentTimeMillis() - t < ms) delay(20); return System.currentTimeMillis() - t }
+            wait(40_000) { p.showing }; println("OPENS shown after ${System.currentTimeMillis() - from} ms, sounds ${p.audioTracks.map { it.label }} ${p.failure ?: ""}")
+            wait(10_000) { p.positionMs > 1500 }
+            p.seekTo(600_000); println("OPENS sought in ${wait(20_000) { p.positionMs > 601_000 }} ms, at ${p.positionMs}")
+            p.audioTracks.lastOrNull()?.let { t -> p.selectAudio(t.id); delay(3000); println("OPENS sound now ${p.audioTracks.firstOrNull { it.on }?.label}, at ${p.positionMs}") }
+            p.release()
+        }
+    }
 }

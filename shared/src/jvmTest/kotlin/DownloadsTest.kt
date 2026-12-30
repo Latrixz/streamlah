@@ -24,10 +24,16 @@ class DownloadsTest {
     @Volatile private var steps: List<Pair<Long, Long>> = emptyList()
     @Volatile private var links = """[{"name":"A","url":"http://a/v.mp4","quality":1080,"type":"VIDEO"},{"name":"B","url":"http://b/v.m3u8","quality":720,"type":"M3U8"}]"""
     @Volatile private var subtitles = "[]"
+    /** How many files the device asks a place for at once, and those it was given. */
+    private var saveAsks = 0; private val asked = java.util.Collections.synchronizedList(ArrayList<String>())
     private val names = java.util.Collections.synchronizedList(ArrayList<String>())
     private val dir = File.createTempFile("down", "").let { it.delete(); it.mkdirs(); it }
+    /** The saves whose link grows too old on the way. */
+    @Volatile private var lapses = 0
     /** The saves, from the first, whose server never answers. */
     @Volatile private var mute = 0
+    /** Android's leave to see videos: not given yet, given when asked, and how often it was asked for. */
+    @Volatile private var asks = false; @Volatile private var leave = false; @Volatile private var askedToFind = 0
     private fun store(scope: CoroutineScope = this.scope): Store {
         val real = DesktopPlatform(dir, dir, scope)
         val p = object : Platform by real {
@@ -46,6 +52,9 @@ class DownloadsTest {
             // No translator here: one asked for turns it away.
             override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = if ("translate" in url) Answer(429, ByteArray(0)) else real.send(url, headers, body, method)
             override suspend fun download(url: String, name: String) = "p"
+            override val asksToFind get() = asks
+            override suspend fun mayFind(): Boolean { askedToFind++; if (leave) { asks = false; dir.walkTopDown().forEach { it.setReadable(true) } }; return leave }
+            override fun saveFiles(files: List<Pair<String, ByteArray>>, onFailed: () -> Unit, place: FilePlace?, onSaved: () -> Unit): Boolean { if (files.size > saveAsks) return false; asked += files.map { it.first }; onSaved(); return true }
             override suspend fun moveFile(from: String, to: String) = if (noRename) false else real.moveFile(from, to)
             // YouTube's own name of a video (oEmbed).
             override suspend fun fetch(url: String) = if ("youtube.com/oembed" in url) (if ("kJQP7kiw5Fk" in url) """{"title":"Luis Fonsi - Despacito ft. Daddy Yankee (Official Video)","author_name":"LuisFonsiVEVO"}""" else """{"title":"YouTube"}""") else real.fetch(url)
@@ -53,10 +62,12 @@ class DownloadsTest {
             override suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
                 begun += "${stream.name} ${dir.takeLast(4)}"; names += name; fail?.let { throw it }
                 if (mute-- > 0) awaitCancellation()
+                if (stream.name.startsWith("X")) throw SaveError("refused", stale = true, code = 403)
+                if (lapses > 0) { lapses--; told(4, 10, .4f - lapses * .1f); delay(100); throw SaveError("too old", stale = true) }
                 if (steps.isEmpty()) told(5, 10, .5f) else for ((ms, b) in steps) { clock = ms; told(b, 1_000_000_000, b / 1e9f); delay(30) }; gates.getOrPut(dir) { CompletableDeferred() }.await()
                 // A Matroska one is the small video with subtitles inside it.
                 if (stream.url.endsWith(".mkv")) return File(dir).also { it.mkdirs() }.resolve("video.mkv").also { it.writeBytes(javaClass.getResourceAsStream(if (stream.url.endsWith("lines.mkv")) "/lines.mkv" else "/subs.mkv")!!.readBytes()) }.path
-                val f = File(dir).also { it.mkdirs() }.resolve(if (dir.endsWith("/audio")) "$name.m4a" else "video.mp4"); f.writeText(stream.url); return f.path
+                val f = File(dir).also { it.mkdirs() }.resolve(if ("/audio" in dir) "$name.m4a" else "video.mp4"); f.writeText(stream.url); return f.path
             }
         }
         return Store(p, scope)
@@ -85,6 +96,36 @@ class DownloadsTest {
         val paused = d.all.first { it.state == Saved2.Paused }
         d.add(mine, listOf(Episode(paused.name, paused.season, paused.number, paused.data, null, null, null)), false, null, 480)
         assertEquals(2, d.all.size); assertEquals(480, d.all.first { it.data == paused.data }.size); assertNotEquals("Already there", s.notice)
+    }
+    /** Subtitles without their video: one file where the person chooses, several in a folder of their own; nothing is downloaded, and nothing left behind. */
+    @Test fun subtitlesAlone() = on {
+        subtitles = """[{"lang":"Arabic","url":"http://a/ar.srt"},{"lang":"English","url":"http://a/en.srt"}]"""
+        val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads; saveAsks = 1
+        d.saveTexts(mine, listOf(e(1)), false, listOf("Arabic"), false, null)!!.join()
+        assertEquals(listOf("A show S01E01 Ep.ar.srt"), asked.toList()); assertEquals("Subtitles saved", s.notice)
+        // One it hasn't is said.
+        d.saveTexts(mine, listOf(e(1)), false, listOf("Arabic", "Tamil"), false, null)!!.join()
+        assertEquals("Subtitles saved. Not found: Tamil", s.notice)
+        d.saveTexts(mine, listOf(e(1), e(2)), false, listOf("English", "Arabic"), false, null)!!.join()
+        assertEquals("Subtitles saved in Here/Subtitles", s.notice)
+        assertEquals(setOf("A show S01E01 Ep.en.srt", "A show S01E01 Ep.ar.srt", "A show S01E02 Ep.en.srt", "A show S01E02 Ep.ar.srt"), File(dir, "Subtitles/A show").list()!!.toSet())
+        assertTrue("http://a/ar.srt" in File(dir, "Subtitles/A show/A show S01E02 Ep.ar.srt").readText())
+        d.saveTexts(mine, listOf(e(1)), false, listOf("Tamil"), false, null)!!.join(); assertEquals("No subtitles were found in those languages", s.notice)
+        d.saveTexts(mine, listOf(e(1)), false, listOf("Tamil"), false, null, listOf("Tamil"))!!.join(); assertEquals("These subtitles are inside the video, and come only with it", s.notice)
+        assertTrue(d.all.isEmpty()); assertTrue(begun.isEmpty()); assertFalse(d.savingTexts); assertTrue(dir.list()!!.none { it.startsWith("subtitles-") })
+    }
+    /** A file of the person's own kept with a downloaded episode, by its bytes; one that isn't subtitles is turned away and leaves nothing. */
+    @Test fun ownSubtitles() = on {
+        val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
+        d.add(mine, listOf(e(1)), false, null, 720); until("begun") { begun.size == 1 }
+        gates.getValue(d.all[0].dir).complete(Unit); until("done") { d.all[0].state == Saved2.Done }
+        val words = "1\n00:00:01,000 --> 00:00:02,000\n".encodeToByteArray() + byteArrayOf(0xE3.toByte(), 0xD1.toByte()); val own = File(dir, "own.srt").also { it.writeBytes(words) }
+        val had = d.all[0].texts
+        assertTrue(d.addOwnText(d.all[0], Subtitle("own", own.toURI().toString(), kind = "srt"), "Arabic"))
+        val kept = d.all[0].texts.last(); assertEquals("Arabic", kept.lang); assertContentEquals(words, File(kept.path).readBytes())
+        val page = File(dir, "page.srt").also { it.writeText("<html>gone</html>") }
+        assertFalse(d.addOwnText(d.all[0], Subtitle("page", page.toURI().toString(), kind = "srt"), "Malay")); assertEquals(had.size + 1, d.all[0].texts.size)
+        assertEquals("Sword.ar", chosenSubtitleName("Sword.ar.srt")); assertEquals("a".repeat(37) + ".ar", chosenSubtitleName("a".repeat(60) + ".ar.srt"))
     }
     /** One whose coming in a page in front says itself (the Browser's card) isn't said at the foot of the screen too; another is, as before. */
     @Test fun doneSaidOnce() = on {
@@ -209,6 +250,27 @@ class DownloadsTest {
         delay(300); assertNotNull(d.song(both)); assertNotNull(d.song(loose))
         assertTrue(files["music-declined.txt"].orEmpty().isEmpty())
     }
+    /** Its sound in files of their own, one a language: those chosen are kept, each saying what it is in; every one, where all are wanted; one refused is left out, unless it is the first. */
+    @Test fun soundsChosen() = on {
+        links = """[{"name":"A","url":"http://a/v.m4s","quality":720,"type":"VIDEO","audio":[{"lang":"Japanese","url":"http://a/ja.m4s"},{"lang":"English","url":"http://a/en.m4s"},{"lang":"en","url":"http://a/en-low.m4s"},{"lang":"Hindi","url":"http://a/hi.m4s"}]}]"""
+        val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
+        suspend fun got(n: Int, sounds: List<String>?, files: Int): List<Pair<String, String>> {
+            d.add(mine, listOf(e(n)), false, null, 0, sounds = sounds); val x = { d.of(mine, "d$n")!! }
+            until("the picture begun") { gates.containsKey(x().dir) }; val at = x().dir; gates.getValue(at).complete(Unit)
+            for (i in 1..files) { val f = "$at/audio" + if (i > 1) "/$i" else ""; until("sound $i begun") { gates.containsKey(f) }; gates.getValue(f).complete(Unit) }
+            until("done") { x().state == Saved2.Done }
+            return d.local(mine, "d$n")!!.links.single().audio.map { it.lang to File(it.url.removePrefix("file://")).readText().substringAfterLast('/') }
+        }
+        assertEquals(listOf("Hindi" to "hi.m4s", "English" to "en.m4s"), got(1, listOf("Hindi", "English", "Tamil"), 2))
+        assertTrue(File(dir, "Shows/A show/A show S01E01 Ep audio 2.m4a").exists())
+        assertEquals(listOf("Japanese" to "ja.m4s", "English" to "en.m4s", "Hindi" to "hi.m4s"), got(2, listOf(ALL_SOUNDS), 3))
+        // None of them there, or none chosen: the first. Not said: as last chosen, else as the person listens.
+        assertEquals(listOf("Japanese" to "ja.m4s"), got(3, listOf("Tamil"), 1)); assertEquals(listOf("Japanese" to "ja.m4s"), got(4, emptyList(), 1))
+        s.setPrefs { it.copy(audio = "English") }; assertEquals(listOf("English" to "en.m4s"), got(5, null, 1))
+        assertEquals(listOf("English", "Hindi"), downloadSounds(Prefs(audio = "English 2", audioToo = "Hindi"))); assertEquals(emptyList(), downloadSounds(Prefs(audio = "Vega movies 5.1")))
+        assertEquals(listOf(ALL_SOUNDS), downloadSounds(Prefs(audio = "English", turning = Turning(downloadSounds = listOf(ALL_SOUNDS)))))
+        assertTrue(wantsSound(listOf("Portuguese"), "pt-BR")); assertFalse(wantsSound(listOf("English"), "")); assertTrue(wantsSound(listOf(ALL_SOUNDS), ""))
+    }
     /** A picture without its sound (Bilibili's: the sound in a file of its own) is kept with it, and plays with it. */
     @Test fun soundOfItsOwn() = on {
         links = """[{"name":"A","url":"http://a/v.m4s","quality":720,"type":"VIDEO","audio":[{"url":"http://a/hi.m4s"},{"url":"http://a/lo.m4s"}]}]"""
@@ -225,11 +287,41 @@ class DownloadsTest {
         // Its sound gone, it doesn't play mute from here.
         sound.delete(); assertNull(d.local(mine, "d1"))
     }
+    /** YUMENOVA (Discord): a file that is there but may not be read. The leave is asked for; refused, that is said and its source plays it, not the other sources unsaid. */
+    @Test fun fileThatWontOpen() = on {
+        val s = ready(); val d = s.downloads; val mine = t.copy(source = s.sources[0].id)
+        d.add(mine, listOf(e(1)), false, null, 0); until("begun") { begun.size == 1 }; gates.getValue(d.all[0].dir).complete(Unit); until("done") { d.all[0].state == Saved2.Done }
+        val file = File(d.of(mine, "d1")!!.path!!)
+        assertEquals("Downloaded", s.streams(mine, "d1").links.single().name); assertEquals(0, askedToFind)
+        assertTrue(file.setReadable(false)); s.notice = null; asks = true
+        assertTrue(s.streams(mine, "d1").links.none { it.url.startsWith("file:") }); assertEquals(1, askedToFind); assertTrue("can't be opened" in s.notice.orEmpty())
+        // Given: it plays, with nothing said.
+        s.notice = null; leave = true
+        assertEquals("Downloaded", s.streams(mine, "d1").links.single().name); assertNull(s.notice)
+        // It opens, but the player failed on it: its source's once, then the file is tried again.
+        val url = d.local(mine, "d1")!!.links[0].url
+        assertFalse(d.passOver(mine, "d1", "http://a/v.mp4")); assertFalse(d.passOver(mine, "d2", url)); assertNull(s.notice)
+        assertTrue(d.passOver(mine, "d1", url)); assertTrue("can't be opened" in s.notice.orEmpty())
+        assertTrue(s.streams(mine, "d1").links.none { it.url.startsWith("file:") }); assertEquals("Downloaded", s.streams(mine, "d1").links.single().name)
+    }
     @Test fun others() = on {
         val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
         fail = SaveError("copy protected"); d.add(mine, listOf(e(1)), false, null, 0); until("failed") { d.all[0].state == Saved2.Failed }
         assertEquals(listOf("A", "B"), begun.map { it.take(1) }); assertEquals("copy protected", d.all[0].why)
         fail = null; begun.clear(); metered2 = true; d.resume(d.all[0].id); delay(150); assertTrue(begun.isEmpty()); assertEquals("Waiting for Wi-Fi", d.all[0].why)
+    }
+    /** A link too old in the middle: a new one of the same server, what came kept. */
+    @Test fun linkLapses() = on {
+        val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
+        lapses = 1; d.add(mine, listOf(e(1)), false, null, 0); until("again", 9000) { begun.size == 2 }
+        assertEquals(listOf("A", "A"), begun.map { it.take(1) }); gates.values.forEach { it.complete(Unit) }; until("done") { d.all[0].state == Saved2.Done }
+    }
+    /** Servers that refuse their links at once aren't counted among those tried: the ninth has it. */
+    @Test fun refusedArentCounted() = on {
+        links = (1..8).joinToString(",", "[", ",") { "{\"name\":\"X$it\",\"url\":\"http://x$it/v.mp4\",\"quality\":1080,\"type\":\"VIDEO\"}" } + "{\"name\":\"B\",\"url\":\"http://b/v.mp4\",\"quality\":480,\"type\":\"VIDEO\"}]"
+        val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
+        d.add(mine, listOf(e(1)), false, null, 0); until("the last") { begun.size == 9 }
+        assertEquals("B", begun.last().take(1)); gates.values.forEach { it.complete(Unit) }; until("done") { d.all[0].state == Saved2.Done }
     }
     /** Kept by a version before as a list of pieces: made one file as the app starts, its stream's subtitles found beside it, those it had kept. */
     @Test fun joinsOld() = on {

@@ -22,6 +22,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
@@ -147,9 +149,9 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 if (picked != null) {
                     val all = store.installedOf(s.kind)
                     item(key = " turn bar") { TurnBar(false, all.map { it.key to it.off }, picked, { pick.keys = it }) { k, off -> store.turnExtensions(k, off) } }
-                    item(key = " picking") { Joined(all) { i -> PickLine(i.info.iconUrl?.replace("%size%", "128"), i.info.name, store.saved.repos.firstOrNull { r -> store.installedOf(r).any { it.key == i.key } }?.name ?: tr("Without a list"), i.off, i.key in picked) {
+                    joined(all, " picking") { i -> PickLine(i.info.iconUrl?.replace("%size%", "128"), i.info.name, store.extensionIndex().listName(i) ?: tr("Without a list"), i.off, i.key in picked) {
                         pick.keys = if (i.key in picked) picked - i.key else picked + i.key
-                    } } }
+                    } }
                 } else {
                 // More than a device short of memory holds: said, with those nothing here comes from to take out (Store.crowded, unusedHere).
                 if (s.kind == Kind.CloudStream && store.crowded) {
@@ -213,7 +215,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 val lone = store.saved.installed.filter { i -> (if (i.info.hostNovel) novel else if (i.info.kotatsu) kotatsu else !kotatsu && ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || sora || aidoku) && i.sources.any { it.novel } == novel) && i.info.aidoku == aidoku && i.info.anime == anime && i.sources.any { it.sky } == sky && (i.info.myo != null && !i.info.yorin && !i.info.sora) == myo && i.info.yorin == yorin && i.info.sora == sora && i.sources.any { it.vega } == vega && store.saved.repos.none { r -> store.installedOf(r).any { it.key == i.key } } }
                 if (lone.isNotEmpty()) item { Txt(tr("Without a list"), type.row, Modifier.padding(top = 14.dp)) }
                 if (lone.isNotEmpty()) item(key = " lone") { Joined(lone) { i -> Wide(i.info.iconUrl?.replace("%size%", "128"), i.info.name, tr("Its list was removed, so it isn't updated"), Modifier, dim = true, pills = listOfNotNull(if (i.off) Pill(tr("Off")) else null)) {
-                    nav.sheet = menuOf(i.info.name, null, listOf(turnDoing(i.off) { store.turnExtensions(listOf(i.key), !i.off) }, Doing(tr("Remove it"), Icons.bin, danger = true) { store.forgetExtension(i) }), note = tr("Its list was removed, so it isn't updated")) { Logo(i.info.iconUrl?.replace("%size%", "128"), i.info.name, 56.dp) }
+                    nav.sheet = menuOf(i.info.name, null, listOf(turnDoing(i.off) { store.turnExtensions(listOf(i.key), !i.off) }, moveDoing(store, nav, i.info.name, i.sources.mapTo(HashSet()) { it.id }), Doing(tr("Remove it"), Icons.bin, danger = true) { store.forgetExtension(i) }), note = tr("Its list was removed, so it isn't updated")) { Logo(i.info.iconUrl?.replace("%size%", "128"), i.info.name, 56.dp) }
                 } } }
                 }
             }
@@ -237,7 +239,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                     items(l.sources.distinctBy { it.id }, key = { "ms" + l.url + it.id }) { info ->
                         val on = m.pluginOf(l, info) != null
                         val working = store.busy["music:" + l.url + info.id] == true
-                        Wide(info.icon, info.name, listOfNotNull(info.about, info.lang?.uppercase(), if (on) tr("Added") else null).joinToString("  ·  "), Modifier, end = { if (working) Busy() else Box(Modifier.padding(8.dp)) { Toggle(on) } }) {
+                        Wide(Mornye.iconOf(info), info.name, listOfNotNull(info.about.takeIf { !info.catalogue }, info.lang?.uppercase(), if (on) tr("Added") else null).joinToString("  ·  "), Modifier, if (info.catalogue) tr("Its songs play from your other sources") else null, end = { if (working) Busy() else Box(Modifier.padding(8.dp)) { Toggle(on) } }) {
                             if (working) return@Wide
                             val p = m.pluginOf(l, info)
                             if (p != null) m.uninstall(p) else scope.launch {
@@ -335,6 +337,16 @@ internal fun <T> Joined(all: List<T>, row: @Composable (T) -> Unit) = Column {
         val end = if (all.size == 1) End.Only else when (i) { 0 -> End.First; all.lastIndex -> End.Last; else -> End.Middle }
         Box(Modifier.overNeighboursWhenLit().parted(i > 0)) { CompositionLocalProvider(LocalEnd provides end) { row(x) } }
     }
+}
+
+/**
+ * [Joined] for rows there may be thousands of: each is a line of the page's own list, drawn as it comes into sight, one card all the
+ * same (what the page leaves between its lines, [gap], is taken back). Every row at once held the window still for seconds.
+ */
+internal fun <T> LazyListScope.joined(all: List<T>, key: String, gap: Dp = 10.dp, row: @Composable (T) -> Unit) = items(all.size, key = { "$key $it" }, contentType = { key }) { i ->
+    val end = if (all.size == 1) End.Only else when (i) { 0 -> End.First; all.lastIndex -> End.Last; else -> End.Middle }
+    val takesBack = if (i == all.lastIndex) Modifier else Modifier.layout { m, c -> val p = m.measure(c); layout(p.width, (p.height - gap.roundToPx()).coerceAtLeast(0)) { p.place(0, 0) } }
+    Box(takesBack.overNeighboursWhenLit().parted(i > 0)) { CompositionLocalProvider(LocalEnd provides end) { row(all[i]) } }
 }
 
 /** The marks of a few of what is added, each a little over the one before. */
@@ -549,7 +561,7 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
             else if (have == null && p.status == 0) store.notice = tr("Its makers marked {1} as down", p.name)
             else if (have != null) nav.sheet = menuOf(p.name, null, listOf(if (newer != null) Doing(tr("Update it"), Icons.refresh) { store.updateAll(repo) } else null,
                 if (store.prefs.categories && store.homeSources.any { s -> have.sources.any { it.id == s.id } }) Doing(tr("Where it shows"), Icons.compass) { nav.adding = Adding(placing = listOf(have.key)) } else null, if (have.hasSettings) Doing(tr("Its settings"), Icons.settings) { if (repo.manga || repo.myo || repo.vega || repo.yorin || repo.aidoku) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) Doing(tr("Support"), Icons.coffee) { store.platform.showNotes(have.path) } else null,
-                turnDoing(have.off) { store.turnExtensions(listOf(have.key), !have.off) }, Doing(tr("Remove it"), Icons.bin, danger = true) { store.removeExtension(have) }), main = newer != null, note = p.description?.ifBlank { null }) { Logo(p.iconUrl?.replace("%size%", "128"), p.name, 56.dp) }
+                turnDoing(have.off) { store.turnExtensions(listOf(have.key), !have.off) }, moveDoing(store, nav, p.name, have.sources.mapTo(HashSet()) { it.id }), Doing(tr("Remove it"), Icons.bin, danger = true) { store.removeExtension(have) }), main = newer != null, note = p.description?.ifBlank { null }) { Logo(p.iconUrl?.replace("%size%", "128"), p.name, 56.dp) }
             else store.toggleInstall(p, repo)
         }.background(Ink.raised, RoundedCornerShape(14.dp)).heightIn(min = 70.dp).padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
@@ -585,10 +597,9 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
         // Its settings a press away, and seen to be there; removing stays behind the row's own press.
         if (have?.hasSettings == true) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { onPress(p.internalName); if (repo.manga || repo.myo || repo.vega || repo.yorin || repo.aidoku) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have) } }
         if (store.busy[repo.url + p.internalName] == true) Busy()
-        // Added, it can be taken out from here at once: the notice it leaves puts it back, its settings with it.
-        // Added: a tick in the accent, pressed to take it out (the notice it leaves puts it back).
-        else if (have != null) Box(Modifier.background(Ink.pandan, RoundedCornerShape(20.dp))) {
-            PlayerKey(Icons.check, tr("Remove it"), 40, Ink.on) { onPress(p.internalName); store.removeExtension(have) }
+        // Added: a bin, as pressing it takes it out at once (issue 65: a tick didn't say so). The notice it leaves puts it back, its settings with it.
+        else if (have != null) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) {
+            PlayerKey(Icons.bin, tr("Remove it"), 40, Ink.ivory) { onPress(p.internalName); store.removeExtension(have) }
         }
         // One that can't run here has nothing to add.
         else if (!p.dart) Box(Modifier.size(40.dp).background(Ink.base, RoundedCornerShape(20.dp)), Alignment.Center) { Icon(Icons.plus, 18.dp, Ink.ivory) }

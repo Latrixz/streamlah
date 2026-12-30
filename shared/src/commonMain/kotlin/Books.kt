@@ -58,7 +58,7 @@ class BookPlayer(private val store: Store) : MusicSource {
     var book by mutableStateOf<Title?>(null); private set
     var parts by mutableStateOf<List<Episode>>(emptyList()); private set
     /** When the sleep timer pauses it (the device's clock); null for none. At the end of the part is [MusicPlayer.holdAfter]. */
-    var sleepAt by mutableStateOf<Long?>(null); private set
+    val sleepAt get() = player.sleepAt
     private var keeping: Job? = null
     private var kept = -1L
     /** Whose [book] is: the profile, or its private space, it was opened in ([Store.keepsFor]). */
@@ -124,7 +124,6 @@ class BookPlayer(private val store: Store) : MusicSource {
                 delay(2_000)
                 val p = player
                 if (p.now?.source != Books.SOURCE) break
-                sleepAt?.let { if (store.platform.now() >= it) { sleepAt = null; p.pause(); save() } }
                 if (p.playing && kotlin.math.abs(p.positionMs - kept) >= 15_000 || !p.playing && p.positionMs != kept) save()
             }
         }
@@ -145,10 +144,7 @@ class BookPlayer(private val store: Store) : MusicSource {
     fun speed(x: Float) { store.setPrefs { it.copy(listenSpeed = x) }; player.rate(x) }
 
     /** Pauses after [minutes], or at the end of the part (0); null for no timer. */
-    fun sleep(minutes: Int?) {
-        sleepAt = if (minutes == null || minutes == 0) null else store.platform.now() + minutes * 60_000L
-        player.hold(minutes == 0)
-    }
+    fun sleep(minutes: Int?) = player.sleep(minutes)
 }
 
 /** Keep watching's name in [media]: Keep reading for manga and novels, Keep listening for audiobooks. */
@@ -292,10 +288,10 @@ private fun speedSheet(store: Store, nav: Nav) {
     nav.sheet = Sheet(tr("Speed"), null, Books.speeds.map { x -> (if (x == 1f) tr("Normal") else speedLabel(x)) to { store.books.speed(x) } }, chosen = Books.speeds.indexOf(now))
 }
 
-private fun sleepSheet(store: Store, nav: Nav) {
+internal fun sleepSheet(store: Store, nav: Nav) {
     val b = store.books; val p = store.music.player
     val on = b.sleepAt != null || p.holdAfter
-    nav.sheet = Sheet(tr("Sleep timer"), tr("It pauses, and where you were is kept"), Books.sleeps.map { m -> (if (m == 0) tr("End of the chapter") else tr("After {1} minutes", m)) to { b.sleep(m) } } +
+    nav.sheet = Sheet(tr("Sleep timer"), if (p.now?.source == Books.SOURCE) tr("It pauses, and where you were is kept") else null, Books.sleeps.filter { it != 0 || p.now?.live != true }.map { m -> (if (m == 0) (if (p.now?.source == Books.SOURCE) tr("End of the chapter") else tr("End of the song")) else tr("After {1} minutes", m)) to { b.sleep(m) } } +
         listOfNotNull(if (on) tr("Turn off") to { b.sleep(null) } else null), chosen = if (p.holdAfter) Books.sleeps.indexOf(0) else -1)
 }
 

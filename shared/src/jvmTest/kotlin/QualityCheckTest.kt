@@ -20,6 +20,12 @@ class QualityCheckTest {
         assertEquals(listOf(1, 2), qualityOrder(links, q, emptySet(), 0, "Y") { where.getValue(it.url) })
     }
 
+    /** What played before comes back after 20 s, but not while the one picked is on its way (a remux's index and first seconds are tens of MB). */
+    @Test fun timeToOpen() {
+        assertTrue(tryOver(20_000, false)); assertEquals(false, tryOver(19_900, false))
+        assertEquals(false, tryOver(20_000, true)); assertEquals(false, tryOver(59_000, true)); assertTrue(tryOver(60_000, true))
+    }
+
     @Test fun theEarlierThatAnswersWins() = runBlocking {
         // 0 is gone; 1 answers late, after 2 has.
         assertEquals(1, firstAnswering(listOf(0, 1, 2), eachMs = 500) { when (it) { 0 -> StreamAnswer.No; 1 -> { delay(100); StreamAnswer.Yes }; else -> StreamAnswer.Yes } })

@@ -87,6 +87,14 @@ class EngineMainPageTest {
         }
         Unit
     }
+
+    /** A Home that ends what it does at 30 s itself (NetMirror's names) isn't cut off there; an extension's own limit is kept, within reason. */
+    @Test
+    fun `a Home has a minute, or as long as its extension says`() {
+        assertEquals(60_000L, Engine.mainPageLimit(null))
+        assertEquals(90_000L, Engine.mainPageLimit(90_000L))
+        assertEquals(5_000L, Engine.mainPageLimit(10L)); assertEquals(120_000L, Engine.mainPageLimit(3_600_000L))
+    }
 }
 
 class TurnsPlugin : Plugin() {

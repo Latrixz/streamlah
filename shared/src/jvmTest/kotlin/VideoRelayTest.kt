@@ -44,7 +44,7 @@ class VideoRelayTest {
     @AfterTest fun over() { scope.cancel(); main.close(); web.stop(0); pool.shutdownNow(); dir.deleteRecursively() }
     private fun run(block: suspend CoroutineScope.() -> Unit) = runBlocking { withContext(main) { withTimeout(60_000) { block() } } }
     private suspend fun until(what: String, ok: () -> Boolean) { withTimeoutOrNull(8000) { while (!ok()) delay(10) } ?: fail(what) }
-    private suspend fun keep(limit: Long = 500_000_000) = DesktopKeep(OkHttpClient(), File(dir, "video"), scope).also { k -> k.rules.limit(limit); until("it is on") { k.rules.on } }
+    private suspend fun keep(limit: Long = 500_000_000) = desktopKeep(OkHttpClient(), File(dir, "video"), scope).also { k -> k.rules.limit(limit); until("it is on") { k.rules.on } }
     private suspend fun get(url: String, range: String? = null) = withContext(Dispatchers.IO) {
         val c = URI(url).toURL().openConnection() as HttpURLConnection; range?.let { c.setRequestProperty("Range", it) }; c.setRequestProperty("X-Pass", "ticket")
         val code = c.responseCode; Triple(code, (if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes() } ?: ByteArray(0), c.getHeaderField("Content-Range")) }
@@ -178,5 +178,15 @@ class VideoRelayTest {
         code = 403; assertEquals(403, get(k.through("$site/x.mp4", "c", false)!!, "bytes=0-").first); code = 0
         assertEquals(404, get(k.through("$site/none.mp4", "c", false)!!).first); assertEquals(404, get(u.substringBeforeLast('/').substringBeforeLast('/') + "/guess/" + u.substringAfterLast('/')).first, "without the word, nothing")
     }
-    @Test fun offIsOff() = run { val k = DesktopKeep(OkHttpClient(), File(dir, "video"), scope); assertNull(k.through("$site/film.mp4", "own", false)); keep().rules.limit(0); assertNull(k.through("$site/film.mp4", "own", false)) }
+    /** Android's: asked with the app's own client for each address, and what isn't to be kept is passed on all the same, as mpv is never to ask by itself there. */
+    @Test fun asTheAppAsks() = run {
+        files["/film.mp4"] = film; val shelf = VideoFiles(okio.Path.Companion.run { File(dir, "app").path.toPath() }, okio.FileSystem.SYSTEM, System::currentTimeMillis) { 1L shl 40 }
+        val by = CopyOnWriteArrayList<String>(); val http = OkHttpClient(); val rules = VideoCache(shelf, scope, Dispatchers.IO.limitedParallelism(1), System::currentTimeMillis)
+        val k = SocketKeep(rules, shelf, 1, JvmHost(http, dir), asApp = true) { by += it; http }
+        val u = k.through("$site/film.mp4", "own", false)!!
+        assertContentEquals(film, get(u, "bytes=0-").second); assertEquals(0L, rules.used()); assertEquals(listOf("$site/film.mp4"), by.toList())
+        rules.limit(500_000_000); until("it is on") { rules.on }
+        repeat(2) { assertContentEquals(film, get(u, "bytes=0-").second) }; assertEquals(7_000_001L, rules.used()); assertEquals(2, by.size, "the second time from the disk")
+    }
+    @Test fun offIsOff() = run { val k = desktopKeep(OkHttpClient(), File(dir, "video"), scope); assertNull(k.through("$site/film.mp4", "own", false)); keep().rules.limit(0); assertNull(k.through("$site/film.mp4", "own", false)) }
 }

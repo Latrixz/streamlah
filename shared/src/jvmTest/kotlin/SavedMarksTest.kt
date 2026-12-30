@@ -17,6 +17,29 @@ class SavedMarksTest {
         SavedMarks.named(plainTitle(mentalist.name), SavedMarks.kind(mentalist)) to listOf(SavedMarks.Seen(mentalist)),
     ))
 
+    /** What a poster shows as watched: finished here or on a tracker, not what is still coming out nor going on elsewhere. */
+    @Test fun watched() {
+        fun on(t: Title, shelf: OnList, manga: Boolean = false) = Listed(t.copy(url = "simkl/" + t.name + t.year, source = TRACKED), shelf, manga)
+        val old = Title("Jumanji", "/j", "x/Kisskh", type = "Movie", year = 1995); val new = old.copy(url = "/n", year = 2017)
+        val manga = Title("One Piece", "/op", "m/Dex", type = MangaParts.KIND)
+        val lists = listOf(listOf(on(dune, OnList.Completed), on(new, OnList.Planning), on(mentalist, OnList.Completed), on(manga, OnList.Completed, true)), listOf(on(mentalist, OnList.Watching)))
+        val seen = watchedOf(listOf(Done(old, 1), Done(primal, 1, episodes = 10, airing = true)), emptyList(), lists)
+        assertTrue(seen.has(dune), "Completed on a tracker"); assertTrue(seen.has(old)); assertFalse(seen.has(new), "another film of its name, still to watch")
+        assertFalse(seen.has(primal), "caught up, still coming out"); assertFalse(seen.has(mentalist), "a season finished on one, going on at another"); assertTrue(seen.has(manga))
+        assertFalse(watchedOf(emptyList(), listOf(manga), lists).has(manga), "in Keep watching")
+        assertTrue(watchedOf(emptyList(), listOf(dune), lists).has(dune), "a film seen again stays seen")
+    }
+
+    /** What a watched poster's menu can change on the trackers: this title there, not another of its name, and only where its number there is known. */
+    @Test fun completedOnTrackers() {
+        fun on(year: Int, shelf: OnList = OnList.Completed, ref: String? = "movies:$year") = Listed(Title("Jumanji", "simkl/$year", TRACKED, type = "Movie", year = year), shelf, ref = ref)
+        val film = Title("Jumanji", "movie/1", TMDB, type = "Movie", year = 2017)
+        fun of(vararg l: Listed) = completedOn(film, mapOf(Tracker.Simkl to l.toList())).map { it.second.title.year }
+        assertEquals(listOf<Int?>(2017), of(on(1995), on(2018), on(2017)), "the nearest year of its name")
+        assertEquals(emptyList(), of(on(1995))); assertEquals(emptyList(), of(on(2017, OnList.Planning))); assertEquals(emptyList(), of(on(2017, ref = null)))
+        assertEquals(setOf(Tracker.Trakt, Tracker.Simkl), completedOn(film, mapOf(Tracker.Simkl to listOf(on(2017)), Tracker.Trakt to listOf(on(2017)), Tracker.AniList to emptyList())).map { it.first }.toSet())
+    }
+
     @Test fun thisOneAndTheSameFromElsewhere() {
         assertTrue(marks.has(dune))
         assertTrue(marks.has(Title("DUNE – Part Three", "movie/1", TMDB, type = "Movie", year = 2027)), "a year apart, written otherwise")

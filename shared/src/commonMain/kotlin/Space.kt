@@ -113,7 +113,7 @@ class OpenSpace(val file: SpaceFile, val key: ByteArray, val outside: Shelf, val
     /** The secret half of its drop box ([SpaceData.box]). */ val boxSeed: ByteArray? = null,
     /** The websites of outside, waiting meanwhile as its shelf and extensions do. */ val outsideSites: List<MediaServer> = emptyList(),
     /** Its own settings ([SpaceData.own]). */ val own: SpaceOwn = SpaceOwn()) {
-    fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, outside: Shelf = this.outside, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway, own: SpaceOwn = this.own) =
+    fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, outside: Shelf = this.outside, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway, own: SpaceOwn = this.own, outsideSites: List<MediaServer> = this.outsideSites) =
         OpenSpace(file, key, outside, outsideKit, lockAfter, kept, pauseAway, boxSeed, outsideSites, own)
     /** As it is now, to be sealed. */
     fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>, sites: List<MediaServer>, marks: List<SitePin> = emptyList()) =

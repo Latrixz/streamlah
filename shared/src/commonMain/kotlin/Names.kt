@@ -75,4 +75,6 @@ fun subtitleLabel(video: String, subtitle: String): String {
     val first = rest.split('.', ' ', '_', '-').firstOrNull { it.isNotBlank() }?.lowercase()
     return first?.let { words[it] } ?: rest.ifEmpty { "Subtitle" }
 }
+/** A subtitle file the person chose, by its name: not too long, its end kept, which may say its language (".ar"). */
+fun chosenSubtitleName(file: String): String { val stem = file.substringBeforeLast('.'); val end = stem.substringAfterLast('.', "").takeIf { it.length in 2..10 }?.let { ".$it" }.orEmpty(); return if (stem.length <= 40) stem else stem.removeSuffix(end).take(40 - end.length) + end }
 val subtitleEnds = setOf("srt", "ass", "ssa", "vtt", "sub")

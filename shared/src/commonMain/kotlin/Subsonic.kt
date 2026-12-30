@@ -10,6 +10,7 @@ import kotlinx.serialization.json.*
  * server that can't check tokens (one signing in through LDAP) is asked with the password in hex instead, as the API says.
  */
 class Subsonic(private val platform: Platform, override val name: String, address: String, private val user: String, private val password: String, override val id: String) : MusicSource {
+    override val playsFirst get() = 0
     private val base = address.trimEnd('/').let { if ("://" in it) it else "https://$it" }
     private var plain = false
     companion object {

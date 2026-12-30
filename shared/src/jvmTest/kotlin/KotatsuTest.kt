@@ -5,6 +5,22 @@ import kotlin.test.*
 
 /** Kotatsu's plugins as the app takes them: their addresses, their list, and their sources' filters as the host describes them. */
 class KotatsuTest {
+    /** What the Wotaku wiki gives as "raw" is only names of sites: the plugin it is about is added, or said not to open here. */
+    @Test fun listsOfSites() {
+        val w = "https://kotatsu-83g.pages.dev/kotatsu"
+        for (u in listOf("$w/yakateam-kotatsu-parsers.json", "kotatsu-83g.pages.dev/kotatsu/yakateam-kotatsu-parsers.json", "https://github.com/Gekkoushi/plugin-source", "https://github.com/Shebyyy/kotatsu-multi-parsers/releases/latest"))
+            assertEquals(listOf(KotatsuParts.GEKKOUSHI), listAddresses(u), u)
+        assertEquals(listOf("https://github.com/InvalidDavid/UMA/releases/latest/download/uma.jar"), listAddresses("$w/uma.json"))
+        assertEquals(listOf("https://github.com/dragonx943/manga-repo/releases/latest/download/vn.jar"), listAddresses("$w/manga-repo.json"))
+        for (u in listOf("$w/kotatsu-parsers-redo.json", "$w/kaisoku-parsers.json", "https://github.com/Kotatsu-Redo/kotatsu-parsers-redo", "https://github.com/Shebyyy/kotatsu-multi-parsers/releases/latest/download/glitch-228.jar"))
+            assertEquals(true, KotatsuParts.unopened(u), u)
+        assertEquals(false, KotatsuParts.unopened("$w/kototoro-parsers.json"))
+        // The plugins themselves, and anything else, are as they were.
+        for (u in listOf(KotatsuParts.GEKKOUSHI, "https://github.com/InvalidDavid/UMA/releases/latest/download/uma.jar", "https://github.com/InvalidDavid/UMA", "https://cs.example/repo.json")) {
+            assertNull(KotatsuParts.unopened(u), u); assertEquals(listOf(u), listAddresses(u))
+        }
+    }
+
     @Test fun addresses() {
         assertTrue(KotatsuParts.isPlugin("https://github.com/InvalidDavid/UMA/releases/latest/download/uma.jar"))
         assertTrue(KotatsuParts.isPlugin("https://example.com/p.JAR?x=1"))

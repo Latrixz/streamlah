@@ -55,7 +55,7 @@ object Proxies : ProxySelector() {
             // An extension's taken away (its classes gone) or failing: straight, as before it was there.
             return try { o.select(uri)?.takeIf { it.isNotEmpty() } ?: listOf(Proxy.NO_PROXY) } catch (_: Throwable) { before?.takeIf { it !== o }?.select(uri) ?: listOf(Proxy.NO_PROXY) } finally { asking.remove() }
         }
-        return listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(p.host, p.port)))
+        return listOf(Proxy(if (p.socks) Proxy.Type.SOCKS else Proxy.Type.HTTP, InetSocketAddress.createUnresolved(p.host, p.port)))
     }
     /**
      * Where an extension sends the app's requests (ByeDPI's proxy on this device, against blocking), as a web view's proxy rule

@@ -36,7 +36,7 @@ class MenuRow(
     /** On already (in My list): in the accent, with a tick. */ val lit: Boolean = false, /** It takes something away: in red. */ val danger: Boolean = false,
     /** A switch at its end. */ val toggle: Boolean? = null, /** One of several to tick: a box before its words. */ val tick: Boolean? = null, /** One of several of which one is set: a ring before its words, filled where it is that one. */ val one: Boolean? = null,
     /** It opens something: an arrow at its end. */ val opens: Boolean = false, /** What is set isn't known yet: a grey bar where it will be. */ val waiting: Boolean = false,
-    /** For the focus to come to it. */ val focus: FocusRequester? = null, val run: () -> Unit)
+    /** For the focus to come to it. */ val focus: FocusRequester? = null, /** Its picture, larger than a sign, in its place. */ val art: (@Composable () -> Unit)? = null, val run: () -> Unit)
 
 /** Lines that belong together, on one card, a thin line between them. */
 @Composable
@@ -53,7 +53,8 @@ fun MenuCard(rows: List<MenuRow>, modifier: Modifier = Modifier, ground: Color =
                 Arrangement.spacedBy(13.dp), Alignment.CenterVertically,
             ) {
                 r.tick?.let { on -> TickBox(on) }; r.one?.let { on -> OneRing(on) }
-                if (r.icon != null) Box(Modifier.size(22.dp), Alignment.Center) { Icon(r.icon, 20.dp, if (r.danger || r.lit) ink else Ink.mute) }
+                if (r.art != null) Box(Modifier.size(42.dp), Alignment.Center) { r.art() }
+                else if (r.icon != null) Box(Modifier.size(22.dp), Alignment.Center) { Icon(r.icon, 20.dp, if (r.danger || r.lit) ink else Ink.mute) }
                 else if (r.tick == null && r.one == null) Spacer(Modifier.width(22.dp))
                 Column(Modifier.weight(1f)) {
                     Txt(r.text, type.label.copy(color = ink, fontWeight = FontWeight.SemiBold), maxLines = 2)
@@ -73,7 +74,7 @@ fun MenuCard(rows: List<MenuRow>, modifier: Modifier = Modifier, ground: Color =
 
 /** Ticked or not, one of several. */
 @Composable
-private fun TickBox(on: Boolean) {
+internal fun TickBox(on: Boolean) {
     val shape = RoundedCornerShape(7.dp)
     Box(Modifier.size(22.dp).then(if (on) Modifier.background(Ink.pandan, shape) else Modifier.border(2.dp, Ink.mute.copy(alpha = .7f), shape)), Alignment.Center) { if (on) Icon(Icons.check, 14.dp, Ink.on) }
 }

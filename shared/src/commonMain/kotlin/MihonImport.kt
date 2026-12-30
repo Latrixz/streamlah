@@ -168,6 +168,9 @@ fun gunzip(src: ByteArray): ByteArray {
     return out.bytes()
 }
 
+/** [src], deflated as a zip keeps its files (RFC 1951), as it was. Throws where it is cut short or isn't that. */
+fun inflated(src: ByteArray): ByteArray = Grow().also { inflate(Bits(src, 0), it) }.bytes()
+
 private class Grow {
     var a = ByteArray(1 shl 16); var size = 0
     fun add(x: Int) { if (size == a.size) a = a.copyOf(a.size * 2); a[size++] = x.toByte() }

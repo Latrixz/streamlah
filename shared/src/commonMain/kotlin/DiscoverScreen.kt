@@ -163,7 +163,7 @@ fun GhostShelves() {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Ghost(Modifier.width(150.dp).height(22.dp)); Ghost(Modifier.width(70.dp).height(14.dp)) }
                 Row(Modifier.horizontalScroll(rememberScrollState(), enabled = false), Arrangement.spacedBy(12.dp)) {
                     repeat(if (wide) 4 else 2) {
-                        Column(Modifier.width(w).background(Ink.raised.copy(alpha = .6f), RoundedCornerShape(18.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.width(w).background(Ink.raisedAt(.6f), RoundedCornerShape(18.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Ghost(Modifier.size(48.dp), RoundedCornerShape(12.dp), on = bright)
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Ghost(Modifier.width(110.dp).height(16.dp), on = bright); Ghost(Modifier.width(60.dp).height(12.dp), on = bright) }
@@ -236,7 +236,7 @@ fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, worked: List<Offer>?,
 private fun Shelf(r: OfferRow, f: Finding, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val w = if (wide) 262.dp else 230.dp
-    val box = if (r.start) Modifier.padding(top = 18.dp).background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Ink.pandan.copy(alpha = .14f), Ink.raised.copy(alpha = .6f))), RoundedCornerShape(22.dp)).padding(vertical = 16.dp)
+    val box = if (r.start) Modifier.padding(top = 18.dp).background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Ink.pandan.copy(alpha = .14f), Ink.raisedAt(.6f))), RoundedCornerShape(22.dp)).padding(vertical = 16.dp)
         else Modifier.padding(top = 22.dp)
     Column(box) {
         Row(Modifier.fillMaxWidth().padding(horizontal = if (r.start) 16.dp else 0.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {

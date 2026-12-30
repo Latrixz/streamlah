@@ -38,8 +38,8 @@ class VideoKeepLive {
             // Called by a name elsewhere, as a stream is: one of this device's own would be another's after a start. mpv can't find it by itself.
             val s = Stream("a", "http://film.test:${web.address.port}/$file", 0, type, emptyMap(), false); val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
             suspend fun wait(what: String, ms: Long = 15_000, ok: suspend () -> Boolean) { if (withTimeoutOrNull(ms) { while (!ok()) delay(50); true } == null) wrong += "$file: $what" }
-            suspend fun play(at: Long, then: suspend (MpvVideo, DesktopKeep) -> Unit) {
-                val k = DesktopKeep(here(), File(d, "cache"), scope); k.rules.limit(500_000_000); wait("on") { k.rules.on }
+            suspend fun play(at: Long, then: suspend (MpvVideo, VideoKeep) -> Unit) {
+                val k = desktopKeep(here(), File(d, "cache"), scope); k.rules.limit(500_000_000); wait("on") { k.rules.on }
                 val p = mpvVideo(here(), File(d, "subs"), 0, false); p.keeps = k; p.size(640, 360); p.look(Prefs(volume = 0)); k.rules.belongs(s.url, md5(file))
                 val t0 = System.currentTimeMillis(); p.open(s, emptyList(), at, false, 0); wait("shows at $at") { p.showing }; println("$file at $at: shows after ${System.currentTimeMillis() - t0} ms, ${p.failure}")
                 then(p, k); p.release(); delay(700)

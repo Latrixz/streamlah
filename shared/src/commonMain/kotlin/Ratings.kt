@@ -41,12 +41,12 @@ import kotlinx.serialization.json.*
 
 /** A service people rate titles on, by its own name: Rotten Tomatoes twice, its critics' Tomatometer and its audience's Popcornmeter. */
 enum class Rater(val label: String) {
-    Imdb("IMDb"), Tomatoes("Rotten Tomatoes"), Popcorn("Popcornmeter"), Metacritic("Metacritic"), Tmdb("TMDB"), Trakt("Trakt"), AniList("AniList"), Mal("MyAnimeList")
+    Imdb("IMDb"), Tomatoes("Rotten Tomatoes"), Popcorn("Popcornmeter"), Metacritic("Metacritic"), Tmdb("TMDB"), Trakt("Trakt"), Simkl("Simkl"), AniList("AniList"), Mal("MyAnimeList")
 }
 
 /**
  * A title's score on [by], written as that service writes it ("78%" on TMDB, Trakt, AniList and Rotten Tomatoes; "8.61" on
- * MyAnimeList; "7.5/10" on IMDb; "74" on Metacritic); [good] as Rotten Tomatoes says it (fresh, or rotten) and Metacritic
+ * MyAnimeList; "6.7" on Simkl; "7.5/10" on IMDb; "74" on Metacritic), or nothing where only its page is known; [good] as Rotten Tomatoes says it (fresh, or rotten) and Metacritic
  * colours it; [page] its page there, opened from it.
  */
 @Immutable data class Score(val by: Rater, val shown: String, val good: Boolean = true, val page: String? = null)
@@ -64,7 +64,7 @@ private fun enc(x: String) = x.encodeToByteArray().joinToString("") { b -> val c
 private val scoresAsked = HashMap<String, Score?>()
 
 /**
- * [d]'s scores on TMDB, Trakt, AniList and MyAnimeList, each where it is known there by the ids its source gives (or those its
+ * [d]'s scores on TMDB, Trakt, Simkl, AniList and MyAnimeList, each where it is known there by the ids its source gives (or those its
  * name was matched to) and has votes enough. Asked at once; one that fails or is slow leaves the others; never a failure.
  */
 suspend fun Store.scoresOf(t: Title, d: Details, shown: (List<Score>) -> Unit = {}): List<Score> {
@@ -118,6 +118,13 @@ suspend fun Store.scoresOf(t: Title, d: Details, shown: (List<Score>) -> Unit = 
                 }
             },
             async {
+                val by = if (read) null else simklBy(ids, film); val at = explore.catalogs.simklPage(t)
+                if (by == null && at == null) null
+                else (if (at == null && Tracker.Simkl !in trackers.logins) null else once("simkl|${at ?: by}") { trackers.simklScore(platform, by, at) })
+                    // Without its score, a way to its page there all the same.
+                    ?: Score(Rater.Simkl, "", page = at ?: trackers.simklLink(by!!))
+            },
+            async {
                 if (ani == null && mal == null) null
                 else once("anilist|$ani|$mal|$read") {
                     val by = if (ani != null) "id:$ani" else "idMal:$mal"
@@ -138,6 +145,34 @@ suspend fun Store.scoresOf(t: Title, d: Details, shown: (List<Score>) -> Unit = 
         ).forEach { a -> one { a.await() } }
         parts.awaitAll().flatten().filterNotNull()
     }
+}
+
+/** What Simkl knows a title by: an anime's own number first (its IMDb one is the whole show's), and TMDB's with its kind, as a film and a show can have the same one there. */
+internal fun simklBy(ids: Map<String, String>, film: Boolean): String? = ids["mal"]?.toIntOrNull()?.let { "mal=$it" } ?: ids["anilist"]?.toIntOrNull()?.let { "anilist=$it" }
+    ?: ids["imdb"]?.takeIf { Regex("tt\\d+").matches(it) }?.let { "imdb=$it" } ?: ids["tmdb"]?.toIntOrNull()?.let { "tmdb=$it&type=${if (film) "movie" else "show"}" }
+
+/**
+ * The way to a title's page on Simkl, followed only when a person opens it. Never asked by the app itself as a page opens: Simkl
+ * shuts out an app that asks this more than some thousand times a day, from everything (its lists and sign-ins too).
+ */
+internal fun Trackers.simklLink(by: String) = "https://api.simkl.com/redirect?to=simkl&$by&$simklName"
+
+/**
+ * Simkl's score of a title, with its page there. Which title it is there: by [at], its page, where Simkl's own catalog brought it,
+ * else asked by [by] in the name of the person signed in (Simkl answers no one else). The score itself is open to all and not
+ * counted. Null where it has none; fails where it couldn't be asked, to be asked again.
+ */
+internal suspend fun Trackers.simklScore(platform: Platform, by: String?, at: String?): Score? {
+    val (kind, id) = at?.let { Regex("simkl\\.com/(movies|tv|anime)/(\\d+)").find(it) }?.let { it.groupValues[1] to it.groupValues[2] } ?: run {
+        val a = ask(Tracker.Simkl, "https://api.simkl.com/search/id?$simklName&${by ?: return null}", null)?.takeIf { it.ok } ?: error("Simkl didn't answer")
+        val first = (lax.parseToJsonElement(a.text) as? JsonArray)?.firstOrNull().o() ?: return null
+        val n = first["ids"].o().let { it.n("simkl") ?: it.n("simkl_id") } ?: return null
+        when ((first["type"] as? JsonPrimitive)?.contentOrNull) { "movie" -> "movies"; "anime" -> "anime"; else -> "tv" } to "$n"
+    }
+    val a = platform.send("https://api.simkl.com/$kind/$id?$simklName", mapOf("User-Agent" to "StreamLah/${platform.version}"), null)
+    if (!a.ok) error("Simkl didn't answer")
+    val s = lax.parseToJsonElement(a.text).o()?.get("ratings").o()?.get("simkl").o()
+    return Score(Rater.Simkl, s.d("rating")?.takeIf { it > 0 && (s.n("votes") ?: 0) >= FEW }?.toString().orEmpty(), page = at ?: "https://simkl.com/$kind/$id")
 }
 
 /** What [once] keeps: a score asked of a service by a key of its own, kept while the app runs. */
@@ -220,6 +255,7 @@ internal fun RaterMark(s: Score, size: Dp) {
             Txt("TMDB", type.small.copy(color = Color(0xFF01B4E4), fontWeight = FontWeight.ExtraBold, fontSize = 10.sp, letterSpacing = .5.sp))
         }
         Rater.Trakt -> TrackerLogo(Tracker.Trakt, size)
+        Rater.Simkl -> TrackerLogo(Tracker.Simkl, size)
         Rater.AniList -> TrackerLogo(Tracker.AniList, size)
         Rater.Mal -> TrackerLogo(Tracker.Mal, size)
     }
@@ -257,7 +293,7 @@ private fun Popcorn(size: Dp, good: Boolean) = Canvas(Modifier.size(size)) {
 }
 
 /**
- * A title's scores in a row: each service's mark, then its score; one with a page there opens it ([open]). As the scores come one
+ * A title's scores in a row: each service's mark, then its score (its name where only its page is known); one with a page there opens it ([open]). As the scores come one
  * by one, each comes in softly (it fades in and grows to its size) and the row makes room for it smoothly; at once where graphics
  * are light.
  */
@@ -275,11 +311,12 @@ fun Scores(scores: List<Score>, modifier: Modifier = Modifier, open: ((Score) ->
             // Its place widens as it comes, so the scores after it slide along rather than jump; it grows with its place, from its middle, never over its neighbours.
             Row(Modifier.layout { m, c -> val p = m.measure(c); val w = (p.width * come.value).roundToInt(); layout(w, p.height) { p.placeRelative((w - p.width) / 2, 0) } }
                 .graphicsLayer { alpha = come.value; scaleX = come.value; scaleY = come.value }
-                .semantics(mergeDescendants = true) { contentDescription = "${s.by.label} ${s.shown}" }
+                .semantics(mergeDescendants = true) { contentDescription = "${s.by.label} ${s.shown}".trim() }
                 .then(if (opens) Modifier.pressable(9.dp) { open(s) } else Modifier)
                 .background(Ink.ivory.copy(alpha = .07f), RoundedCornerShape(9.dp)).padding(start = 5.dp, end = 9.dp, top = 4.dp, bottom = 4.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 RaterMark(s, 18.dp)
-                Txt(s.shown, type.small.copy(color = if (s.by == Rater.Metacritic) metaHue(s.shown.toIntOrNull() ?: 0) else Ink.ivory, fontWeight = FontWeight.SemiBold))
+                // One known there without a score says whose page it opens.
+                Txt(s.shown.ifEmpty { s.by.label }, type.small.copy(color = if (s.by == Rater.Metacritic) metaHue(s.shown.toIntOrNull() ?: 0) else Ink.ivory, fontWeight = FontWeight.SemiBold))
             }
         }
     }

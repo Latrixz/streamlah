@@ -2,18 +2,21 @@ package com.streamlah
 
 import kotlin.concurrent.Volatile
 
-/** An http proxy StreamLah's requests go through (wireproxy's, a VPN's, a school's or an office's): its host and port. */
-data class ProxyAt(val host: String, val port: Int) {
-    override fun toString() = if (':' in host) "[$host]:$port" else "$host:$port"
-    val url get() = "http://$this"
+/** A proxy StreamLah's requests go through (wireproxy's, a VPN's, a school's or an office's): its host and port, http's or, with [socks], SOCKS5's. */
+data class ProxyAt(val host: String, val port: Int, val socks: Boolean = false) {
+    private val at get() = if (':' in host) "[$host]:$port" else "$host:$port"
+    /** As it is written and kept ([proxyAt] reads it): an http one without its scheme, as before there were others. */
+    override fun toString() = if (socks) "socks5://$at" else at
+    val url get() = if (socks) "socks5://$at" else "http://$at"
 }
 
-/** What was written: "127.0.0.1:10000", "http://127.0.0.1:10000/", "[::1]:8080". Null where it isn't one. */
+/** What was written: "127.0.0.1:10000", "http://127.0.0.1:10000/", "[::1]:8080", "socks5://127.0.0.1:1080". Null where it isn't one. */
 fun proxyAt(text: String): ProxyAt? {
-    val t = text.trim().removePrefix("http://").removePrefix("HTTP://").trimEnd('/')
+    val said = Regex("^(http|socks5h?|socks)://", RegexOption.IGNORE_CASE).find(text.trim())
+    val t = text.trim().substring(said?.value?.length ?: 0).trimEnd('/')
     val m = Regex("^(\\[[0-9a-fA-F:.]+]|[A-Za-z0-9.-]+):(\\d{1,5})$").find(t) ?: return null
     val port = m.groupValues[2].toInt().takeIf { it in 1..65535 } ?: return null
-    return ProxyAt(m.groupValues[1].removePrefix("[").removeSuffix("]"), port)
+    return ProxyAt(m.groupValues[1].removePrefix("[").removeSuffix("]"), port, said?.value?.startsWith("socks", true) == true)
 }
 
 /**
@@ -32,10 +35,13 @@ fun nearby(host: String): Boolean {
 /** The proxy set on this device (Settings → Network), null for none. Each platform puts it to use in [Platform.network]. */
 object Proxying {
     @Volatile var now: ProxyAt? = null
-    /** Where the player and the browser go when no proxy is set but secure DNS is, on a computer ([DnsRelay]): they look names up themselves. */
+    /**
+     * Where the player and the browser go when no proxy is set but secure DNS is ([DnsRelay]): they look names up themselves.
+     * And where the proxy set is a SOCKS one, which mpv can't be told of: the relay goes on through it.
+     */
     @Volatile var relay: ProxyAt? = null
-    /** What the player and the browser are told: the proxy, else the relay. */
-    val outside get() = now ?: relay
+    /** What the player and the browser are told: the proxy (a SOCKS one by the relay; without that, the proxy itself, never straight), else the relay. */
+    val outside get() = now?.let { if (it.socks) relay ?: it else it } ?: relay
     /** The proxy [url] goes by, or null where it goes straight. */
     fun forUrl(url: String): ProxyAt? = outside?.takeUnless { !url.startsWith("http", true) || nearby(hostOnly(url)) }
 }

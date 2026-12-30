@@ -29,6 +29,7 @@ class MpvAudio(private val make: () -> MpvCore?, private val agent: String, priv
     @Volatile private var live = false
     @Volatile private var paused = false
     @Volatile private var pos = 0L; @Volatile private var dur = 0L; @Volatile private var waiting = false
+    @Volatile private var kind: SoundIs? = null
 
     init { controls?.onRemote = { r -> events?.remote(r) } }
 
@@ -64,6 +65,7 @@ class MpvAudio(private val make: () -> MpvCore?, private val agent: String, priv
     private fun read(m: MpvCore) {
         pos = ((m.get("time-pos")?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
         dur = ((m.get("duration")?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
+        kind = if (!started) null else m.get("audio-codec-name")?.takeIf { it.isNotEmpty() }?.let { SoundIs(it, m.get("audio-bitrate")?.toDoubleOrNull()?.toInt() ?: 0, m.get("audio-params/samplerate")?.toDoubleOrNull()?.toInt() ?: 0) }
         waiting = m.get("paused-for-cache") == "yes" || m.get("seeking") == "yes" || (!started && !paused)
         // Over, and nothing came after: the end.
         if (endedAt > 0 && nowMs() - endedAt > 400 && m.get("idle-active") == "yes") { endedAt = 0; started = false; events?.ended() }
@@ -99,6 +101,7 @@ class MpvAudio(private val make: () -> MpvCore?, private val agent: String, priv
     override val buffering get() = waiting
     override fun show(n: NowPlaying?) { controls?.show(n) }
     override fun volume(v: Float) { core?.set("volume", (v * 100).toInt().toString()) }
+    override val sound: SoundIs? get() = kind
     /** mpv keeps the voice's pitch as it goes faster (audio-pitch-correction, on by itself); it stays for the files after. */
     override fun speed(x: Float) { core?.set("speed", x.toString()) }
 }

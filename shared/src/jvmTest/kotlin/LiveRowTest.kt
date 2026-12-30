@@ -50,6 +50,50 @@ class LiveRowTest {
         assertEquals(4, s.live.channels.size); assertEquals("Could not load Picky", s.live.failed[url])
     }
 
+    /** A list whose addresses hold a cookie of some hours (JioTV's; Neko Daioh, Discord): the favourite is asked for again as it opens, and goes to its new address, on Home and in its group. */
+    @Test fun aFavouriteWhoseAddressRanOutIsAskedAgain() {
+        val url = "https://tv.example/jio.m3u"; val now = System.currentTimeMillis() / 1000
+        // Each channel twice, as there: a DASH and an HLS of one name; the HLS has its cookie as a header.
+        fun jio(exp: Long) = "#EXTM3U\n" + listOf("CN", "CN HD", "Hungama").joinToString("") { n -> val at = n.replace(" ", "")
+            "#EXTINF:-1 group-title=\"Kids\",$n\nhttps://cdn.example/$at/index.mpd?__hdnea__=st=1~exp=$exp~acl=/*\n#EXTINF:-1 group-title=\"Kids\",$n\nhttps://cdn.example/$at.m3u8|Cookie=__hdnea__%3Dst%3D1~exp%3D$exp\n" }
+        pages[url] = jio(now + 3600)
+        val s = store(); s.setPlaylists { listOf(Playlist(url, "Jio")) }
+        s.live.start(); s.settled()
+        val fav = s.live.channels[2]; val hls = s.live.channels[3]; val g = s.live.newGroup("Mine", hls); s.live.toggleIn(FAVOURITES, fav)
+        assertFalse(s.live.isWorn(fav)); asked.clear()
+        assertSame(fav, runBlocking { s.live.fresh(fav) }); assertTrue(asked.isEmpty())
+        // The next list, before the old one ran out: what is kept goes along.
+        pages[url] = jio(now - 10); s.live.reload(); s.settled()
+        val old = s.live.row().single(); assertEquals("CN HD", old.title.name); assertTrue("exp=${now - 10}" in old.title.url); assertTrue(s.live.isWorn(old))
+        assertEquals(setOf(old.title.key, s.live.channels[3].title.key), s.saved.liveKept.keys); assertEquals(listOf(s.live.channels[3].title.key), s.prefs.liveGroups.single { it.id == g }.keys)
+        // The app opened again, on Home: the row is as kept. Opened, the channel is the list's as it is now.
+        val b = store(); b.live.startRow(); b.settled()
+        val row = b.live.row().single(); assertEquals(old.title.key, row.title.key)
+        pages[url] = jio(now + 7200)
+        val got = runBlocking { b.live.fresh(row) }
+        assertTrue("exp=${now + 7200}" in got.title.url && ".mpd" in got.title.url, got.title.url); assertEquals("CN HD", got.title.name)
+        assertEquals(listOf(got.title.key), b.prefs.livePinned); assertEquals(got.title.key, b.live.row().single().title.key)
+        assertTrue(".m3u8" in b.saved.liveKept[b.prefs.liveGroups.single { it.id == g }.keys.single()]!!.title.url)
+        // No answer: as it was.
+        pages.remove(url); val gone = got.copy(title = got.title.copy(url = got.title.url.replace("${now + 7200}", "${now - 5}")))
+        assertSame(gone, runBlocking { b.live.fresh(gone) })
+    }
+
+    /** An extension's channel with all it plays in its address, as "Jio Tv +" has: the same by its name in its feed; in doubt none. */
+    @Test fun sourcesChannelAtItsNewAddress() {
+        fun ch(name: String, exp: Int, group: String = "Kids", feed: String = "jio") = Channel(Title(name, "https://list.example/[{\"url\":\"https://cdn.example/${name.hashCode()}.mpd\",\"cookie\":\"__hdnea__=st=1~exp=$exp~acl=/*\"}]", "p/Jio Tv +", null, null, "Live"), group, feed, "Jio Tv +")
+        fun by(vararg c: Channel) = c.groupBy { it.title.name }
+        val old = ch("CN HD+ English", 1798544065)
+        assertEquals(1798544065000, runsOutAt(old.title.url)); assertEquals(1798544065000, runsOutAt("cookie\\u003dx~exp\\u003d1798544065~")); assertNull(runsOutAt("https://tv.example/1.m3u8?regexp=1798544065"))
+        val new = ch("CN HD+ English", 1798565665)
+        assertSame(new, sameNow(old, by(new, ch("CN HD+ Tamil", 1798565665))))
+        assertNull(sameNow(old, by(ch("CN HD+ Tamil", 1798565665)))); assertNull(sameNow(old, by(ch("CN HD+ English", 1798565665, feed = "other"))))
+        assertNull(sameNow(old, by(new, ch("CN HD+ English", 1798565666)))); assertSame(new, sameNow(old, by(new, ch("CN HD+ English", 1798565666, "Other"))))
+        // One with a page of its own isn't taken for another by its name.
+        val page = Channel(Title("News", "https://site.example/news-1", "p/S", null, null, "Live"), "", "s", "S")
+        assertNull(sameNow(page, by(page.copy(title = page.title.copy(url = "https://site.example/news-2")))))
+    }
+
     @Test fun homeFetchesOnlyWhatItsRowShows() {
         val s = store(); s.lists(); asked.clear()
         s.live.startRow(); s.settled()

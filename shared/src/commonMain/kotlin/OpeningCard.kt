@@ -48,14 +48,14 @@ private fun openingLight(s: Screen.Play, art: String?, imdb: String?, upright: B
  * where it has none), its episode, a thin line with a light running along it while something is under way, in one piece for each stream once
  * they are found (one that didn't play stays grey), and what is being done. All the streams are a press away: at the side, or from the foot
  * on a phone held upright; a television's are in the player's own panel (Down). With [Prefs.openingStreams] off, no streams are named.
- * With [Orders.openingArt] off, a loading sign on black in place of the art, the logo and the line.
+ * With [Orders.openingArt] off the player's own bars are there instead ([Early]).
  */
 @Composable
 internal fun OpeningCard(
     s: Screen.Play, e: Episode, streams: Streams?, reach: Map<Int, Reach>, attempt: Attempt, tried: Set<Attempt>, slow: Set<Int>, menu: Boolean, away: Boolean, looking: Boolean,
     player: Player, art: String?, imdb: String?, logo: String?, renewing: Boolean, watched: Boolean, onPick: ((Int) -> Unit)?,
-) = BoxWithConstraints(Modifier.fillMaxSize().then(if (LocalStore.current.prefs.orders.openingArt) Modifier.ground() else Modifier.background(Color.Black))) {
-    val store = LocalStore.current; val plain = !store.prefs.orders.openingArt; val type = LocalType.current; val tv = store.platform.isTv
+) = BoxWithConstraints(Modifier.fillMaxSize().ground()) {
+    val store = LocalStore.current; val type = LocalType.current; val tv = store.platform.isTv
     val upright = maxHeight > maxWidth; val tall = maxHeight; val across = maxWidth
     val links = streams?.links.orEmpty()
     // Being chosen from by the person: the streams are named whatever is set.
@@ -63,10 +63,10 @@ internal fun OpeningCard(
     var listing by remember { mutableStateOf(false) }
     val list = listing && links.isNotEmpty() && onPick != null
     store.platform.BackHandler(list) { listing = false }
-    if (!plain) Art(openingLight(s, art, imdb, upright), upright)
+    Art(openingLight(s, art, imdb, upright), upright)
     // The card goes up over the picture's middle, for the list or the player's own panel: darker there too.
     val risen by animateFloatAsState(if (upright && (list || menu)) 1f else 0f, tween(260))
-    if (risen > 0f && !plain) Canvas(Modifier.matchParentSize()) { drawRect(Brush.verticalGradient(.12f to Color.Transparent, .42f to Color(0xFF06070A).copy(alpha = .72f * risen), 1f to Color(0xFF06070A).copy(alpha = .8f * risen))) }
+    if (risen > 0f) Canvas(Modifier.matchParentSize()) { drawRect(Brush.verticalGradient(.12f to Color.Transparent, .42f to Color(0xFF06070A).copy(alpha = .72f * risen), 1f to Color(0xFF06070A).copy(alpha = .8f * risen))) }
     // Beside the list, or above it: a press closes it.
     if (list) Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { listing = false } })
     val rows: @Composable (Modifier) -> Unit = { m -> StreamList(links, attempt, tried, slow, reach, player, m) { i -> listing = false; onPick?.invoke(i) } }
@@ -111,21 +111,9 @@ internal fun OpeningCard(
             }
         }
     }
-    // The sign in the very middle, what is said under it: words that come or go don't move it.
-    val sign: @Composable (Modifier) -> Unit = { m -> Box(m) {
-        Busy(Modifier.align(Alignment.Center))
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxHeight(.5f).padding(start = 28.dp, end = 28.dp, top = 40.dp).widthIn(max = 430.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            val said = type.small.copy(color = Ink.ivory.copy(alpha = .85f), fontSize = 13.5.sp, textAlign = TextAlign.Center)
-            Txt(words, said, maxLines = 2)
-            reached(Modifier.padding(top = 6.dp))
-            if (button && !list) Box(Modifier.padding(top = 10.dp)) { AllStreams(links.size) { listing = true } }
-            else if (some && onPick == null) Txt(tr("Press down to choose"), said.copy(color = Ink.ivory), Modifier.padding(top = 10.dp), maxLines = 1)
-        }
-    } }
     if (upright) Column(Modifier.fillMaxSize(), Arrangement.Bottom) {
         // Over the player's own panel, open to choose from.
-        if (plain) sign(Modifier.weight(1f).fillMaxWidth().padding(bottom = if (menu) tall * .64f else 0.dp))
-        else card(Modifier.fillMaxWidth().then(if (list) Modifier.padding(bottom = 22.dp) else Modifier.navigationBarsPadding().padding(bottom = if (menu) tall * .64f else 28.dp)).padding(horizontal = 28.dp))
+        card(Modifier.fillMaxWidth().then(if (list) Modifier.padding(bottom = 22.dp) else Modifier.navigationBarsPadding().padding(bottom = if (menu) tall * .64f else 28.dp)).padding(horizontal = 28.dp))
         androidx.compose.animation.AnimatedVisibility(list, enter = androidx.compose.animation.expandVertically(tween(260)) + androidx.compose.animation.fadeIn(tween(200)), exit = androidx.compose.animation.shrinkVertically(tween(200)) + androidx.compose.animation.fadeOut(tween(160))) {
             var pulled by remember { mutableFloatStateOf(0f) }
             Column(Modifier.graphicsLayer { translationY = pulled }.navigationBarsPadding().padding(8.dp).fillMaxWidth().heightIn(max = tall * .5f).glassy(28)) {
@@ -138,8 +126,7 @@ internal fun OpeningCard(
         }
     } else {
         // Beside the list or the player's own panel, not under it.
-        if (plain) sign(Modifier.align(Alignment.CenterStart).fillMaxHeight().fillMaxWidth(if (list || menu) .5f else 1f))
-        else card(Modifier.align(Alignment.BottomStart).safeDrawingPadding().padding(start = if (tv) 56.dp else 40.dp, bottom = if (tv) 40.dp else 22.dp, end = 24.dp).widthIn(max = minOf(430.dp, across * .46f)).fillMaxWidth())
+        card(Modifier.align(Alignment.BottomStart).safeDrawingPadding().padding(start = if (tv) 56.dp else 40.dp, bottom = if (tv) 40.dp else 22.dp, end = 24.dp).widthIn(max = minOf(430.dp, across * .46f)).fillMaxWidth())
         androidx.compose.animation.AnimatedVisibility(list, Modifier.align(Alignment.CenterEnd), enter = androidx.compose.animation.slideInHorizontally(tween(260)) { it / 6 } + androidx.compose.animation.fadeIn(tween(200)), exit = androidx.compose.animation.slideOutHorizontally(tween(180)) { it / 6 } + androidx.compose.animation.fadeOut(tween(160))) {
             Column(Modifier.safeDrawingPadding().padding(24.dp).width(372.dp).heightIn(max = minOf(tall * .86f, 520.dp)).glassy(22)) {
                 Spacer(Modifier.height(8.dp)); ListHead(attempt, links.size); rows(Modifier)

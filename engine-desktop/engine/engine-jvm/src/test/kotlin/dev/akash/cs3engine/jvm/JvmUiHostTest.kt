@@ -177,6 +177,50 @@ class JvmUiHostTest {
         assertTrue(events.none { it.first == "popupKept" || it.first == "uiOpened" })
     }
 
+    /** A check of an extension's own: its words, and the site's page. */
+    private fun checkDialog(cancelled: AtomicBoolean = AtomicBoolean()): Dialog = onMain {
+        Dialog(Context()).apply {
+            setContentView(LinearLayout(context).apply { addView(TextView(context).apply { text = "Verify you are human" }); addView(WebView(context)) })
+            setOnCancelListener { cancelled.set(true) }
+        }.also { it.show() }
+    }
+
+    @Test
+    fun `a check Home meets waits out of sight, opens when asked for, and its extension closing it ends the screen`() = runBlocking {
+        val cancelled = AtomicBoolean()
+        ui.call(plugin) {
+            ui.homeCall(plugin) {
+                val check = checkDialog(cancelled)
+                await { it.first == "checkHeld" }
+                assertTrue(events.none { it.first == "ui" || it.first == "uiOpened" || it.first == "popupDropped" }, "nothing over what the person does")
+                val session = ui.openCheck(plugin)["session"] as Int
+                assertTrue(all(windows(session) { it.size == 1 }).any { it["kind"] == "page" }, "the page is in the screen")
+                onMain { check.dismiss() }
+                await { it.first == "uiClosed" && it.second["session"] == session }
+            }
+        }
+        assertFalse(cancelled.get())
+    }
+
+    @Test
+    fun `a held check that is left closes as if closed, and one its extension closes itself is told of`() = runBlocking {
+        val cancelled = AtomicBoolean()
+        ui.call(plugin) {
+            ui.homeCall(plugin) {
+                checkDialog(cancelled)
+                await { it.first == "checkHeld" }
+                ui.leaveCheck(plugin)
+                assertTrue(cancelled.get(), "its call goes on")
+                events.clear()
+                val passes = checkDialog()
+                await { it.first == "checkHeld" }
+                onMain { passes.dismiss() }
+                await { it.first == "checkGone" && it.second["reason"] == "closed" }
+            }
+        }
+        Unit
+    }
+
     @Test
     fun `a background page no call waits on is a promotion, kept for Support, and a plain window is kept at once`() {
         val promo = onMain { dialog("Support us") }

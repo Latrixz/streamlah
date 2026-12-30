@@ -66,13 +66,12 @@ internal object PageWordsAndroid {
         } finally { d.recycle() }
     }.getOrNull()
 
-    /** Joined without spaces where the language writes without them. */
-    private fun joined(lines: List<String>, lang: String?) = if (lang?.lowercase()?.substringBefore('-') in setOf("ja", "zh")) lines.joinToString("") else lines.joinToString(" ")
-
     /**
      * A tall webtoon's slice is read a piece at a time (each no taller than one and a half widths, overlapping), so its
-     * words aren't shrunk to nothing; a block found twice where the pieces overlap is kept once. Only [rows] where given:
-     * a band of a long page ([readBands]).
+     * words aren't shrunk to nothing; a line found twice where the pieces overlap is kept once, one cut through by a piece's
+     * end is taken from the piece that has it whole ([cutOff]), and lines close together are a balloon ([pageBlocks]): ML
+     * Kit's own blocks were kept cut in half there, their other half dropped as found before. Only [rows] where given: a
+     * band of a long page ([readBands]).
      */
     @Suppress("DEPRECATION")
     suspend fun words(path: String, lang: String?, rows: IntRange? = null): List<PageWords>? {
@@ -80,29 +79,19 @@ internal object PageWordsAndroid {
         try {
             val w = d.width; val h = d.height
             if (w <= 0 || h <= 0) return null
-            val step = max(1200, (w * 1.5f).toInt()); val overlap = min(step / 4, 400)
             val reader = reader(lang)
-            val out = ArrayList<PageWords>()
-            val end = min(h, rows?.let { it.last + 1 } ?: h)
-            var top = rows?.first?.coerceIn(0, h) ?: 0
-            while (top < end) {
-                val bottom = min(end, top + step)
+            val read = PieceLines(w, h)
+            for ((top, bottom) in pagePieces(w, h, rows)) {
                 val piece = d.decodeRegion(Rect(0, top, w, bottom), BitmapFactory.Options()) ?: return null
                 val text = try { reader.read(piece) } finally { piece.recycle() }
-                for (b in text.textBlocks) {
-                    val r = b.boundingBox ?: continue
-                    val lines = b.lines.map { it.text.trim() }.filter { it.isNotEmpty() }
-                    val said = joined(lines, lang)
-                    if (said.count(Char::isLetter) < 1) continue
-                    val x = r.left; val y = r.top + top
-                    val cx = x + r.width() / 2; val cy = y + r.height() / 2
-                    if (out.any { cx in it.x..(it.x + it.w) && cy in it.y..(it.y + it.h) }) continue
-                    out += PageWords(x, y, r.width(), r.height(), said, lines.size.coerceAtLeast(1))
+                for (seen in text.textBlocks.flatMap { it.lines }) {
+                    val r = seen.boundingBox ?: continue
+                    val said = seen.text.trim().ifEmpty { null } ?: continue
+                    val l = PageLine(r.left.toDouble(), (top + r.top).toDouble(), r.width().toDouble(), r.height().toDouble(), said)
+                    read.add(l, top, bottom)
                 }
-                if (bottom >= end) break
-                top = bottom - overlap
             }
-            return out
+            return pageBlocks(read.all(), lang?.lowercase()?.substringBefore('-') !in setOf("ja", "zh"))
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (t: Throwable) { AndroidCrashes.note("translate: the page's words couldn't be read: $t"); return null }
         finally { d.recycle() }
     }

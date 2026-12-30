@@ -30,6 +30,10 @@ object EngineEvents {
     var onRepository: ((String) -> Unit)? = null
     /** A link (or subtitle) of a search for links, as it was found: `{"tell", "link" or "subtitle"}`. Any thread. */
     var onLink: ((JsonObject) -> Unit)? = null
+    /** A site's check that an extension asks a person for: held for them, gone, or closed unseen ([Store.tookCheck]). Any thread. */
+    var onCheck: ((JsonObject) -> Unit)? = null
+    /** Those events' names. */
+    val OF_CHECKS = setOf("checkHeld", "checkGone", "popupDropped", "uiOpened")
 }
 
 class OwnScreens(private val scope: CoroutineScope, private val ask: suspend (method: String, params: JsonObject) -> JsonObject) {
@@ -48,6 +52,7 @@ class OwnScreens(private val scope: CoroutineScope, private val ask: suspend (me
     private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
 
     fun event(o: JsonObject) {
+        if (o.str("event") in EngineEvents.OF_CHECKS) EngineEvents.onCheck?.invoke(o)
         when (o.str("event")) {
             // CS Asian's own word about support, opened by itself: its card stands for it, and what waits on it goes on.
             "ui" if (supportOf(o)) -> { val s = o.str("session")?.toIntOrNull() ?: return; scope.launch { runCatching { ask("closeUi", buildJsonObject { put("session", s); put("force", true) }) } }; val p = o.str("plugin").orEmpty(); if (p !in seen) { seen += p; onCard?.invoke() } }

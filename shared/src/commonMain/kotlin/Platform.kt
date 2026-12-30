@@ -208,6 +208,9 @@ interface Platform {
     val choosing: Boolean get() = false
     /** What the small window needs to know, while a video is up; null when none is. */
     fun floats(f: Floats?) {}
+    /** The system is told of the video that plays ([watching]: its media controls, earbuds' buttons). [watching]'s null: nothing plays. */
+    val tellsWatching: Boolean get() = false
+    fun watching(w: Watching?, atMs: Long, keys: WatchingKeys) {}
     /** In another player; false when there is none. */
     fun playElsewhere(stream: Stream, subtitles: List<Subtitle>, title: String, atMs: Long, player: String?, onBack: (atMs: Long, ofMs: Long) -> Unit): Boolean
     val hasTouch: Boolean
@@ -372,13 +375,19 @@ interface Platform {
      *  [place]: it opens in the folder the last one of that name was kept in or chosen from, by [saveFile] too; before there is one, in its [FilePlace.first], else Downloads. An iPhone's picker remembers its folder itself. */
     fun pickText(onFailed: () -> Unit, place: FilePlace? = null, onPicked: (String) -> Unit): Boolean = false
     /** Asks where to keep [text] as a file named [name] (a backup), and keeps it there; [onSaved] once it is, [onFailed] where it can't be; [place] as [pickText]'s. False when nothing here chooses where. */
-    fun saveFile(name: String, text: String, onFailed: () -> Unit = {}, place: FilePlace? = null, onSaved: () -> Unit): Boolean = false
+    fun saveFile(name: String, text: String, onFailed: () -> Unit = {}, place: FilePlace? = null, onSaved: () -> Unit): Boolean = saveFiles(listOf(name to text.encodeToByteArray()), onFailed, place, onSaved)
+    /** [files] (each its name and what is in it, as it is) kept where the person chooses, asked once; false where nothing here asks, or not for so many (one alone, but on an iPhone). */
+    fun saveFiles(files: List<Pair<String, ByteArray>>, onFailed: () -> Unit = {}, place: FilePlace? = null, onSaved: () -> Unit): Boolean = false
     /** Asks for a video of the person's (on this device, or a share the system's own picker reaches): its name, and an address the player opens. False when nothing here chooses files. */
     fun pickVideo(onPicked: (name: String, url: String) -> Unit): Boolean = false
     /** Asks for a .torrent file of the person's: its name and bytes. False when nothing here chooses files. */
     fun pickTorrent(onPicked: (name: String, bytes: ByteArray) -> Unit): Boolean = false
     /** Asks for a file of another app's (a backup, as Mihon's .tachibk) and gives its bytes; [ends], what its name may end in where the picker filters by it. False when nothing here chooses files. */
     fun pickBytes(ends: Set<String>, onPicked: (bytes: ByteArray) -> Unit): Boolean = false
+    /** Files chosen, several at once, whose names end in one of [ends]: copied first where the system lets an app read them only now. False where files can't be chosen. */
+    fun pickFiles(ends: Set<String>, onPicked: (List<PickedFile>) -> Unit): Boolean = false
+    /** A text file's words, whatever they are written in: UTF-8, else an older Chinese or western file's own. */
+    fun textOf(bytes: ByteArray): String = bytes.decodeToString()
     /** Asks for a picture from the person's photos (on a computer, a file): its bytes, a GIF as it is. False when nothing here chooses pictures. */
     fun pickPicture(onPicked: (bytes: ByteArray) -> Unit): Boolean = false
     /** Media servers that answer on this network (Jellyfin, Emby, Plex); none where it can't be asked. */
@@ -403,6 +412,10 @@ interface Platform {
     val setsVolume: Boolean get() = true
     /** A door on this network for a phone to show it is on it too (Remote.kt); null where there is no network, or this device is no screen. */
     fun openDoor(answer: suspend (String) -> String?): Door? = null
+    /** A door on this device's own network for the person's other devices to take their files through ([Nearby]): at [port] (0: any), several at once; null where it can't be. */
+    fun openFilesDoor(port: Int, answer: suspend (String) -> ByteArray?): Door? = null
+    /** This device's address on its Wi-Fi or wired network; null where it is on none. */
+    fun lanAddress(): String? = null
     /** A key a phone pressed on this TV or computer (Remote.kt), as its own remote or keyboard would. */
     fun press(key: RemoteKey) {}
     fun nudgeBrightness(by: Float): Float
@@ -431,10 +444,10 @@ interface Platform {
     /** Keeps [stream] in the folder [dir], going on from what is there, and returns the file to play. Throws [SaveError].
      *  A file is named as its source names it, else [name] (the title's). [parts]: how many of a list's pieces are asked for at once ([downloadParts]). */
     suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (type: String, language: String) -> Boolean, told: (bytes: Long, total: Long, part: Float) -> Unit): String
-    /** How many bytes keeping [stream] at [most]'s height would come to, asked of its server before it is kept (see [keptBytes]); -1 where it can't be told. */
-    suspend fun keptSize(stream: Stream, most: Int): Long = -1
-    /** The heights to choose from inside [stream], a list (see [heightsIn]); null where it isn't asked here. Throws where its server refuses it. */
-    suspend fun listHeights(stream: Stream): List<Int>? = null
+    /** How many bytes keeping [stream] at [most]'s height would come to, asked of its server before it is kept with the sounds and subtitles it [wants] (see [keptBytes]); -1 where it can't be told. */
+    suspend fun keptSize(stream: Stream, most: Int, wants: (type: String, language: String) -> Boolean): Long = -1
+    /** What there is to choose from inside [stream], a list: its heights and its sounds (see [ListInside]); null where it isn't asked here. Throws where its server refuses it. */
+    suspend fun listInside(stream: Stream): ListInside? = null
     /** How [stream] comes at [most]'s height, a little of it read (see [paceOf]); null where nothing is in it or it isn't measured here. Throws where its server refuses it. */
     suspend fun pace(stream: Stream, most: Int, bytes: Long = PACE_BYTES): Pace? = null
     /** The first [most] bytes of [stream] at most, to see what is inside it; null where they can't be had (not asked for here). */
@@ -454,6 +467,8 @@ interface Platform {
     suspend fun deleteIfEmpty(dir: String) {}
     suspend fun treeBytes(dir: String): Long
     fun fileThere(path: String): Boolean
+    /** Whether the file [path], which is there, may be read: Android tells of one it won't open (kept before the app was installed again). */
+    suspend fun fileOpens(path: String): Boolean = true
     /** Whether the folder [path] is there now (a drive unplugged, a card taken out: not). */
     fun folderThere(path: String): Boolean = true
     fun places(): List<KeepPlace>
@@ -473,6 +488,10 @@ interface Platform {
     val asksToFind: Boolean get() = false
     /** The videos already on this device, in their folders; null where they can't be looked for. */
     val deviceFiles: DeviceFiles? get() = null
+    /** The music on this device ([OwnSongs]); null where it can't be looked for. */
+    val songFiles: SongFiles? get() = null
+    /** A computer: files and folders dropped on it are told of, as paths. */
+    @Composable fun takesFiles(onDrop: (List<String>) -> Unit): Modifier = Modifier
     /** Folders dropped on it from the computer's own windows, told to [onDrop]. */
     @Composable fun takesFolders(onDrop: (List<String>) -> Unit): Modifier = Modifier
     /** [path] as it is now (an iPhone's folder for the app moves with an update). */
@@ -481,6 +500,8 @@ interface Platform {
     fun pagePath(name: String): String? = null
     /** Writes [bytes] to the file at [path] (a private space's extension, opened); throws where it can't. */
     suspend fun writeBytes(path: String, bytes: ByteArray): Unit = throw UnsupportedOperationException()
+    /** [bytes] at the end of the file at [path], made where there is none. */
+    suspend fun appendBytes(path: String, bytes: ByteArray): Unit = throw UnsupportedOperationException()
     /** Where extensions' files are kept; null where it isn't known. */
     val pluginDir: String? get() = null
     /** The whole path of [name] among the app's own files (as [read] and [write] have them), for a file a player is given; null where there is none. */
@@ -655,9 +676,6 @@ expect fun ImageBitmap.uploaded(): ImageBitmap
 expect fun ImageRequest.Builder.software(): ImageRequest.Builder
 expect fun ImageRequest.Builder.lean(): ImageRequest.Builder
 
-/** Pixels in one of a graphics layer's camera-distance units: Android counts in its screen's dots, Skia in 72 a unit. */
-expect fun cameraPixels(density: Float): Float
-
 expect fun pictureShader(bitmap: ImageBitmap, matrix: androidx.compose.ui.graphics.Matrix): androidx.compose.ui.graphics.Shader
 
 object Probe {
@@ -665,7 +683,7 @@ object Probe {
 }
 
 /** Why something couldn't be kept, in words. [stale]: its links may only have aged. */
-class SaveError(message: String, val stale: Boolean = false, /** There is no room. */ val full: Boolean = false) : Exception(message)
+class SaveError(message: String, val stale: Boolean = false, /** There is no room. */ val full: Boolean = false, /** What the server answered, where it refused. */ val code: Int = 0) : Exception(message)
 
 /** [Platform.openDoor]'s: where it is (host:port), until it is closed. */
-interface Door { val address: String; fun close() }
+interface Door { val address: String; /** Still open: iOS closes a sleeping app's. */ val alive: Boolean get() = true; fun close() }

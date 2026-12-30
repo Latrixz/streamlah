@@ -87,32 +87,38 @@ fun LiftLayer(l: Lifter, nav: Nav) {
         // Its name copied, where it can be put to use (on a television only with a mouse); its page on the site its source takes it from, where that is known.
         val copies = store.platform.mouse
         val web = store.sitePage(t)
+        val moves = offersMove(t)
         // A sharper poster was found for it: shown (lit), or its source's own kept.
         val cover = store.hasCover(t)
         val finishes = !t.read && t.type != "Live" && t.source != LIVE && t.source != DIRECT
-        // One of TMDB's or AniList's: For you can be told it isn't wanted (and it can be taken back).
-        val tells = t.explored && store.space == null
-        val tracked = lift.tracked?.takeIf { (_, x) -> x.ref != null }
+        // For you can be told it was liked, or not, or isn't wanted (and it can be taken back).
+        val tells = store.tellsTaste(t)
+        // The tracker's list it is held on; elsewhere, one that looks watched has each tracker that says so, to be put right there.
+        val lists = store.trackers.lists.all; val seen = store.watchedMarks
+        val tracked = remember(lift, lists, seen) { if (lift.tracked != null) listOf(lift.tracked).filter { (_, x) -> x.ref != null } else if (store.space != null || !seen.has(t)) emptyList() else completedOn(t, lists) }
         // What can be done with it, a line each, in cards of those that belong together.
-        val saved = store.isSaved(t); val done = store.done(t) != null; val not = store.taste(t)?.like == false
+        val saved = store.isSaved(t); val done = store.done(t) != null; val said = store.saidOf(t); val watched = done || seen.has(t)
         val sharp = t.key !in store.saved.ownCovers
         val cards = listOf(
             listOfNotNull(
                 // Chosen, the Library's posters can be chosen with it, to be marked, moved or removed together.
                 lift.pick?.let { p -> MenuRow(tr("Select"), Icons.selectAll) { close { p() } } },
                 // Where it is on the tracker's lists: pressed, the lists it can go to and off it.
-                tracked?.let { (tk, x) -> MenuRow(tr("{1} on {2}", x.shelf.label(x.manga), tk.label), Icons.edit, opens = true) { close { nav.trackedSheet(store, tk, x) } } }),
+                *tracked.map { (tk, x) -> MenuRow(tr("{1} on {2}", x.shelf.label(x.manga), tk.label), Icons.edit, opens = true) { close { nav.trackedSheet(store, tk, x) } } }.toTypedArray()),
             listOfNotNull(
                 if (lift.keep) MenuRow(if (saved) tr("In my list") else tr("My list"), if (saved) Icons.bookmark else Icons.plus, lit = saved) { store.toggleSaved(t) } else null,
                 if (lift.keep) MenuRow(tr("Save to"), Icons.library, opens = true) { close { nav.saveTo = t } } else null,
-                if (shareable(store, t)) MenuRow(tr("Share"), Icons.share) { close { shareTitle(store, nav, t) } } else null),
+                if (shareable(store, t)) MenuRow(tr("Share"), Icons.share) { close { shareTitle(store, nav, t) } } else null,
+                if (moves) MenuRow(tr("Move to another source"), Icons.elsewhere, opens = true) { close { nav.moveFor = MoveView(store, t) } } else null),
             listOfNotNull(
                 // Finished, or marked so from here; taking it back asks first (a show's every mark goes).
-                if (finishes) MenuRow(if (done) tr("Completed") else if (t.isFilm) tr("Mark as watched") else tr("Mark as completed"), Icons.view, lit = done) {
+                // Not offered where a tracker has it as Completed and Streamlah doesn't: it is watched already, and is changed there.
+                if (finishes && (done || tracked.none { (_, x) -> x.shelf == OnList.Completed })) MenuRow(if (done) tr("Completed") else if (t.isFilm) tr("Mark as watched") else tr("Mark as completed"), Icons.view, lit = done) {
                     if (!done) close { store.markDone(t, true) }
                     else close { nav.sheet = Sheet(tr("Mark as not watched?"), tr("It leaves Completed"), listOf(tr("Mark as not watched") to { store.markDone(t, false) }, tr("Keep it") to {})) }
                 } else null,
-                if (tells) MenuRow(tr("Not interested"), Icons.close, lit = not) { if (not) store.setTaste(t, null) else close { store.setTaste(t, false); store.notice = tr("For you won't suggest it again") } } else null),
+                if (tells) MenuRow(tr("I like it"), Icons.heart, lit = said == true) { if (said == true) store.likeIt(t) else close { store.likeIt(t) } } else null,
+                if (tells) MenuRow(if (watched) tr("Didn't like it") else tr("Not interested"), Icons.close, lit = said == false) { if (said == false) store.dislikeIt(t, watched) else close { store.dislikeIt(t, watched) } } else null),
             listOfNotNull(
                 if (cover) MenuRow(tr("Sharper poster"), Icons.picture, lit = sharp) { store.keepOwnCover(t, sharp) } else null,
                 if (copies) MenuRow(tr("Copy the name"), Icons.copy) { close { copyName(store, t.whole) } } else null,
@@ -165,7 +171,7 @@ fun LiftLayer(l: Lifter, nav: Nav) {
             Txt(t.whole, (if (beside && !long) type.title else type.label).copy(color = Color.White, textAlign = words), inner.widthIn(max = panelW), if (long) 5 else 2)
             // Its year, what it is, and the source it is from (a name, as that source writes it).
             val kind = t.type?.takeIf { it in setOf("TvSeries", "AsianDrama", "AnimeMovie", "Anime", "Movie", "Cartoon", "Documentary", "Manga", "Novel") }?.let { typeName(it) }
-            val about = listOfNotNull(t.year?.toString(), kind, store.source(t.source)?.let { t.source.substringAfter('/') }).joinToString("  ·  ")
+            val about = listOfNotNull(t.year?.toString(), kind, store.source(t.source)?.let { if (t.ownBook) tr("Your books") else t.source.substringAfter('/') }).joinToString("  ·  ")
             if (about.isNotEmpty()) Txt(about, type.small.copy(color = Color.White.copy(alpha = .7f), textAlign = words), inner.padding(top = 2.dp).widthIn(max = panelW), 2)
             // Its page, the big button, lit first; the rest lines beneath, which scroll where they don't all fit.
             Column(Modifier.padding(top = 14.dp - ring).weight(1f, fill = false).width(panelW + ring * 2).onPreviewKeyEvent { k ->

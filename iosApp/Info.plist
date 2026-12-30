@@ -26,4 +26,6 @@
 <key>NSLocalNetworkUsageDescription</key><string>Streamlah reaches your TV, computer, media server or NAS on this network.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>StreamLah</string><key>CFBundleURLSchemes</key><array><string>streamlah</string><string>cloudstreamrepo</string><string>stremio</string><string>nuvio</string><string>tachiyomi</string><string>mihon</string><string>aniyomi</string><string>animetail</string><string>anikku</string><string>komikku</string><string>tsundoku</string><string>lnreader</string></array></dict></array>
+<key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>EPUB</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>org.idpf.epub-container</string></array></dict></array>
+<key>LSSupportsOpeningDocumentsInPlace</key><false/>
 </dict></plist>

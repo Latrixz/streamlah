@@ -433,7 +433,7 @@ internal fun MorePanel(w: MoreWhat, shown: Boolean, close: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         if (shown) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .35f)).pointerInput(Unit) { detectTapGestures { close() } })
         AnimatedVisibility(shown, Modifier.align(Alignment.CenterEnd), enter = if (store.light) EnterTransition.None else slideInHorizontally { it }, exit = if (store.light) ExitTransition.None else slideOutHorizontally { it }) {
-            Column(Modifier.fillMaxHeight().width(420.dp).background(Ink.raised.copy(alpha = .97f)).border(1.dp, Color.White.copy(alpha = .14f))
+            Column(Modifier.fillMaxHeight().width(420.dp).background(Ink.panel.copy(alpha = .97f)).border(1.dp, Color.White.copy(alpha = .14f))
                 .padding(horizontal = 24.dp, vertical = 32.dp).verticalScroll(rememberScrollState()).focusGroup(), Arrangement.spacedBy(6.dp)) {
                 Txt(w.title.ifBlank { w.host }, type.title, maxLines = 1)
                 Txt(w.host, type.body, Modifier.padding(bottom = 18.dp), 1)

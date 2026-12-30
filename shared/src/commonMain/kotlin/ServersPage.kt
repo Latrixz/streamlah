@@ -125,7 +125,7 @@ fun ServersPage(nav: Nav) {
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { val middle = centred(780.dp, edge); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(list), list, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped(10.dp) {
         fun head(name: String) = heading(name)
         item { SettingHead(Part.Servers, nav, tr("Play your own collection: from a Jellyfin, Emby or Plex server, or from folders shared on your NAS.")) }
-        val servers = store.saved.servers.filter { !it.kind.web }
+        val servers = store.servers.filter { !it.kind.web }
         item { StatusCard(if (servers.isEmpty()) tr("None added yet") else counted(servers.size, "server"), if (servers.isEmpty()) tr("Add one below: it becomes a source on Home") else servers.joinToString(listComma()) { it.name },
             if (servers.isEmpty()) Health.Off else Health.Good, Modifier.padding(top = 4.dp, bottom = 6.dp)) }
         said?.let { s -> item { Said(s) } }

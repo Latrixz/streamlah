@@ -30,7 +30,7 @@ class KotatsuJvmTest {
         assertTrue(extensions.size > 50, "a plugin's sources")
         assertEquals(1, extensions.map { it["apk"] }.toSet().size, "all of them the one file")
 
-        val file = File("build/kotatsu-test/plugin.jar").apply { parentFile.mkdirs(); if (!exists()) java.net.URI(url).toURL().openStream().use { i -> outputStream().use { i.copyTo(it) } } }
+        val file = File("build/kotatsu-test/plugin-${url.hashCode()}.jar").apply { parentFile.mkdirs(); if (!exists()) java.net.URI(url).toURL().openStream().use { i -> outputStream().use { i.copyTo(it) } } }
         val wanted = System.getenv("KOTATSU_SOURCES")?.split(",")?.map { it.trim().lowercase() } ?: listOf("mangadex", "weebcentral", "comick", "mangapark", "asurascans", "mangafire", "bato")
         val sweep = System.getenv("KOTATSU_SWEEP")?.toIntOrNull()
         val chosen = if (sweep != null) extensions.filter { it["lang"]?.jsonPrimitive?.content == "en" && it["nsfw"]?.jsonPrimitive?.boolean != true }.take(sweep) else extensions.filter { e -> e["package"]!!.jsonPrimitive.content.substringAfterLast('.') in wanted }.ifEmpty { extensions.filter { it["lang"]?.jsonPrimitive?.content == "en" }.take(6) }

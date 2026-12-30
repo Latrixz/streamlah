@@ -32,7 +32,7 @@ import kotlinx.coroutines.delay
 
 /**
  * Once on a device, a word that anime upscaling is there: an anime at 720p or less playing a while, upscaling off, where this
- * device can draw it. It goes by itself after [SHOWN_MS], or swiped away (any side, or up), or ×; Turn on chooses Fast. On a
+ * device can draw it. It goes by itself after [SHOWN_MS], or swiped away (any side, or up), or ×; Turn on chooses Fast ([turnOn]). On a
  * television the player's own keys answer it ([PlayerScreen]): OK turns it on, Back closes it.
  */
 class UpscaleHint {
@@ -73,9 +73,9 @@ fun rememberUpscaleHint(type: String?, height: Int, playing: Boolean, /** What p
     return hint
 }
 
-/** Turned on from the hint: Fast, said where it is changed. */
+/** Turned on from the hint: Fast, or Lightest on a phone with little (its chip is as weak as its memory is short), said where it is changed. */
 fun UpscaleHint.turnOn(store: Store) {
-    store.setPrefs { it.copy(upscale = Upscaling(Upscale.A)) }
+    store.setPrefs { it.copy(upscale = Upscaling(Upscale.A, least = store.platform.lightByDefault)) }
     store.notice = tr("Anime upscaling is on. Change it in Video effects.")
     close()
 }

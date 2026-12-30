@@ -328,6 +328,7 @@ internal class JvmHost(http: OkHttpClient, private val cache: File, private val 
     }.getOrNull() }
     override fun resolve(base: String, url: String) = base.toHttpUrlOrNull()?.resolve(url)?.toString()
     override fun keep(name: String, text: String): String = File(cache.apply { mkdirs() }, name).apply { writeText(text) }.path
+    override fun keep(name: String, bytes: ByteArray): String? = File(cache.apply { mkdirs() }, name).apply { writeBytes(bytes) }.path
     // A download's address is "file://" and its path as it is: spaces on a Mac ("Application Support"), backslashes on Windows.
     override fun path(url: String): String = fileOf(url).path
     override fun local(url: String) = fileOf(url).readBytes()

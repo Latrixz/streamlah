@@ -136,7 +136,7 @@ internal fun ReaderSheet(onClose: () -> Unit, list: androidx.compose.foundation.
 
 /** What every page is drawn with: around it, the words beside it, its colours, and its margins cut away. */
 @Immutable
-internal class PageLook(val ground: Color, val ink: Color, val filter: ColorFilter?, val crop: Boolean, /** Each picture's margins (by its file), once found. */ val crops: MutableMap<String, Crop>)
+internal class PageLook(val ground: Color, val ink: Color, val filter: ColorFilter?, val crop: Boolean, /** Each picture's margins (by its file), once found. */ val crops: MutableMap<String, Crop>, /** The back of a page's paper, as the filter has white. */ val paper: Color = Color.White)
 internal val LocalPageLook = staticCompositionLocalOf { PageLook(Color.Black, Color.White, null, false, mutableMapOf()) }
 
 /** [ground] the colour around the pages, [app] the app's own. */

@@ -75,12 +75,12 @@ private fun ChoiceHead(name: String, note: String?, value: String?, lead: (@Comp
  */
 @Composable
 fun <T> PictureTiles(name: String?, all: List<T>, now: T, label: (T) -> String, modifier: Modifier = Modifier, note: String? = null, lead: (@Composable () -> Unit)? = null,
-                     height: Dp = 52.dp, /** For the chosen tile: where a remote's focus goes first. */ focus: Modifier = Modifier, picture: @Composable BoxScope.(T, Boolean) -> Unit, set: (T) -> Unit) {
+                     height: Dp = 52.dp, /** How many beside each other; more go on lines under them. */ across: Int = all.size, /** For the chosen tile: where a remote's focus goes first. */ focus: Modifier = Modifier, picture: @Composable BoxScope.(T, Boolean) -> Unit, set: (T) -> Unit) {
     val type = LocalType.current
     Column((if (name != null && LocalEnd.current != null) modifier.foundHere(name) else modifier).then(focus).choosing(all, now, set).padding(12.dp)) {
         if (name != null) ChoiceHead(name, note, null, lead)
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), Arrangement.spacedBy(8.dp)) {
-            for (x in all) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { for (line in all.chunked(across.coerceAtLeast(1))) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), Arrangement.spacedBy(8.dp)) {
+            for (x in line) {
                 val on = x == now; val shape = RoundedCornerShape(14.dp)
                 Column(Modifier.weight(1f).fillMaxHeight().pointerInput(x) { detectTapGestures { set(x) } }.background(Ink.base, shape).border(1.5.dp, if (on) Ink.pandan else Ink.line, shape).padding(6.dp),
                     Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
@@ -88,7 +88,8 @@ fun <T> PictureTiles(name: String?, all: List<T>, now: T, label: (T) -> String, 
                     Txt(label(x), type.small.copy(fontSize = 12.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) Ink.ivory else Ink.mute, textAlign = TextAlign.Center), Modifier.fillMaxWidth(), 2)
                 }
             }
-        }
+            repeat(across - line.size) { Spacer(Modifier.weight(1f)) }
+        } }
     }
 }
 
@@ -167,10 +168,10 @@ fun FitPicture(fit: PageFit, on: Boolean) {
 
 /** "Aa" in a paper's colours and the letters chosen: a tile of Paper or Letters. */
 @Composable
-fun LettersPicture(ground: Color, ink: Color, serif: Boolean) {
+fun LettersPicture(ground: Color, ink: Color, letters: FontFamily?) {
     val type = LocalType.current
     Box(Modifier.fillMaxSize().background(ground), Alignment.Center) {
-        Txt("Aa", type.label.copy(color = ink, fontSize = 22.sp, fontWeight = FontWeight.Medium, fontFamily = if (serif) FontFamily.Serif else type.label.fontFamily), maxLines = 1)
+        Txt("Aa", type.label.copy(color = ink, fontSize = 22.sp, fontWeight = FontWeight.Medium, fontFamily = letters), maxLines = 1)
     }
 }
 

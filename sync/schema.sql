@@ -116,3 +116,24 @@ CREATE TABLE IF NOT EXISTS given_frames (
   at INTEGER NOT NULL,
   PRIMARY KEY (key, frame)
 );
+
+-- Sources told of as having another film under a title's name (wrong.js): a code of the title and the source's page together,
+-- who told (a hash of a code the device made for this alone), 1 wrong or -1 right. Gone after half a year.
+CREATE TABLE IF NOT EXISTS wrong (
+  code TEXT NOT NULL,
+  who TEXT NOT NULL,
+  shelf TEXT NOT NULL,
+  say INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (code, who)
+);
+CREATE INDEX IF NOT EXISTS wrong_shelf ON wrong (shelf);
+CREATE INDEX IF NOT EXISTS wrong_who ON wrong (who);
+-- What an address sent in a day (a hash of it with the day), so that one can't pass for many.
+CREATE TABLE IF NOT EXISTS wrong_sends (
+  sender TEXT NOT NULL,
+  code TEXT NOT NULL,
+  who TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS wrong_sends_sender ON wrong_sends (sender, at);

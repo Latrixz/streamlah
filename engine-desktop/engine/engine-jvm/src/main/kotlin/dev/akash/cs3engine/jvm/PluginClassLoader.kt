@@ -15,20 +15,45 @@ import java.util.zip.ZipFile
  * the .cs3. Framework classes come from [parent]: the engine's stand-ins, or a [FrameworkClassLoader] that
  * makes the others. Names neither has (an app class SkyStream lacks, an API newer than the index) are made
  * here as empty placeholders, so plugin classes that mention them still load; only code that uses them fails.
+ * The manga host makes one by the constructor of four, by name (engine-manga-jvm's Apk.kt): it stays (@JvmOverloads).
  * They're marked Placeholder, so a Class.forName probe for one fails as on Android (ClassProbes).
  */
-internal class PluginClassLoader(
-    classesJar: File,
+internal class PluginClassLoader @JvmOverloads constructor(
+    private val classesJar: File,
     cs3: File,
     parent: ClassLoader,
     private val interfaceNames: Set<String>,
+    /** Its classes while they are still converted as they are needed: [classesJar] is there once that is done. */
+    private val asNeeded: Dex2Jar.AsNeeded? = null,
 ) : URLClassLoader(arrayOf(classesJar.toURI().toURL(), cs3.toURI().toURL()), parent), LoadedClasses {
+    constructor(from: Dex2Jar.Opened, cs3: File, parent: ClassLoader) :
+        this(from.result?.jar ?: from.asNeeded!!.jar, cs3, parent, from.result?.interfaces.orEmpty(), from.asNeeded)
+
     private val made = java.util.concurrent.ConcurrentLinkedQueue<Class<*>>()
 
     /** Those whose code has been read; ones only named have nothing in them yet. */
     override val loaded: List<Class<*>> get() = made.toList()
 
-    private val classes = ZipFile(classesJar)
+    private var opened: ZipFile? = null
+    private var closed = false
+
+    @Synchronized private fun classes(): ZipFile {
+        check(!closed) { "This extension has been unloaded" }
+        return opened ?: ZipFile(classesJar).also { opened = it }
+    }
+
+    init {
+        if (asNeeded == null) classes()
+    }
+
+    private fun converted(name: String): ByteArray? {
+        if (asNeeded != null) {
+            asNeeded.bytes(name)?.let { return it }
+            if (!asNeeded.done) return null
+        }
+        val zip = classes()
+        return zip.getEntry("$name.class")?.let { entry -> zip.getInputStream(entry).use { it.readBytes() } }
+    }
 
     // A thread started while plugin code runs keeps the protection domains on its stack
     // (Thread.inheritedAccessControlContext). URLClassLoader's domains reference their class
@@ -36,10 +61,8 @@ internal class PluginClassLoader(
     private val domain = ProtectionDomain(CodeSource(classesJar.toURI().toURL(), null as Array<CodeSigner>?), null)
 
     override fun findClass(name: String): Class<*> {
-        val entry = classes.getEntry(name.replace('.', '/') + ".class")
-        val bytes = when {
-            entry != null -> classes.getInputStream(entry).use { it.readBytes() }
-            isStubbed(name) -> stubClass(name.replace('.', '/'), isInterface = name in interfaceNames)
+        val bytes = converted(name.replace('.', '/')) ?: when {
+            isStubbed(name) -> stubClass(name.replace('.', '/'), isInterface = asNeeded?.isInterface(name) ?: (name in interfaceNames))
             else -> throw ClassNotFoundException(name)
         }
         return defineClass(name, bytes, 0, bytes.size, domain).also { made += it }
@@ -49,7 +72,7 @@ internal class PluginClassLoader(
         try {
             super.close()
         } finally {
-            classes.close()
+            synchronized(this) { closed = true; opened?.close() }
         }
     }
 

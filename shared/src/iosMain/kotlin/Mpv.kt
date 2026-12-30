@@ -295,6 +295,7 @@ internal class IosHost(private val cache: Path) : MpvHost {
     override suspend fun leads(url: String, headers: Map<String, String>): String? = try { Net.ask(Net.request(url, headers, method = "HEAD", seconds = 8.0)).let { g -> g.url.takeIf { g.code in 200..299 } } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
     override fun resolve(base: String, url: String) = NSURL.URLWithString(url, relativeToURL = NSURL.URLWithString(base))?.absoluteString
     override fun keep(name: String, text: String): String { files.createDirectories(cache); val f = cache / name; files.write(f) { writeUtf8(text) }; return f.toString() }
+    override fun keep(name: String, bytes: ByteArray): String? { files.createDirectories(cache); val f = cache / name; files.write(f) { write(bytes) }; return f.toString() }
     override fun path(url: String) = hereNow(NSURL.URLWithString(url)?.path ?: url.removePrefix("file://"))
     override fun local(url: String): ByteArray = NSFileManager.defaultManager.contentsAtPath(path(url))?.toBytes() ?: ByteArray(0)
     override fun piece(path: String, at: Long, most: Int): ByteArray = runCatching {

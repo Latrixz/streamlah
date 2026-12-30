@@ -189,13 +189,13 @@ fun GuideGrid(shown: List<Channel>, nav: Nav, start: Dp, edge: Dp, first: FocusR
                                     ChannelLogo(c, 44.dp)
                                     Column(Modifier.weight(1f)) {
                                         Txt(c.title.name, type.small, maxLines = 2)
-                                        (c.number ?: live.nameOf(c.feed, c.from).takeIf { shown.any { o -> o.feed != c.feed } })?.let { Txt(it, type.small.copy(color = Ink.mute, fontWeight = FontWeight.Normal, fontSize = 12.sp), maxLines = 1) }
+                                        (c.number?.takeIf { c.title.source != LIVE } ?: live.nameOf(c.feed, c.from).takeIf { shown.any { o -> o.feed != c.feed } })?.let { Txt(it, type.small.copy(color = Ink.mute, fontWeight = FontWeight.Normal, fontSize = 12.sp), maxLines = 1) }
                                     }
                                 }
                                 // Clipped at the time's edges, with room above and below for the ring of the one in focus.
                                 Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().padding(vertical = 3.dp)) {
                                     val shape = RoundedCornerShape(11.dp)
-                                    if (list.isEmpty()) Row(Modifier.fillMaxSize().focusRequester(none).then(keys(i, null)).pressable(11.dp, onFocus = { lit = c to null; keepCursor = false }, onLong = { live.held(c, nav) }) { live.open(c, nav) }.background(Ink.raised.copy(alpha = .5f), shape).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (list.isEmpty()) Row(Modifier.fillMaxSize().focusRequester(none).then(keys(i, null)).pressable(11.dp, onFocus = { lit = c to null; keepCursor = false }, onLong = { live.held(c, nav) }) { live.open(c, nav, shown) }.background(Ink.raisedAt(.5f), shape).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Txt(tr("No guide for this channel"), type.small.copy(color = Ink.mute, fontWeight = FontWeight.Normal), maxLines = 1)
                                     }
                                     else for ((k, p) in list.withIndex()) {
@@ -203,8 +203,8 @@ fun GuideGrid(shown: List<Channel>, nav: Nav, start: Dp, edge: Dp, first: FocusR
                                         val over = p.end <= now; val on = p.start <= now && now < p.end
                                         val ring = if (i == 0 && k == list.indexOfFirst { it.end > now }.coerceAtLeast(0) && first != null) Modifier.focusRequester(first) else Modifier
                                         Box(Modifier.offset { IntOffset((a - x).roundToInt(), 0) }.width(w).fillMaxHeight().then(ring).focusRequester(reqs[k]).then(keys(i, k))
-                                            .pressable(11.dp, onFocus = { lit = c to p; show(p, a, b); if (!keepCursor) cursor = maxOf(p.start, timeAtView()); keepCursor = false }, onLong = { live.held(c, nav) }) { live.open(c, nav) }
-                                            .background(if (over) Ink.base.copy(alpha = .7f) else if (on) Ink.raised else Ink.raised.copy(alpha = .75f), shape)) {
+                                            .pressable(11.dp, onFocus = { lit = c to p; show(p, a, b); if (!keepCursor) cursor = maxOf(p.start, timeAtView()); keepCursor = false }, onLong = { live.held(c, nav) }) { live.open(c, nav, shown) }
+                                            .background(if (over) Ink.base.copy(alpha = .7f) else if (on) Ink.raised else Ink.raisedAt(.75f), shape)) {
                                             // Its name stays in sight while it began before the view.
                                             Column(Modifier.offset { IntOffset((x - a).coerceIn(0f, (b - a - 120f).coerceAtLeast(0f)).roundToInt(), 0) }.padding(horizontal = 12.dp, vertical = 9.dp)) {
                                                 Txt(p.name, type.small.copy(color = if (over) Ink.mute else Ink.ivory), maxLines = 1)
@@ -235,7 +235,7 @@ fun GuideList(shown: List<Channel>, nav: Nav, edge: Dp) {
     Margins(10.dp, 60.dp) { LazyColumn(Modifier.fillMaxSize().focusGroup().scrollBar(rows), rows, PaddingValues(start = edge, end = edge, top = 6.dp, bottom = 90.dp)) {
         items(shown.size, key = { shown[it].feed + "|" + shown[it].title.key }, contentType = { 0 }) { i ->
             val c = shown[i]; val p = guide.now(c.title.key, now); val next = guide.next(c.title.key, now)
-            Row(Modifier.fillMaxWidth().pressable(14.dp, onLong = { live.held(c, nav) }) { live.open(c, nav) }.padding(vertical = 10.dp, horizontal = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().pressable(14.dp, onLong = { live.held(c, nav) }) { live.open(c, nav, shown) }.padding(vertical = 10.dp, horizontal = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 ChannelLogo(c, 52.dp)
                 Column(Modifier.weight(1f)) {
                     Txt(c.title.name, type.small.copy(color = Ink.mute, fontWeight = FontWeight.Normal, fontSize = 12.5.sp), maxLines = 1)

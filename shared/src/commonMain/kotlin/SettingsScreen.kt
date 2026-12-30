@@ -53,7 +53,7 @@ private val licences = listOf(
     "Kotlin, coroutines, serialization" to "Apache-2.0", "OkHttp and Okio" to "Apache-2.0", "Coil" to "Apache-2.0", "NiceHttp" to "Apache-2.0", "Jackson" to "Apache-2.0", "Gson" to "Apache-2.0", "jsoup" to "MIT", "AndroidX" to "Apache-2.0", "smbj" to "Apache-2.0", "Bouncy Castle" to "MIT",
     "cheerio, htmlparser2, dayjs, noble-ciphers" to "MIT", "edge-tts (its Read aloud stamp, ported)" to "LGPL-3.0",
     "Yorin's media prelude" to "Apache-2.0",
-    "Bricolage Grotesque" to "OFL-1.1", "Figtree" to "OFL-1.1", "Hugeicons (the free set)" to "MIT",
+    "Bricolage Grotesque" to "OFL-1.1", "Figtree" to "OFL-1.1", "Literata" to "OFL-1.1", "Lora" to "OFL-1.1", "Atkinson Hyperlegible" to "OFL-1.1", "Hugeicons (the free set)" to "MIT",
 )
 
 /**
@@ -180,7 +180,11 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
                 val t = store.platform.now(); taps = (if (t - tappedAt < 1500) taps else 0) + 1; tappedAt = t
                 if (taps >= 7 && store.spaceWay == SpaceWay.Version && store.space == null) { taps = 0; nav.spaceAsk = false; return@SettingLine }
                 if (taps > 1) return@SettingLine
-                if (u.busy) u.open = true else if (r != null) nav.sheet = updateSheet(store, r) else if (!u.checking) scope.launch { u.check()?.let { nav.sheet = updateSheet(store, it) } }
+                // A moment later, for everyone: an update's sheet at the first tap came between it and the other six.
+                scope.launch {
+                    kotlinx.coroutines.delay(400); if (taps != 1) return@launch
+                    if (u.busy) u.open = true else if (r != null) nav.sheet = updateSheet(store, r) else if (!u.checking) u.check()?.let { if (taps <= 1) nav.sheet = updateSheet(store, it) }
+                }
             }
         }
     }
@@ -207,7 +211,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
         val q = nav.settingsFind.text.toString().trim()
         if (q.isNotEmpty()) {
             val hits = (Part.entries.filter { (it != Part.Space || store.space != null || p.spaceLine) && (it != Part.Models || store.platform.deviceAi != null) && !(Lite.on && it in LITE_HIDDEN) }.filter { it.label.contains(q, true) || it.word.contains(q, true) }.map { it to null } +
-                settingsIndex.filter { (part, w) -> !(Lite.on && part in LITE_HIDDEN) && (part != Part.Space || store.space != null || p.spaceLine) && ((part != Part.Models && (part != Part.Services || w != "On this device")) || store.platform.deviceAi != null) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in bioUnlockWords || store.biometric?.strong?.unlockWord == w) && (w !in touchOnlySettings || part != Part.Player || store.platform.hasTouch) && (w !in notTvSettings || !store.platform.isTv) && (w !in tvOnlySettings || store.platform.isTv) && settingThere(part, w, store, wideHere) && (w !in secondPlayerSettings || store.platform.secondPlayer != null) && (w != REMOVE_MPV || store.platform.secondPlayer?.here == true) && (w !in christmasSettings || snowSeason(store.platform.today())) && (tr(w).contains(q, true) || w.contains(q, true) || settingsAlso[w].orEmpty().any { it.contains(q, true) }) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
+                settingsIndex.filter { (part, w) -> !(Lite.on && part in LITE_HIDDEN) && (part != Part.Space || store.space != null || p.spaceLine) && ((part != Part.Models && (part != Part.Services || w != "On this device")) || store.platform.deviceAi != null) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in bioUnlockWords || store.biometric?.strong?.unlockWord == w) && (w !in touchOnlySettings || part != Part.Player || store.platform.hasTouch) && (w !in notTvSettings || !store.platform.isTv) && (w !in tvOnlySettings || store.platform.isTv) && (w !in keysOnlySettings || store.platform.isTv || store.platform.hasWindow) && settingThere(part, w, store, wideHere) && (w !in secondPlayerSettings || store.platform.secondPlayer != null) && (w != REMOVE_MPV || store.platform.secondPlayer?.here == true) && (w !in christmasSettings || snowSeason(store.platform.today())) && (tr(w).contains(q, true) || w.contains(q, true) || settingsAlso[w].orEmpty().any { it.contains(q, true) }) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
             // The list's own lines: by their names, what they say, or what people call them.
             val fronts = frontSettings.filter { (w, also) -> (w != "Ask who's watching at the start" || store.profiles.size > 1) && (w != "Update extensions by themselves" && w != "Find sources added twice" || store.saved.repos.isNotEmpty()) && (also + w).any { it.contains(q, true) || tr(it).contains(q, true) } }.keys
             if (hits.isEmpty() && fronts.isEmpty()) item { Txt(tr("No setting is called that"), type.small, Modifier.padding(start = 4.dp, top = 20.dp)) }
@@ -218,7 +222,8 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
         group(tr("You"), count, nav.rowAt) {
             row { e: End ->
                 Row(Modifier.lineOf(e).then(mark("Profile", true)).fillMaxWidth().pressable(18.dp, inside = e.ring) { nav.setting = tr("Profile"); nav.push(Screen.Profiles) }.background(Ink.raised, e.shape).padding(horizontal = 14.dp, vertical = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-                    Box(Modifier.avatarSpot(nav.flight, true)) { Avatar(store.profile, 52.dp) }
+                    // Opened over the profile, no picture flies here from the corner: it is simply there.
+                    Box(Modifier.testTag("settingsFace").then(if (back) Modifier else Modifier.avatarSpot(nav.flight, true))) { Avatar(store.profile, 52.dp) }
                     Column(Modifier.weight(1f)) { Txt(store.profile.label, type.row, maxLines = 1); Txt(tr("Switch, add or edit profiles"), type.small, Modifier.padding(top = 3.dp)) }
                     Icon(Icons.forward, 16.dp, Ink.mute)
                 }
@@ -239,7 +244,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
             // Every kind in one: their chips are on the page itself.
             installedLine()
             go(Part.Share.icon, Part.Share.hue, Part.Share.label, null, Part.Share.about.orEmpty()) { Screen.Setting(Part.Share) }
-            go(Icons.server, Hue.slate, tr("Media servers"), store.saved.servers.count { !it.kind.web }.let { if (it > 0) tr("{1} added", it) else null }, tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS")) { Screen.Setting(Part.Servers) }
+            go(Icons.server, Hue.slate, tr("Media servers"), store.servers.count { !it.kind.web }.let { if (it > 0) tr("{1} added", it) else null }, tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS")) { Screen.Setting(Part.Servers) }
             go(Icons.key, Hue.amber, tr("Services and keys"), null, tr("Subtitles, TMDB, torrents and translation")) { Screen.Setting(Part.Services) }
         }
         group(tr("Watching"), count, nav.rowAt) {
@@ -381,7 +386,7 @@ fun SettingPage(page: Part, nav: Nav) {
         val to = proxyAt(t.trim())
         return when {
             t.isBlank() -> { store.setPrefs { it.copy(proxy = "") }; store.notice = tr("No proxy"); null }
-            to == null -> tr("Write it as host:port, as {1}", "127.0.0.1:10000")
+            to == null -> tr("Write it as {1} or {2}", "127.0.0.1:10000", "socks5://127.0.0.1:1080")
             else -> { store.setPrefs { it.copy(proxy = to.toString()) }; store.notice = tr("Saved"); null }
         }
     }
@@ -492,6 +497,15 @@ fun SettingPage(page: Part, nav: Nav) {
                         }
                         aside(tr("Your servers' own guides come with their channels. Hold a channel to choose its guide where its name doesn't match."), top = 10.dp)
                     }
+                    // A TV's remote and a computer's keyboard have the keys for it (ChannelSurf.kt), each its own choice.
+                    if (store.platform.isTv || store.platform.hasWindow) {
+                        heading(tr("Changing channels"))
+                        switch(tr("Change channels like a TV"), store.surfs, if (!store.platform.isTv) tr("While a channel plays: Up and Down change it, Left lists the channels, a number goes to one, 0 to the last one. The sound is Shift with Up and Down, or the mouse wheel") else tr("While a channel plays: Up and Down change it, Left lists the channels, a number goes to one. OK opens the controls, held it brings number keys"), icon = Icons.tv, hue = Hue.red) { it.copy(orders = if (store.platform.isTv) it.orders.copy(surf = !it.orders.surf) else it.orders.copy(surfDesk = !it.orders.surfDesk)) }
+                        if (store.surfs) {
+                            choice(tr("Channel numbers"), listOf(false, true), p.orders.listNumbers, { if (it) tr("From the playlist") else tr("Favourites first") }, icon = Icons.lines, hue = Hue.blue) { on -> store.setPrefs { it.copy(orders = it.orders.copy(listNumbers = on)) } }
+                            aside(if (p.orders.listNumbers) tr("The numbers your playlist or server gives. Channels without one start at {1}.", REST_FROM) else tr("Your favourites are 1, 2, 3, in your order. The other channels start at {1}.", REST_FROM))
+                        }
+                    }
                     heading(tr("Your groups"))
                     // As chips, each with how many channels it has; none yet: how a group is made.
                     if (groups.isEmpty()) item(contentType = SettingRow) { Pick(tr("New group"), false, note = tr("Hold a channel to add it to a group, and show the group on Home"), icon = Icons.plus, modifier = mark("new group")) { opened = "new group"; nav.naming = Naming(group = true) } }
@@ -510,7 +524,9 @@ fun SettingPage(page: Part, nav: Nav) {
                     // How much this profile has watched, on all its devices, as its frames count it.
                     item { val f = remember(store.saved.watched, store.saved.tallies) { store.frames.facts() }; WatchedCard(f, p.history) }
                     heading(tr("History"))
-                    switch(tr("Keep what I watch"), p.history, tr("Keep watching, and the marks on episodes"), Modifier.focusRequester(first), Icons.clock, Hue.green) { it.copy(history = !it.history) }
+                    switch(tr("Keep what I watch"), p.history,
+                        // Off, it was only said what isn't kept in lists: videos starting over looked like a fault (issue 62).
+                        if (p.history) tr("Keep watching, and the marks on episodes") else tr("Off: every video starts from the beginning, and nothing goes in Keep watching"), Modifier.focusRequester(first), Icons.clock, Hue.green) { it.copy(history = !it.history) }
                     switch(tr("From your trackers too"), p.orders.trackers, tr("What AniList, Trakt and the others say you are partway through, in Keep watching and Keep reading"), icon = Icons.pulse, hue = Hue.pink) { it.copy(orders = it.orders.copy(trackers = !it.orders.trackers)) }
                     switch(tr("Look for new episodes"), p.checkNew, tr("Of shows you are caught up with, at most every six hours"), icon = Icons.refresh, hue = Hue.blue) { it.copy(checkNew = !it.checkNew) }
                     // Notifications of what is new (NewNotices.kt): where the device shows them.
@@ -601,6 +617,7 @@ fun SettingPage(page: Part, nav: Nav) {
                             }
                         }
                     } }
+                    if (store.ownBooks.books.isNotEmpty()) item(contentType = SettingRow) { Pick(tr("Books in the backup"), store.booksInBackup, value = if (store.booksInBackup) tr("On") else tr("Off"), note = tr("The files of your EPUB books of up to 10 MB each: {1} here. Larger ones are named only", sizeText(store.ownBooks.backupBytes())), modifier = mark("books")) { opened = "books"; store.booksInBackup = !store.booksInBackup } }
                     heading(tr("Password"))
                     item { PasswordCard(backupPass) }
                     heading(tr("From other apps"))
@@ -747,6 +764,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     switch(tr("Say where a title continues"), p.sayElsewhere, tr("After the player, a note when what you watched waits in another category's Keep watching")) { it.copy(sayElsewhere = !it.sayElsewhere) }
                     switch(tr("Tags on posters"), p.tags, tr("HD, 4K, CAM, DUB and SUB, where the source tells")) { it.copy(posters = it.posters.copy(tags = !it.tags)) }
                     switch(tr("Scores on posters"), p.posters.scores, tr("The star and score at a poster's corner, where the source gives one")) { it.copy(posters = it.posters.copy(scores = !it.posters.scores)) }
+                    choice(tr("Watched titles"), SeenLook.entries, p.posters.seen, { it.label }, about = tr("How posters look once you finished the title here, or it is Completed on a tracker")) { x -> store.setPrefs { it.copy(posters = it.posters.copy(seen = x)) } }
                     // Issue 53: off at first.
                     switch(tr("Tags from a title's full name"), p.posters.nameTags, tr("Languages, parts or episodes, and quality, where the site writes them in a title's name")) { it.copy(posters = it.posters.copy(nameTags = !it.posters.nameTags)) }
                     switch(tr("Sharper posters"), p.hdCovers, tr("Titles in My list take TMDB's or AniList's poster where it is surely the same title. Hold a poster to keep its source's own")) { it.copy(hdCovers = !it.hdCovers) }
@@ -800,6 +818,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     item { HomeRowsList(nav, listed, { p.hidden(src, it, theirs) }, Modifier.focusRequester(first), off = { !fyOn && (it as? HomeLine.Part)?.part in FOR_YOU_PARTS }, save = { some -> val lines = if (Lite.on) every.withOrder(some) else some; store.setPrefs { x -> if (src == null) x.copy(homeRows = (lines.mapNotNull { (it as? HomeLine.Part)?.part } + HomePart.entries).distinct()) else x.withLines(src, lines) } }) { l ->
                         store.setPrefs { x -> when (l) {
                             is HomeLine.Part -> x.copy(homeOff = if (l.part in x.homeOff) x.homeOff - l.part else x.homeOff + l.part)
+                            is HomeLine.Mine -> x.copy(orders = x.orders.copy(homeMine = !x.orders.homeMine))
                             // Kept with friends' own settings, as their page sets them.
                             is HomeLine.Friend -> { scope.launch { store.friends.setMe { m -> m.copy(homeOn = if (l.row in m.homeOn) m.homeOn - l.row else m.homeOn + l.row) } }; x }
                             is HomeLine.Of -> if (src == null) x else x.rowsOff[src].orEmpty().let { now -> x.copy(rowsOff = x.rowsOff + (src to if (l.name in now) now - l.name else now + l.name), homeOff = x.homeOff - HomePart.Rows) }
@@ -812,14 +831,19 @@ fun SettingPage(page: Part, nav: Nav) {
                     val taste = store.forYou.films.taste.ifEmpty { store.forYou.anime.taste }
                     if (!fyOn) aside(tr("What it learned is kept: turned on again, it starts where it left off"))
                     else if (taste.isNotEmpty()) aside(tr("What it sees in your taste: {1}", taste.take(6).joinToString(listComma()) { (g, share) -> tr(g) + " " + tr("{1}%", (share * 100).toInt().coerceAtLeast(1)) }))
+                    if (fyOn) item(contentType = SettingRow) { val waits = rememberToRate(); Pick(tr("Rate what you watched"), false, value = if (waits.isEmpty()) null else counted(waits.size, "title"), note = tr("Like or dislike what you finished, one after another")) { nav.push(Screen.Rate()) } }
+                    val likes = store.notInterested(like = true)
+                    item(contentType = SettingRow) { Pick(tr("Titles you like"), false, value = counted(likes.size, "title"), note = tr("For you suggests more like these. Hold one to take it back")) {
+                        nav.push(Screen.Listing(tr("Titles you like"), tr("For you suggests more like these"), Pager(store.scope, Page(likes, false)) { Page(emptyList(), false) }))
+                    } }
                     val nots = store.notInterested()
-                    item(contentType = SettingRow) { Pick(tr("Not interested"), false, value = counted(nots.size, "title"), note = tr("What For you won't suggest. Hold one to take it back")) {
+                    item(contentType = SettingRow) { Pick(tr("Not interested"), false, value = counted(nots.size, "title"), note = tr("What you didn't like or don't want suggested. Hold one to take it back")) {
                         nav.push(Screen.Listing(tr("Not interested"), tr("For you won't suggest these"), Pager(store.scope, Page(nots, false)) { Page(emptyList(), false) }))
                     } }
                     item(contentType = SettingRow) { Pick(tr("Start over"), false, note = tr("Forgets what you said of its suggestions. What you watched stays"), opens = false) {
-                        nav.sheet = Sheet(tr("Start over?"), tr("What you weren't interested in is forgotten on all your devices"), listOf(tr("Start over") to { store.forgetTaste() }, tr("Keep it") to {}))
+                        nav.sheet = Sheet(tr("Start over?"), tr("What you liked and what you didn't is forgotten on all your devices"), listOf(tr("Start over") to { store.forgetTaste() }, tr("Keep it") to {}))
                     } }
-                    aside(tr("Worked out on this device from what this profile finished, saved and watched, with TMDB's and AniList's suggestions"))
+                    aside(tr("Worked out on this device from what this profile finished, saved, watched and liked, here and on its trackers, with TMDB's and AniList's suggestions"))
             }
             Part.TitlePage -> {
                     item { StatusCard(if (p.heroTrailers) tr("Trailers play at the top") else tr("Trailers are off"), if (!p.heroTrailers) tr("A title's page shows its picture, still") else if (p.trailerSound) tr("With sound, after {1}", if (p.trailerWait == 0) tr("Right away") else if (p.trailerWait == 1) tr("1 second") else tr("{1} seconds", p.trailerWait)) else tr("Without sound, after {1}", if (p.trailerWait == 0) tr("Right away") else if (p.trailerWait == 1) tr("1 second") else tr("{1} seconds", p.trailerWait)),
@@ -901,8 +925,8 @@ fun SettingPage(page: Part, nav: Nav) {
                     item(contentType = SettingRow) { Dial(tr("Line spacing"), listOf(1.3f, 1.5f, 1.7f, 1.9f, 2.1f, 2.4f), p.bookLines, { MangaParts.number((it * 10 + .5f).toInt() / 10.0) }, lead = tile(Icons.fill, Hue.blue)) { x -> store.setPrefs { it.copy(bookLines = x) } } }
                     bookGap(store, tile(Icons.lines, Hue.teal)!!)
                     // Paper and letters as what they look like: "Aa" in each.
-                    item(contentType = SettingRow) { PictureTiles(tr("Paper"), Paper.entries, p.paper, { it.label }, lead = tile(Icons.paper, Hue.amber), height = 48.dp, picture = { x, _ -> LettersPicture(Color(x.ground), Color(x.ink), p.bookSerif) }) { x -> store.setPrefs { it.copy(paper = x) } } }
-                    item(contentType = SettingRow) { PictureTiles(tr("Letters"), listOf(true, false), p.bookSerif, { if (it) Letters.Serif.label else Letters.Plain.label }, lead = tile(Icons.book, Hue.violet), height = 40.dp, picture = { x, _ -> LettersPicture(Ink.base, Ink.ivory, x) }) { x -> store.setPrefs { it.copy(bookSerif = x) } } }
+                    item(contentType = SettingRow) { PictureTiles(tr("Paper"), Paper.entries, p.paper, { it.label }, lead = tile(Icons.paper, Hue.amber), height = 48.dp, picture = { x, _ -> LettersPicture(Color(x.ground), Color(x.ink), bookFamily(p.bookLetters)) }) { x -> store.setPrefs { it.copy(paper = x) } } }
+                    bookLetters(store) { icon, hue -> tile(icon, hue)!! }
                     if (wide) item(contentType = SettingRow) { Dial(tr("Column width"), listOf(480, 560, 680, 800, 960, 1200), p.bookWide, { "$it" }, lead = tile(Icons.full, Hue.slate)) { x -> store.setPrefs { it.copy(bookWide = x) } } }
                     bookMargins(store, wide) { icon, hue -> tile(icon, hue)!! }
                     item(contentType = SettingRow) { Swatches(tr("Tint"), PageTint.entries, p.bookTint, { it.label }, { if (it == PageTint.None) null else Color(it.colour) }, note = tr("A colour over the pages, as a night light"), lead = tile(Icons.sparkle, Hue.amber)) { x -> store.setPrefs { it.copy(bookTint = x) } } }
@@ -994,7 +1018,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     switch(tr("Only over Wi-Fi"), p.downloadWifi, tr("Not over mobile data, or a connection that counts it")) { it.copy(downloadWifi = !it.downloadWifi) }
                     choice(tr("Size"), listOf(0, 1080, 720, 480), p.downloadSize, ::sizeName, about = tr("What is chosen to begin with. It is asked each time.")) { x -> store.setPrefs { it.copy(downloadSize = x) } }
                     choice(tr("At once"), listOf(1, 2, 3, 4), p.downloadsAtOnce, { "$it" }) { x -> store.setPrefs { it.copy(downloadsAtOnce = x) }; store.downloads.pump() }
-                    choice(tr("Parts at once"), listOf(0, 2, 4, 8, 16), p.downloadParts, { if (it == 0) tr("Auto") else "$it" }, about = tr("Of one download. More is faster on a fast connection; where a site says it is too fast, fewer go by themselves.")) { x -> store.setPrefs { it.copy(downloadParts = x) } }
+                    choice(tr("Connections per download"), (listOf(0, 4, 8, 16, 32) + p.downloadParts).distinct().sorted(), p.downloadParts, { if (it == 0) tr("Auto") else "$it" }, about = tr("Each file is split into parts that download at the same time. Auto uses {1} ({2} on low-memory devices). A site that refuses parts gets one connection.", downloadParts(0, false), downloadParts(0, true))) { x -> store.setPrefs { it.copy(downloadParts = x) } }
                     switch(tr("Remove what is watched"), p.downloadsGo, tr("As the next episode begins, or at its end")) { it.copy(downloadsGo = !it.downloadsGo) }
                     choice(tr("Download new chapters"), NewDownloads.entries, p.downloadNew, { it.label }, about = tr("As the library's update finds them. Of titles you're reading: one with a chapter read.")) { x -> store.setPrefs { it.copy(downloadNew = x) } }
                     switch(tr("Translate chapters as they download"), p.turning.readDownloads, tr("Of manga and novels: into the language and with the translator their reader uses, where it translates them. Read so with no connection.")) { it.copy(turning = it.turning.copy(readDownloads = !it.turning.readDownloads)) }
@@ -1007,6 +1031,12 @@ fun SettingPage(page: Part, nav: Nav) {
                     heading(tr("Music"))
                     item(contentType = SettingRow) { Pick(tr("Songs from your other devices"), mc.fromOthers, value = if (mc.fromOthers) tr("On") else tr("Off"), note = tr("A song downloaded in the Browser on another of your devices downloads here too, from where it came"), modifier = mark("from others")) { opened = "from others"; store.music.choose { it.copy(fromOthers = !it.fromOthers) } } }
                     item(contentType = SettingRow) { Pick(tr("Browser downloads in Music"), mc.fromBrowser, value = if (mc.fromBrowser) tr("On") else tr("Off"), note = tr("An audio file downloaded in the Browser is a song in Music, in its Browser playlist"), modifier = mark("from browser")) { opened = "from browser"; store.music.choose { it.copy(fromBrowser = !it.fromBrowser) } } }
+                    // The songs that were on this device: this device's own choices.
+                    if (store.ownSongs.files != null) {
+                        item(contentType = SettingRow) { LaunchedEffect(Unit) { store.ownSongs.ready() }; AddsSongsItself(mark("own songs")) }
+                        item(contentType = SettingRow) { Pick(tr("Folders to look in"), false, note = tr("Find my music: what was added, and what wasn't"), modifier = mark("song folders")) { opened = "song folders"; nav.push(Screen.FoundMusic()) } }
+                        if (store.ownSongs.kept.removed.isNotEmpty()) item(contentType = SettingRow) { Pick(tr("Songs you removed"), false, value = "${store.ownSongs.kept.removed.size}", modifier = mark("songs removed")) { opened = "songs removed"; nav.push(Screen.FoundMusic(REMOVED_SONGS)) } }
+                    }
                     val keptDown = store.music.saved.keptDown.mapNotNull { id -> (if (id == LIKED) tr("Liked songs") else store.music.saved.lists.firstOrNull { it.id == id }?.name)?.let { id to it } }
                     if (keptDown.isNotEmpty()) heading(tr("Kept downloaded"))
                     for ((id, name) in keptDown) item(contentType = SettingRow) { Pick(name, true, value = tr("Stop"), note = tr("A song put in it later downloads too"), modifier = mark("kept $id")) { opened = "kept $id"; store.music.keepDownloaded(id, false) } }
@@ -1165,7 +1195,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     item(contentType = SettingRow) {
                         var bytes by remember { mutableLongStateOf(-1L) }
                         LaunchedEffect(Unit) { bytes = store.cacheBytes() }
-                        Pick(tr("Clear cache"), false, value = if (bytes < 1_048_576) null else "${bytes / 1_048_576} MB", note = tr("Posters, manga pages and Home's rows kept on this device. They load again when needed"), modifier = mark("pictures"), icon = Icons.bin) {
+                        Pick(tr("Clear cache"), false, value = if (bytes < 1_048_576) null else "${bytes / 1_048_576} MB", note = tr("Posters, manga pages, Home's rows and streamed video kept on this device. They load again when needed"), noteLines = 5, modifier = mark("pictures"), icon = Icons.bin) {
                             opened = "pictures"; scope.launch { store.clearCache(); bytes = store.cacheBytes(); store.notice = tr("Cache cleared") }
                         }
                     }
@@ -1276,6 +1306,14 @@ fun SettingPage(page: Part, nav: Nav) {
                         item(contentType = SettingRow) { Pick(tr("Move them in by themselves"), sp.own.bringNsfw, value = if (sp.own.bringNsfw) tr("On") else tr("Off"), note = tr("Each time this space opens, NSFW titles saved outside it are moved in"), modifier = mark("bringin"), lead = tile(Icons.refresh, Hue.green)) {
                             opened = "bringin"; val on = !sp.own.bringNsfw
                             store.setSpace(own = sp.own.copy(bringNsfw = on)); if (on) scope.launch { store.bringNsfwIn() } } }
+                        item(contentType = SettingRow) { var others by remember { mutableStateOf<List<Title>?>(null) }
+                            LaunchedEffect(sp.outside, store.saved.library, store.saved.collections, store.saved.repos) { others = store.othersInside() }
+                            Pick(tr("Move other titles out"), false, value = others?.size?.toString(), note = tr("Titles here that aren't NSFW, back to your library"), modifier = mark("titlesout"), lead = tile(Icons.library, Hue.blue)) {
+                                opened = "titlesout"; val these = others.orEmpty()
+                                if (these.isEmpty()) store.notice = tr("Every title here is NSFW")
+                                else nav.sheet = Sheet(tr("Move {1} titles out of this space?", these.size), tr("They show in your library again, here and on your other devices."),
+                                    listOf(tr("Keep them") to {}, tr("Move them out") to { store.bringOut(these) }))
+                            } }
                         item(contentType = SettingRow) { Pick(tr("Change the password"), false, modifier = mark("respace"), lead = tile(Icons.key, Hue.slate)) { opened = "respace"; nav.spaceAsk = true } }
                         item { Spacer(Modifier.height(10.dp)) }
                         item(contentType = SettingRow) { DangerLine(tr("Remove this private space"), mark("unspace")) {

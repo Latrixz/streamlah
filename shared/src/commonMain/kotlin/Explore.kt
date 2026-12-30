@@ -27,7 +27,7 @@ enum class CoverKind(val anilist: Boolean) { Film(false), Show(false), Either(fa
  * a media server's and an add-on's (they have posters of their own of that kind: [own]).
  */
 fun coverKind(t: Title, own: Boolean = false): CoverKind? = when {
-    own || t.explored || t.source == DIRECT || t.source == LIVE || t.name.isBlank() -> null
+    own || t.explored || t.ownBook || t.source == DIRECT || t.source == LIVE || t.name.isBlank() -> null
     else -> when (t.type) {
         "Movie" -> CoverKind.Film
         "TvSeries", "AsianDrama", "Cartoon" -> CoverKind.Show
@@ -68,7 +68,9 @@ fun <T> surelyNamed(name: String, year: Int?, found: List<T>, names: (T) -> List
 /** What Explore shows: films and shows or short dramas (TMDB's), anime, manga or light novels (AniList's). */
 enum class Exploring { Films, Shorts, Anime, Manga, Novels;
     /** TMDB's, not AniList's. */
-    val tmdb get() = this == Films || this == Shorts }
+    val tmdb get() = this == Films || this == Shorts
+    /** Whether its filters find anything: not TMDB's inside a private space ([adult]), as it has next to nothing NSFW; AniList's do. */
+    fun filtered(adult: Boolean) = !(adult && tmdb) }
 val Prefs.exploring get() = if (exploreNovels) Exploring.Novels else if (exploreManga) Exploring.Manga else if (exploreAnime) Exploring.Anime else if (exploreShorts) Exploring.Shorts else Exploring.Films
 fun Prefs.exploring(k: Exploring) = copy(exploreAnime = k == Exploring.Anime, exploreManga = k == Exploring.Manga, exploreNovels = k == Exploring.Novels, exploreShorts = k == Exploring.Shorts)
 
@@ -380,6 +382,11 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     private val CHINESE = setOf("CN", "HK", "TW")
     /** Of a title's tags, the one that is its country, where one is. */
     fun countryIn(tags: List<String>) = tags.firstOrNull { it.lowercase().trim() in countryCodes }
+    /** A country as a source writes it, by its two letters; null for a tag that is none. */
+    fun codeOf(tag: String): String? = countryCodes[tag.lowercase().trim()]
+    /** Where TMDB says a film or show opened lately was made, two letters each, by its address there. */
+    private val made = HashMap<String, Set<String>>()
+    fun madeIn(url: String): Set<String> = made[url].orEmpty()
     /** The countries sources write (Kisskh's "South Korea"), as TMDB's origin_country has them. */
     private val countryCodes = mapOf("south korea" to "KR", "korea" to "KR", "korean" to "KR", "china" to "CN", "chinese" to "CN", "mainland china" to "CN", "taiwan" to "TW", "hong kong" to "HK",
         "japan" to "JP", "japanese" to "JP", "thailand" to "TH", "thai" to "TH", "philippines" to "PH", "vietnam" to "VN", "indonesia" to "ID", "malaysia" to "MY", "singapore" to "SG", "india" to "IN",
@@ -932,6 +939,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     private suspend fun ofTmdb(t: Title): Details {
         val kind = t.url.substringBefore('/')
         val o = tmdb("/" + t.url, "language" to "en-US", "append_to_response" to "credits,videos,external_ids,alternative_titles,translations,recommendations,images," + if (kind == "movie") "release_dates,keywords" else "content_ratings", "include_image_language" to LOGO_LANGUAGES)
+        made[t.url] = ((o["origin_country"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull } + o.all("production_countries").mapNotNull { it.s("iso_3166_1") }).toSet(); if (made.size > 60) made.remove(made.keys.first())
         if (kind == "movie") noteSeries(t.url, o.o("external_ids")?.s("imdb_id"), o)
         val people = o.o("credits")?.all("cast").orEmpty().take(24).mapNotNull { p -> p.s("name")?.let { Person(it, p.s("profile_path")?.let { x -> ART + "w185" + x }, p.s("character"), p.i("id")?.toString()) } }.distinctBy { it.name }
         val own = o.s("title") ?: o.s("name") ?: t.name
@@ -1334,15 +1342,16 @@ class Seeker(private val store: Store, val title: Title, /** Already asked elsew
     var left by mutableIntStateOf(-1); private set
     private val asked = HashSet<String>(skip)
     val done get() = left == 0
-    suspend fun run(names: List<String>, year: Int?) = coroutineScope {
+    /** [most]: no more of them than so many, the likeliest; [few] at once. */
+    suspend fun run(names: List<String>, year: Int?, most: Int = Int.MAX_VALUE, few: Int? = null) = coroutineScope {
         val film = title.isFilm; val anime = !title.read && title.source == ANILIST
         val at = store.order()
         // An anime: those of anime asked first, the rest after them.
         val all = store.sources.filter { (it.hasMainPage || it.addon == null) && seeks(title, it) }.sortedWith(compareBy({ if (anime && "Anime" !in kindsOf(it)) 1 else 0 }, { at[it.id] ?: 999 }))
         left = all.count { it.id !in asked }
         val foreignOnes = names.filter { foreign(it) }; val plain = names.filter { !foreign(it) }
-        val room = Semaphore(if (store.platform.lowMemory) 2 else 5)
-        for (s in all) if (s.id !in asked) launch {
+        val room = Semaphore(few ?: if (store.platform.lowMemory) 2 else 5)
+        for (s in all.filter { it.id !in asked }.let { if (most < it.size) it.take(most) else it }) launch {
             room.withPermit {
                 val ways = (if (s.lang?.startsWith("zh") == true || s.lang?.startsWith("ja") == true || s.lang?.startsWith("ko") == true) foreignOnes.take(2) + plain.take(1) else plain.take(2) + foreignOnes.take(1))
                 val hit = try { withTimeout(20_000) { var h: Title? = null; for (n in ways) { h = store.search(s, n)?.items?.firstOrNull { same(names, year, film, it) }; if (h != null) break }; h } } catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }

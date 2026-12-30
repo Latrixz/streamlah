@@ -18,6 +18,8 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
     /** A manga chapter's pictures, in order. */ val pages: List<String> = emptyList(),
     /** A song of Music's, kept to play offline. */ val song: Song? = null,
     /** Its sound, where the stream's is in a file of its own beside the picture (Bilibili's, Aniyomi's audio tracks): played with it. */ val audio: List<String> = emptyList(),
+    /** What each of [audio] is in, as its source says it; blank where it doesn't. */ val audioLangs: List<String> = emptyList(),
+    /** The languages of the sound to keep (see [downloadSounds]); null: as that says when it begins. */ val sounds: List<String>? = null,
     /** The private space it was downloaded in: listed only there (its list sealed in it), its files as any other's. */ val space: String? = null,
     /** Streams that failed it, by name, not tried again (Try another stream). */ val skip: List<String> = emptyList(),
     /** The subtitles' languages to keep, as [languagesOf] names them (empty: none); null: as [Prefs.downloadSubs] says when it begins. */ val langs: List<String>? = null,
@@ -101,6 +103,15 @@ internal fun keptName(s: String?): String? = s?.trim()?.takeIf { it.isNotEmpty()
 
 /** The languages a download keeps subtitles in: as chosen, else the person's own and English. */
 fun downloadLangs(p: Prefs): List<String> = p.downloadSubs ?: listOfNotNull(spokenIn(p.subtitleLang), "English").distinct()
+
+/** The languages of the sound a download keeps where nothing else is chosen for it: as last chosen ([Turning.downloadSounds]), else those the person listens in; empty: the video's main one. */
+fun downloadSounds(p: Prefs): List<String> = p.turning.downloadSounds ?: soundsOf(p).mapNotNull(::languageOf).distinct()
+/** Whether a sound said to be [said] is one of [sounds] ([downloadSounds]). */
+fun wantsSound(sounds: List<String>, said: String): Boolean = ALL_SOUNDS in sounds || said.isNotBlank() && sounds.any { l ->
+    saysLanguage(said, l) || languagesOf[l].orEmpty().any { said.equals(it, true) || said.startsWith("$it-", true) || said.contains(it, true) && it.length > 3 } }
+/** Which of a stream's sounds in files of their own are kept: one in each language of [sounds], in that order, else the first (the best, as sources give them). */
+internal fun soundsKept(all: List<AudioFile>, sounds: List<String>): List<AudioFile> =
+    (if (ALL_SOUNDS in sounds) all.distinctBy { spokenIn(it.lang) ?: it.lang.lowercase() } else sounds.mapNotNull { l -> all.firstOrNull { wantsSound(listOf(l), it.lang) } }.distinct()).ifEmpty { all.take(1) }
 
 /** The language [said] is, as [languagesOf] names it ("eng", "English 2", "Indonesia", "pt-BR", "Bahasa Melayu"); null for one it doesn't know ("Default"). */
 fun spokenIn(said: String): String? {
@@ -412,7 +423,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     fun forget(list: List<Download>) { scope.launch { for (d in list) { dropLoose(d); platform.deleteTree(d.dir) } } }
 
     /** [size] 0 for the best there is; [from] names one stream and no other. */
-    fun add(t: Title, episodes: List<Episode>, film: Boolean, art: String?, size: Int, from: String? = null, langs: List<String>? = null, translate: Boolean = store.prefs.downloadTranslate, larger: Boolean = store.prefs.downloadLarger, translateFrom: String? = store.prefs.downloadTranslateFrom, readIn: String? = readInFor(t)) {
+    fun add(t: Title, episodes: List<Episode>, film: Boolean, art: String?, size: Int, from: String? = null, langs: List<String>? = null, translate: Boolean = store.prefs.downloadTranslate, larger: Boolean = store.prefs.downloadLarger, translateFrom: String? = store.prefs.downloadTranslateFrom, readIn: String? = readInFor(t), sounds: List<String>? = null) {
         val place = store.prefs.downloadPlace?.let { p -> platform.places().firstOrNull { it.path == p } } ?: platform.homePlace()
         if (place == null) { store.notice = tr("There is nowhere to keep it"); return }
         val base = place.path
@@ -428,7 +439,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             val dir = dirFor(base, t, film, id, e.season, e.number, e.name, taken)
             taken += dir
             if (place.shared) hideFromGalleries(base, dir)
-            Download(id, t, e.name, e.season, e.number, e.data, e.dub, art, dir = dir, size = size, from = from, only = from != null, at = platform.now(), film = film, space = inSpace, langs = langs, translate = translate, larger = larger, translateFrom = translateFrom, readIn = readIn?.takeIf { t.read })
+            Download(id, t, e.name, e.season, e.number, e.data, e.dub, art, dir = dir, size = size, from = from, only = from != null, at = platform.now(), film = film, space = inSpace, langs = langs, translate = translate, larger = larger, translateFrom = translateFrom, readIn = readIn?.takeIf { t.read }, sounds = sounds)
         }
         keep(); pump()
         val manga = t.read
@@ -701,10 +712,96 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         return if (ok) SavedText(lang, p, kind, from, url = x.url.takeIf { !it.startsWith("file:") }) else null
     }
     /** Which title [d] is, to look for its subtitles online; null where it isn't known. */
-    private suspend fun matchOf(d: Download): Match? {
-        store.found(d.title)?.let { return it }
-        try { store.idsOf(d.title, store.known(d.title), d.film) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
-        return store.found(d.title)
+    private suspend fun matchOf(d: Download): Match? = matchOf(d.title, d.film)
+    private suspend fun matchOf(t: Title, film: Boolean): Match? {
+        store.found(t)?.let { return it }
+        try { store.idsOf(t, store.known(t), film) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+        return store.found(t)
+    }
+    /** Subtitles are being fetched to keep without their video ([saveTexts]). */
+    var savingTexts by mutableStateOf(false); private set
+    /**
+     * The subtitles of [t]'s [episodes] in [langs] kept as files of the person's, without the video: the source's own, else the first online,
+     * else, where [translate], translated from another of them. One file is kept where the person chooses; more go in Subtitles/<title> where
+     * downloads are kept, but on an iPhone, which asks for them all at once. Those inside a video's file ([inVideo]) come only with it.
+     */
+    fun saveTexts(t: Title, episodes: List<Episode>, film: Boolean, langs: List<String>, translate: Boolean, translateFrom: String?, inVideo: List<String> = emptyList()): Job? {
+        if (savingTexts || langs.isEmpty() || episodes.isEmpty()) return null
+        val mark = spaceMark()
+        val chosen = store.prefs.downloadPlace?.let { p -> platform.places().firstOrNull { it.path == p } }; val home = platform.homePlace()
+        // Android's own folder for the app is one nobody can open: the one others see, where there is one.
+        val place = if (chosen?.shared == true) chosen else home?.takeIf { it.shared } ?: chosen ?: home
+        place?.let { platform.mayKeep(it) }
+        savingTexts = true
+        store.notice = tr("Getting the subtitles…")
+        return store.scope.launch {
+            val work = platform.dataPath("subtitles-${platform.now()}")
+            try {
+                if (work == null) { store.notice = tr("The file couldn't be kept"); return@launch }
+                val files = ArrayList<Pair<String, ByteArray>>(); val lacking = LinkedHashSet<String>()
+                for ((i, e) in episodes.withIndex()) {
+                    if (episodes.size > 1) store.notice = tr("Getting the subtitles… {1} of {2}", i + 1, episodes.size)
+                    val got = textsOf(t, e, film, langs, translate, translateFrom, work)
+                    lacking += langs.filter { l -> got.none { it.first == l } }
+                    val stem = fileName(fileStem(t, e.season, e.number, e.name, film)).ifEmpty { "video" }
+                    for ((lang, kind, bytes) in got) {
+                        val end = "." + languageCode(lang).lowercase() + "." + kind
+                        files += generateSequence(1) { it + 1 }.map { n -> (if (n == 1) stem else "$stem ($n)") + end }.first { n -> files.none { it.first.equals(n, true) } } to bytes
+                    }
+                }
+                if (files.isEmpty()) { store.notice = if (langs.any { it in inVideo }) tr("These subtitles are inside the video, and come only with it") else tr("No subtitles were found in those languages"); return@launch }
+                fun missed() = lacking.joinToString(", ") { tr(it) }
+                val asked = platform.saveFiles(files, { store.notice = tr("The file couldn't be kept") }, FilePlace("subtitles")) { store.notice = if (lacking.isEmpty()) tr("Subtitles saved") else tr("Subtitles saved. Not found: {1}", missed()) }
+                if (asked) return@launch
+                val dir = place?.let { it.path + "/Subtitles/" + fileName(t.name, 80).ifEmpty { "Subtitles" } + mark }
+                val kept = dir != null && try { for ((n, b) in files) platform.writeBytes("$dir/$n", b); true } catch (e: CancellationException) { throw e } catch (_: Throwable) { false }
+                store.notice = if (!kept) tr("The file couldn't be kept") else if (lacking.isEmpty()) tr("Subtitles saved in {1}", place!!.label + "/Subtitles") else tr("Subtitles saved in {1}. Some weren't found: {2}", place!!.label + "/Subtitles", missed())
+            } catch (e: CancellationException) { throw e } catch (e: Throwable) { platform.note("subtitles alone: $e"); store.notice = tr("The file couldn't be kept") }
+            finally { savingTexts = false; work?.let { w -> kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { runCatching { platform.deleteTree(w) } } } }
+        }
+    }
+    /** What [saveTexts] keeps of one episode: each language found, its file's kind and what is in it, as its server gives it. */
+    private suspend fun textsOf(t: Title, e: Episode, film: Boolean, langs: List<String>, translate: Boolean, translateFrom: String?, work: String): List<Triple<String, String, ByteArray>> {
+        val out = ArrayList<Triple<String, String, ByteArray>>()
+        suspend fun fetch(x: Subtitle, of: Stream): Pair<String, ByteArray>? {
+            val p = "$work/text"
+            platform.writeBytes(p, ByteArray(0))
+            val ok = if (x.url.startsWith("file:")) null else platform.saveText(x, of, p)
+            val b = (if (ok == null) platform.readBytes(localPath(x.url)) else if (ok) platform.readBytes(p) else null)?.takeIf { it.isNotEmpty() } ?: return null
+            // What it is, by its words: a page that says it is gone isn't one.
+            val said = x.kind?.lowercase() ?: x.url.substringBefore('?').substringAfterLast('.').lowercase()
+            val form = subtitleForm(subtitleTextOf(b))
+            return (if (form == "ssa") said.takeIf { it == "ssa" } ?: "ass" else form ?: said.takeIf { it == "ttml" } ?: return null) to b
+        }
+        val got = try { store.linksSoon(t, e.data) } catch (x: CancellationException) { throw x } catch (_: Throwable) { null }
+        val own = got?.subtitles.orEmpty(); val of = got?.links?.firstOrNull()
+        suspend fun ofSource(l: String): Pair<String, ByteArray>? {
+            for (x in own.filter { saysLanguage(it.lang, l) }.take(3)) fetch(x, of ?: Stream("", x.url, 0, "VIDEO", x.headers, false))?.let { return it }
+            return null
+        }
+        for (l in langs) ofSource(l)?.let { out += Triple(l, it.first, it.second) }
+        fun left() = langs.filter { l -> out.none { it.first == l } }
+        if (left().isNotEmpty()) try {
+            matchOf(t, film)?.let { m ->
+                val found = withTimeoutOrNull(40_000) { store.onlineSubtitles(m, e.season ?: 1, e.number ?: 1) }.orEmpty()
+                for (l in left()) {
+                    val o = found.firstOrNull { saysLanguage(it.lang, l) } ?: continue
+                    val x = try { store.services.fetch(o, e.season.takeIf { !m.film }, e.number.takeIf { !m.film }) } catch (x: CancellationException) { currentCoroutineContext().ensureActive(); continue } catch (_: Throwable) { continue }
+                    fetch(x, Stream("", x.url, 0, "VIDEO", x.headers, false))?.let { out += Triple(l, it.first, it.second) }
+                }
+            }
+        } catch (x: CancellationException) { throw x } catch (_: Throwable) {}
+        if (translate && left().isNotEmpty()) {
+            val has = (out.map { it.first } + own.mapNotNull { spokenIn(it.lang) }).distinct()
+            val base = translateBase(has, translateFrom)?.let { b -> out.firstOrNull { it.first == b }?.let { it.second to it.third } ?: ofSource(b) }
+            val text = base?.second?.let(::subtitleTextOf); val form = text?.let(::subtitleForm)
+            if (text != null && form != null) for (l in left()) {
+                val to = translateCode(l) ?: continue
+                val done = try { translateSubtitles(platform, text, to) } catch (x: CancellationException) { throw x } catch (_: Throwable) { null } ?: continue
+                out += Triple(l, if (form == "ssa") "ass" else form, done.encodeToByteArray())
+            }
+        }
+        return out.sortedBy { langs.indexOf(it.first) }
     }
     /**
      * Subtitles in [langs], which [id]'s source hadn't: the first online in each (the services with a key, the person's subtitle add-ons,
@@ -738,6 +835,14 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         // Taken away meanwhile: nothing to keep it with.
         if (d(d.id) == null) { platform.deleteTree(t.path); return false }
         change(d.id) { it.copy(texts = it.texts + t, missing = it.missing - t.lang) }
+        return true
+    }
+    /** A file of the person's kept with [d] as its subtitle in [lang]; false where it couldn't be read, or isn't one. */
+    suspend fun addOwnText(d: Download, x: Subtitle, lang: String): Boolean {
+        val before = d(d.id)?.texts.orEmpty().map { it.path }
+        if (!addText(d, x.copy(lang = lang), null)) return false
+        val t = d(d.id)?.texts?.lastOrNull { it.path !in before } ?: return false
+        if (platform.readBytes(t.path)?.let { subtitleForm(subtitleTextOf(it)) } == null && t.kind != "ttml") { dropText(d, t); return false }
         return true
     }
     /** One of [d]'s subtitles, and its file, taken away. */
@@ -783,7 +888,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         // Until the connection is one it may use.
         while (store.prefs.downloadWifi && platform.metered && !overMobile) { change(id, false) { it.copy(why = tr("Waiting for Wi-Fi")) }; delay(10_000) }
         change(id) { it.copy(state = Saved2.Running, why = null) }; tell()
-        var rounds = 0
+        var rounds = 0; var far = d(id)?.part ?: 0f; renewed.remove(id)
         while (true) {
             val d = d(id) ?: return
             try {
@@ -791,6 +896,8 @@ class Downloads(private val store: Store, private val platform: Platform, privat
                 save(d); return
             } catch (e: CancellationException) { throw e } catch (e: Throwable) {
                 // Links age, and connections drop: asked for anew a few times.
+                // More of it came since: counted from the start, as a long one goes through many links.
+                (d(id)?.part ?: 0f).let { if (it > far + .003f) { far = it; rounds = 0 } }
                 if (++rounds < 4 && (e !is SaveError || e.stale)) { delay(3000L * rounds); continue }
                 change(id) { it.copy(state = Saved2.Failed, why = if (e.message?.contains("resolve host") == true) tr("There is no connection") else e.message?.take(140) ?: tr("It stopped")) }
                 return
@@ -927,7 +1034,11 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         keep(); pump()
         if (!quiet) store.notice = if (new.isEmpty()) tr("Already there") else if (new.size == 1) tr("Downloading {1}", new[0].title) else tr("Downloading {1} songs", new.size) + if (able.size < songs.size) " " + tr("({1} can't be downloaded)", songs.size - able.size) else ""
     }
-    fun song(s: Song) = all.firstOrNull { it.song?.key == s.key }
+    /** The songs' downloads by the song's key: asked for each line of a list, thousands of them, so looked up and never searched for. */
+    private val songsBy by derivedStateOf { HashMap<String, Download>().also { m -> for (d in all) d.song?.let { if (it.key !in m) m[it.key] = d } } }
+    fun song(s: Song): Download? = songsBy[s.key]
+    /** The songs downloaded whole, here. */
+    val songsHere: List<Song> by derivedStateOf { store.music.asSaid(all.filter { it.state == Saved2.Done }.mapNotNull { it.song }) }
     /** A song kept here named again ([MusicStore.nameFromYouTube]): its download's name with it. */
     fun retitled(key: String, title: String, artist: String?) {
         for (d in every.filter { it.song?.key == key }) change(d.id) { it.copy(song = it.song?.copy(title = title, artist = artist), name = title) }
@@ -972,6 +1083,8 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     }
     /** How long a download's first bytes are waited for before it is asked for again, in ms (an extension's, [RELAY_MS] more: the engine is asked first). */
     internal var beginsWithin = 12_000L
+    /** How far a download was when its link was last found too old. */
+    private val renewed = HashMap<String, Float>()
     private suspend fun save(d: Download) {
         if (d.manga) return saveChapter(d)
         if (d.novel) return saveNovelChapter(d)
@@ -984,24 +1097,31 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         // The one it began with, so what is there can be gone on with; then the size asked for.
         val order = if (d.only) able.filter { it.name == d.from }.ifEmpty { throw SaveError(tr("That stream isn't there any more")) } else ranked(able.filter { it.name !in d.skip }.ifEmpty { throw SaveError(tr("No other stream to try")) }, size, sound = soundsOf(store.prefs), files = if (d.larger) 1 else -1, mine = mineOf(store.prefs)).let { r -> r.filter { it.name == d.from } + r.filter { it.name != d.from } }
         var last: Throwable? = null
-        for (s in order.take(6)) {
+        // One whose server refuses its link at once (a file many have taken today, a link that is dead as it is given: HubCloud's, most of them) isn't counted: another server may be the seventh.
+        var tried = 0
+        for (s in order.take(20)) {
+            if (tried >= 6) break
             // Another stream's pieces are of no use to this one.
             if (last != null || d.from != null && d.from != s.name && !d.only) platform.deleteTree(d.dir)
             change(d.id) { it.copy(from = s.name, quality = s.quality) }
             try {
                 // A torrent: the debrid service's link to it, asked for each time (they don't last).
                 val link = store.torrents.forSaving(s, d.season, d.number)
-                val langs = d.langs ?: downloadLangs(store.prefs); val sound = soundsOf(store.prefs).flatMap { languagesOf[languageOf(it) ?: it].orEmpty() }
-                fun of(l: String, codes: List<String>) = codes.any { l.equals(it, true) || l.startsWith("$it-", true) || l.contains(it, true) && it.length > 3 }
+                val langs = d.langs ?: downloadLangs(store.prefs); val sounds = d.sounds ?: downloadSounds(store.prefs)
                 val stem = fileStem(d.title, d.season, d.number, d.name, d.film)
                 // A picture without its sound (the sound in a file of its own) leaves a little of the way for that.
                 val share = if (s.audio.isEmpty()) 1f else .85f
                 fun told(before: Long, from: Float, of: Float) = { bytes: Long, total: Long, part: Float -> scope.launch { if (d(d.id)?.state == Saved2.Running) { change(d.id, false) { it.copy(bytes = before + bytes, total = if (total < 0) -1 else before + total, part = from + part * of) }; tell() } }; Unit }
-                val path = saving(link, d.dir, stem, size, { type, l -> if (type == "AUDIO") sound.isNotEmpty() && of(l, sound) else langs.any { saysLanguage(l, it) } }, told(0, 0f, share))
-                // Its sound, where the picture has none of its own: the person's language, else the first (the best, as sources give them), in a folder of its own,
-                // as the saver goes on from what is in one; played with the picture.
-                val audio = (s.audio.firstOrNull { it.lang.isNotBlank() && of(it.lang, sound) } ?: s.audio.firstOrNull())?.let { a ->
-                    saving(Stream(s.name, a.url, 0, "VIDEO", s.headers, false), "${d.dir}/audio", "$stem audio", 0, { _, _ -> false }, told(platform.treeBytes(d.dir), share, 1 - share))
+                val path = saving(link, d.dir, stem, size, { type, l -> if (type == "AUDIO") wantsSound(sounds, l) else langs.any { saysLanguage(l, it) } }, told(0, 0f, share))
+                // Its sound, where the picture has none of its own ([soundsKept]), each in a folder of its own, as the saver goes on from what is in one; played with
+                // the picture. Without the first it would be mute; another that its server refuses is left out.
+                val apart = soundsKept(s.audio, sounds); val audio = ArrayList<String>(); val audioLangs = ArrayList<String>(); var had = platform.treeBytes(d.dir)
+                for ((i, a) in apart.withIndex()) {
+                    val dir = "${d.dir}/audio" + if (i > 0) "/${i + 1}" else ""
+                    try {
+                        audio += saving(Stream(s.name, a.url, 0, "VIDEO", s.headers, false), dir, "$stem audio" + (if (i > 0) " ${i + 1}" else ""), 0, { _, _ -> false }, told(had, share + (1 - share) * i / apart.size, (1 - share) / apart.size))
+                        audioLangs += a.lang; had += platform.treeBytes(dir)
+                    } catch (e: SaveError) { if (i == 0 || e.full) throw e; platform.deleteTree(dir) }
                 }
                 // Named as the video is, so other players find them beside it.
                 val video = path.substringAfterLast('/').substringBeforeLast('.').takeIf { !path.endsWith(".m3u8") } ?: fileName(stem).ifEmpty { "video" }
@@ -1018,15 +1138,19 @@ class Downloads(private val store: Store, private val platform: Platform, privat
                 val kept = mine + listOfNotNull(base?.let { b -> near.firstOrNull { saysLanguage(it.lang, b) } })
                 val from = sourceLabel(d.title)
                 val texts = inside + kept.distinctBy { it.url }.mapIndexedNotNull { i, x -> keepText(d.dir, video, x, link, from) }
-                val bytes = platform.treeBytes(d.dir) + (if (audio != null) platform.treeBytes("${d.dir}/audio") else 0)
-                val up = loosen(d, path, listOfNotNull(audio), texts)
-                change(d.id) { it.copy(state = Saved2.Done, path = up?.path ?: path, bytes = bytes, total = bytes, part = 1f, texts = up?.texts ?: texts, why = null, at = platform.now(), audio = up?.audio ?: listOfNotNull(audio), inside = within, loose = up != null) }
+                val bytes = platform.treeBytes(d.dir) + audio.indices.sumOf { i -> platform.treeBytes(audio[i].substringBeforeLast('/')) }
+                val up = loosen(d, path, audio, texts)
+                change(d.id) { it.copy(state = Saved2.Done, path = up?.path ?: path, bytes = bytes, total = bytes, part = 1f, texts = up?.texts ?: texts, why = null, at = platform.now(), audio = up?.audio ?: audio, audioLangs = audioLangs, inside = within, loose = up != null) }
                 tell(); sayDone(d, tr("{1} is downloaded", if (d.film) d.title.name else (d.title.name + "  " + place(d.season, d.number).orEmpty()).trim()))
                 // Those the source hasn't, once it can be watched: online, then translated, where chosen.
                 val missing = langs.filter { l -> l !in within && texts.none { saysLanguage(it.lang, l) } }
                 if (missing.isNotEmpty()) scope.launch { fillIn(d.id, missing, d.translate) }
                 return
-            } catch (e: CancellationException) { throw e } catch (e: Throwable) { last = e; if (e is SaveError && e.full) throw e; /* The line dropped, with some of it here: the same again. */ if (e !is SaveError && (d(d.id)?.part ?: 0f) > .01f) throw e }
+            } catch (e: CancellationException) { throw e } catch (e: Throwable) { last = e; if ((e as? SaveError)?.stale != true) tried++; if (e is SaveError && e.full) throw e; 
+                // The line dropped, with some of it here: the same again. Its link aged on the way (HubCloud's storage changes its keys within the hour): a new one asked
+                // for ([run]) and gone on with, not all of it thrown away for another server's; unless nothing came of the last new one.
+                val part = d(d.id)?.part ?: 0f
+                if (part > .01f && (e !is SaveError || e.stale && part > (renewed[d.id] ?: 0f) + .003f)) { if (e is SaveError) renewed[d.id] = part; throw e } }
         }
         throw last ?: SaveError(tr("No streams found"), stale = true)
     }
@@ -1037,7 +1161,29 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val path = d.path?.takeIf { platform.fileThere(it) } ?: return null
         // Its sound in a file of its own: where that is gone, the picture alone would play mute.
         if (d.audio.any { !platform.fileThere(it) }) return null
-        return Streams(listOf(Stream(tr("Downloaded"), "file://$path", d.quality, if (path.endsWith(".m3u8")) "M3U8" else "VIDEO", emptyMap(), false, audio = d.audio.map { AudioFile("", "file://$it") })), d.texts.filter { platform.fileThere(it.path) }.map { Subtitle(it.lang, "file://${it.path}", emptyMap(), it.kind) })
+        return Streams(listOf(Stream(tr("Downloaded"), "file://$path", d.quality, if (path.endsWith(".m3u8")) "M3U8" else "VIDEO", emptyMap(), false, audio = d.audio.mapIndexed { i, a -> AudioFile(d.audioLangs.getOrElse(i) { "" }, "file://$a") })), d.texts.filter { platform.fileThere(it.path) }.map { Subtitle(it.lang, "file://${it.path}", emptyMap(), it.kind) })
+    }
+    /** The one whose file didn't play: its source's streams are asked for once instead ([localToPlay]). */
+    private var passed: String? = null
+    /** [url], which didn't play, was the download of [t]'s [data]: said, and passed over the next time it is asked for. False where it wasn't one, or has no source to go to. */
+    fun passOver(t: Title, data: String, url: String?): Boolean {
+        if (url?.startsWith("file:") != true || t.source == DIRECT || t.onDevice || local(t, data)?.links?.none { it.url == url } != false) return false
+        passed = t.key + "|" + data; store.notice = shut()
+        return true
+    }
+    private fun shut() = tr("This download can't be opened, so it plays from its source. Removing it and downloading it again may help.")
+    /**
+     * [local], where its file may be read. Android says a file is there though it won't open it (kept before the app was installed
+     * again, or the leave to see videos taken back): the player failed on it and, unsaid, the other sources were searched for what is
+     * on the device (YUMENOVA, Discord). The leave is asked for; without it, that is said, and its source plays it.
+     */
+    suspend fun localToPlay(t: Title, data: String): Streams? {
+        val here = local(t, data) ?: return null
+        if (passed == t.key + "|" + data) { passed = null; return null }
+        val path = of(t, data)?.path ?: return here
+        if (platform.fileOpens(path) || platform.asksToFind && platform.mayFind() && platform.fileOpens(path)) return here
+        store.notice = shut()
+        return null
     }
     /** To play one, with the others of its title after it; null where it plays here (a song, in Music's player). */
     fun play(d: Download): Screen? {

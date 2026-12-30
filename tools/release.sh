@@ -13,6 +13,8 @@ ONLY="${ONLY:-android mac windows linux iphone}"
 echo "Streamlah $V -> $OUT"
 # Nothing is built where Settings' search misses a line, or a language a phrase: the test says which.
 ./gradlew --offline -q :shared:jvmTest --tests '*SettingsFoundTest*' --tests '*LangTest*' || { echo "Not built: see the test above (SettingsIndex.kt, or words missing in a language)" >&2; exit 1; }
+# Nor where the engine in engine-desktop/lib can't open an Android extension (Aniyomi's, Kotatsu's), as 1.5.1's couldn't.
+./gradlew --offline -q :engine-manga-jvm:test --tests ApkTest || { echo "Not built: the manga host can't open an .apk with engine-desktop/lib's engine (Apk.kt, Dex2Jar.kt)" >&2; exit 1; }
 
 for p in $ONLY; do case $p in
 android)

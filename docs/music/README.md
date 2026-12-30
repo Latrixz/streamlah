@@ -29,5 +29,9 @@ A link adds a list, and turns on the sources it names (by id or name, or `all`):
 `streamlah://music?url=https%3A%2F%2Fexample.org%2Fmusic%2Flist.json&source=archive`. The app asks first, as lists are code.
 Lists and the sources turned on sync between Streamlah devices; each device fetches them itself.
 
+[Mornye](https://github.com/mornyeapp/Mornye-Extension)'s registry.json is read as such a list too: those of its extensions that play by themselves
+(SoundCloud, JioSaavn, YouTube Music, and Jellyfin with your own server), and those that only list songs (Spotify, Apple Music, Tidal,
+Deezer, Amazon Music, Melon, Genie, Bugs), whose songs play from the other sources.
+
 `list.json` and `archive.js` here are an example: the Internet Archive's audio (live concerts, 78s, netlabels), free to
 play and keep.

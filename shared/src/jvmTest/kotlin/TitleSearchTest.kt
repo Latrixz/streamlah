@@ -97,6 +97,34 @@ class TitleSearchTest {
             assertEquals("Dark" to want, seasonOf(x), x)
         for (x in listOf("Season 2", "Dark", "Open Season", "Dune Part 2", "Making Season 2: The Film", "Phim Phần 2", "Class of 2")) assertNull(seasonOf(x), x)
     }
+    /** "The Mentalist" (Discord, anandver, 1.5.1): with a Mentalist of 2023 there too, five sources that told no year were a second card, and each season one of its own. */
+    @Test fun mentalist() {
+        val m = t("The Mentalist", TMDB, 2008, "TvSeries"); val other = t("Mentalist", TMDB, 2023, "TvSeries", "o")
+        val yearless = listOf("A", "B", "C").map { got(src(it), t("The Mentalist", it, type = "TvSeries")) }
+        val seasons = got(src("S"), *listOf("The Mentalist - Season 7", "The Mentalist: Season Four", "The Mentalist: The Complete Third Season", "The Mentalist (Season 1)").map { t(it, "S", type = "TvSeries") }.toTypedArray())
+        val later = got(src("L"), t("The Mentalist Season 7", "L", 2014, "TvSeries"), t("Mentalistes : dans la tête des stars", "L"), t("The Mentalists", "L"))
+        val whole = listOf(got(null, m, other), got(src("D"), t("The Mentalist", "D", 2008, "TvSeries"))) + yearless + seasons + later
+        val want = mapOf("The Mentalist" to 10, "Mentalist" to 1, "Mentalistes : dans la tête des stars" to 1, "The Mentalists" to 1)
+        // Whoever answers first.
+        for (l in listOf(whole, whole.reversed(), yearless + whole, listOf(seasons) + whole, listOf(yearless[0], got(src("M"), t("Mentalist", "M", 2023, "TvSeries"))) + whole))
+            assertEquals(want.mapValues { (n, c) -> if (n == "Mentalist" && l.any { it.source?.name == "M" }) c + 1 else c }, names(joinTitles(l, "the mentalist", null).titles).toMap(), l.joinToString { it.source?.name ?: "Explore" })
+        assertEquals(4, joinTitles(whole.reversed(), "the mentalist", null).titles.size)
+        // Written without The, it is still that title where there is no other.
+        assertEquals(listOf("The Mentalist" to 2), names(joinTitles(listOf(got(null, m), got(src("A"), t("Mentalist", "A"))), "mentalist", null).titles))
+        // A source that has its year wrong makes no second title for those that tell none, whoever comes first.
+        val wrong = got(src("W"), t("The Mentalist", "W", 2011, "TvSeries"))
+        for (l in listOf(whole + wrong, listOf(whole[0], wrong) + whole.drop(1), listOf(wrong) + whole, yearless + wrong + whole)) assertEquals(listOf(1, 1, 1, 1, 10), joinTitles(l, "the mentalist", null).titles.map { it.at.size }.sorted())
+        // Two of the very same name: what tells no year is neither, once, its seasons with it.
+        val two = joinTitles(listOf(got(null, m, t("The Mentalist", TMDB, 2023, "TvSeries", "o"))) + yearless + seasons, "the mentalist", null); assertEquals(listOf(1, 1, 7), two.titles.map { it.at.size })
+        val before = joinTitles(listOf(got(null, m, t("The Mentalist", TMDB, 2023, "TvSeries", "o")), seasons) + yearless, "the mentalist", null); assertEquals(listOf(1, 1, 7), before.titles.map { it.at.size })
+        for ((x, n) in listOf("Dark Season Two" to 2, "Dark: The Complete Second Season" to 2, "Dark Complete Season 2" to 2)) assertEquals("Dark" to n, seasonOf(x), x)
+    }
+    /** A channel isn't a show, whatever its source calls it. */
+    @Test fun channelsApart() {
+        assertTrue(channelOf(t("📺 24/7 The Mentalist", "P", type = "TvSeries"), "the mentalist")); assertTrue(channelOf(t("ESPN", "P", type = "Live"), "espn"))
+        assertTrue(!channelOf(t("24/7 Mayweather", "P", 2007, "TvSeries"), "mayweather")); assertTrue(!channelOf(t("24/7 Heaven", "P"), "24/7 heaven")); assertTrue(!channelOf(t("24/7", "P"), "24")); assertTrue(!channelOf(t("The Mentalist", "P"), "the mentalist"))
+        assertTrue(!searchFits(t("ESPN", "P", type = "Live"), "tv", null, null)); assertTrue(searchFits(t("ESPN", "P", type = "Live"), null, null, null))
+    }
     /** "फास्ट एंड फ्यूरियस" (the owner's iPhone, 2026-12-26): TMDB has two films by it, F9 first, and all were asked for "F9". */
     @Test fun oneOfASeries() {
         val f = listOf("F9" to listOf("फ़ास्ट एंड फ्यूरियस 9: द फास्ट सागा"), "The Fast and the Furious" to listOf("दि फास्ट एंड द फ्यूरियस")); val q = "फास्ट एंड फ्यूरियस"

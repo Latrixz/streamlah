@@ -235,7 +235,7 @@ fun ProfilePage(nav: Nav) {
                 // What the profile finished, newest first: the library's Completed in full.
                 val done = store.completed()
                 if (done.isNotEmpty()) {
-                    TitleRow(tr("Completed"), done.take(20).map { it.title }, cardWidth(true), edge, {}, onAll = toDone) { nav.push(Screen.DetailsOf(it)) }
+                    TitleRow(tr("Completed"), done.take(20).map { it.title }, cardWidth(true), edge, {}, marks = false, onAll = toDone) { nav.push(Screen.DetailsOf(it)) }
                     Spacer(Modifier.height(26.dp))
                 }
             }

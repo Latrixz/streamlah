@@ -8,6 +8,8 @@ import java.awt.Graphics2D;
 import java.awt.MultipleGradientPaint;
 import java.awt.RenderingHints;
 import java.awt.Shape;
+import java.awt.Transparency;
+import java.awt.color.ColorSpace;
 import java.awt.font.FontRenderContext;
 import java.awt.font.LineMetrics;
 import java.awt.font.TextAttribute;
@@ -22,6 +24,9 @@ import java.awt.geom.Rectangle2D;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.ColorModel;
+import java.awt.image.ComponentColorModel;
+import java.awt.image.DataBuffer;
+import java.awt.image.DataBufferByte;
 import java.awt.image.DataBufferInt;
 import java.awt.image.Raster;
 import java.awt.image.WritableRaster;
@@ -37,6 +42,7 @@ import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.ImageOutputStream;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 
 /**
  * Everything of android.graphics that Java2D does: the only class here that names java.awt, so that on an iPhone, whose
@@ -64,14 +70,12 @@ final class Java2D {
     static boolean compress(Bitmap b, Bitmap.CompressFormat format, int quality, OutputStream out) {
         try {
             if (format == Bitmap.CompressFormat.JPEG) {
-                BufferedImage rgb = new BufferedImage(b.width, b.height, BufferedImage.TYPE_INT_RGB);
-                Graphics2D g = rgb.createGraphics();
-                g.drawImage(image(b), 0, 0, null);
-                g.dispose();
+                BufferedImage rgb = onBlack(b);
                 Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpeg");
                 if (!writers.hasNext()) return false;
                 ImageWriter writer = writers.next();
-                try (ImageOutputStream ios = ImageIO.createImageOutputStream(out)) {
+                // In memory: ImageIO's own way writes a file on the disk first, one for each poster.
+                try (ImageOutputStream ios = new MemoryCacheImageOutputStream(out)) {
                     ImageWriteParam param = writer.getDefaultWriteParam();
                     param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
                     param.setCompressionQuality(Math.max(0, Math.min(100, quality)) / 100f);
@@ -89,6 +93,28 @@ final class Java2D {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /**
+     * The bitmap without its alpha, over black, its bytes as the JPEG writer takes them (red, green, blue): from a packed picture it
+     * reads each pixel's colours one by one. LiveSports saves some fifty posters before its Home shows.
+     */
+    private static BufferedImage onBlack(Bitmap b) {
+        byte[] to = new byte[b.width * b.height * 3];
+        int[] from = b.pixels;
+        for (int i = 0, j = 0; j < to.length; i++) {
+            int c = from[i], a = c >>> 24;
+            if (a == 255) {
+                to[j++] = (byte) (c >> 16); to[j++] = (byte) (c >> 8); to[j++] = (byte) c;
+            } else {
+                to[j++] = (byte) (((c >> 16 & 255) * a + 127) / 255);
+                to[j++] = (byte) (((c >> 8 & 255) * a + 127) / 255);
+                to[j++] = (byte) (((c & 255) * a + 127) / 255);
+            }
+        }
+        WritableRaster raster = Raster.createInterleavedRaster(new DataBufferByte(to, to.length), b.width, b.height, b.width * 3, 3, new int[]{0, 1, 2}, null);
+        ColorModel model = new ComponentColorModel(ColorSpace.getInstance(ColorSpace.CS_sRGB), false, false, Transparency.OPAQUE, DataBuffer.TYPE_BYTE);
+        return new BufferedImage(model, raster, false, null);
     }
 
     private static boolean webp(byte[] d, int off, int len) {

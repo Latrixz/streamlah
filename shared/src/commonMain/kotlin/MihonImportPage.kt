@@ -39,6 +39,9 @@ class MihonImport(val plan: Store.MihonPlan, val canKeep: Boolean) {
     var phase by mutableStateOf(MihonPhase.Review)
     var way by mutableStateOf(if (canKeep) NsfwWay.Keep else NsfwWay.Now)
     val counts = MihonCounts()
+    /** Inside a private space: its titles that aren't NSFW ([Store.MihonPlan.others]) go into the profile's library, not the space; and how many did. */
+    var othersOut by mutableStateOf(true)
+    var movedOut by mutableStateOf<Int?>(null)
     /** Its titles of sources that Streamlah can't open ([Store.MihonPlan.closed]) come into the library all the same. */
     var keepClosed by mutableStateOf(true)
     var installing by mutableStateOf(false)
@@ -72,7 +75,7 @@ fun MihonImportPage(nav: Nav) {
         when (m.phase) {
             MihonPhase.Review -> {
                 item { PageHead(tr("Import your library"), nav, tr("What your backup holds. Nothing is added until you import it")) }
-                library(b, if (store.space != null) tr("Into this private space's My list, its categories as lists of their own") else tr("Into My list, its categories as lists of their own"))
+                library(b, if (p.others != null && m.othersOut) tr("NSFW titles into this private space, the rest into your library") else if (store.space != null) tr("Into this private space's My list, its categories as lists of their own") else tr("Into My list, its categories as lists of their own"))
                 if (p.install.isNotEmpty()) {
                     heading(tr("Sources to install"))
                     for (x in p.install) item(contentType = SettingRow) { Pick(x.second.name.removePrefix("Tachiyomi: "), false, opens = false) {} }
@@ -88,6 +91,11 @@ fun MihonImportPage(nav: Nav) {
                     item(contentType = SettingRow) { Pick(tr("Keep them in my library"), m.keepClosed, note = tr("Their names and covers stay, but they don't open")) { m.keepClosed = true } }
                     item(contentType = SettingRow) { Pick(tr("Leave them out"), !m.keepClosed) { m.keepClosed = false } }
                     aside(tr("From sources only the other app has: {1}", p.closed.groupBy { b.sources[it.source] ?: it.source }.entries.sortedByDescending { it.value.size }.joinToString(", ") { it.key }))
+                }
+                p.others?.let { o ->
+                    heading(tr("{1} titles that aren't NSFW", o.library.size))
+                    item(contentType = SettingRow) { Pick(tr("Put them in my library"), m.othersOut, note = tr("Outside this private space")) { m.othersOut = true } }
+                    item(contentType = SettingRow) { Pick(tr("Put them in this private space too"), !m.othersOut) { m.othersOut = false } }
                 }
                 if (nsfw != null) {
                     heading(tr("{1} NSFW titles", nsfw.library.size))
@@ -118,6 +126,7 @@ fun MihonImportPage(nav: Nav) {
                 if (c.lists > 0) item(contentType = SettingRow) { Pick(tr("Lists named as your categories"), false, value = c.lists.toString(), opens = false) {} }
                 item(contentType = SettingRow) { Pick(if (b.plain) tr("Keep reading") else tr("Keep reading and watching"), false, value = c.reading.toString(), opens = false) {} }
                 item(contentType = SettingRow) { Pick(if (b.plain) tr("Chapters marked read") else tr("Chapters and episodes marked"), false, value = c.chapters.toString(), opens = false) {} }
+                m.movedOut?.let { n -> item(contentType = SettingRow) { Pick(tr("Put in your library, outside this private space"), false, value = n.toString(), opens = false) {} } }
                 if (nsfw != null) item(contentType = SettingRow) {
                     val n = nsfw.library.size
                     when {

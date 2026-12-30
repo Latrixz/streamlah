@@ -100,13 +100,13 @@ fun BoxScope.FiltersPanel(p: FilterPanel, nav: Nav, slide: Modifier) {
                 val opened = open == i
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.lineAt(.6f)))
                 Row(Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier).pressable(0.dp) { open = if (opened) null else i }
-                    .background(if (opened) Ink.raised.copy(alpha = .5f) else Color.Transparent).padding(horizontal = 24.dp, vertical = 15.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    .background(if (opened) Ink.raisedAt(.5f) else Color.Transparent).padding(horizontal = 24.dp, vertical = 15.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     Txt(g.name, type.label, Modifier.weight(1f), 1)
                     Box(Modifier.widthIn(max = 180.dp)) { value(g) }
                     Icon(Icons.down, 14.dp, Ink.mute, Modifier.rotate(if (opened) 0f else -90f))
                 }
                 // Chosen, the line closes again: the next filter is one press away.
-                if (opened) Box(Modifier.fillMaxWidth().background(Ink.raised.copy(alpha = .5f)).padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) { Tiles(g, 3) { open = null } }
+                if (opened) Box(Modifier.fillMaxWidth().background(Ink.raisedAt(.5f)).padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) { Tiles(g, 3) { open = null } }
             }
         }
         Box(Modifier.fillMaxWidth().padding(16.dp)) { Button(tr("Show results"), null, Look.Primary, Modifier.fillMaxWidth()) { close() } }

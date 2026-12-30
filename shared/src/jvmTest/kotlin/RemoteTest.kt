@@ -152,6 +152,13 @@ class RemoteTest {
         on { hand.press(RemoteKey.Down); hand.press(RemoteKey.Ok); hand.press(RemoteKey.Back) }; until("keys") { tvd.pressed.size >= 2 }; delay(200)
         assertEquals(listOf(RemoteKey.Down, RemoteKey.Ok), on { tvd.pressed.toList() }, "Back at the first page would close the app"); assertEquals(2, on { page.wentTo })
         on { hand.press(RemoteKey.Home) }; until("home") { stage.homes == 1 }
+        // The Menu key, told of by a screen that knows it.
+        assertTrue(on { hand.now!!.menu }); on { hand.press(RemoteKey.Menu) }; until("its menu") { tvd.pressed.last() == RemoteKey.Menu }
+        // Pressed faster than the screen answers, each goes on from the one before; silenced, and as loud again.
+        on { hand.volume(.5f); hand.louder(.05f); hand.louder(.05f); hand.louder(.05f) }; until("three steps louder") { abs(tvd.level - .65f) < .02f }
+        until("its own word again") { hand.loud == null && abs((hand.now?.volume ?: 0f) - .65f) < .02f }
+        on { hand.mute() }; until("silent") { tvd.level == 0f }; on { hand.mute() }; until("as loud again") { abs(tvd.level - .65f) < .02f }
+        on { repeat(30) { hand.louder(.05f) } }; until("no louder than all") { tvd.level == 1f }
         try {
             on { RemoteTyping.tv = TextFieldState("fri") }; until("a field is there") { hand.now?.typing == "fri" }
             on { hand.say("text") { put("text", "frieren") } }; until("typed") { RemoteTyping.tv!!.text.toString() == "frieren" }

@@ -40,6 +40,12 @@ interface ExtensionUiHost {
      */
     suspend fun openKept(session: UiSession, plugin: File): Boolean = false
 
+    /** StreamLah: shows [plugin]'s held check ([Sorting.Hold]) as [session]'s; false when it has none any more. */
+    suspend fun openHeld(session: UiSession, plugin: File): Boolean = false
+
+    /** StreamLah: [plugin]'s held check closes as the person would close it, so that its call goes on. False when it has none. */
+    suspend fun dropHeld(plugin: File): Boolean = false
+
     /** [plugin] is unloading: its kept windows, and its pages waiting for their sort, are dismissed, and its Support button goes. */
     suspend fun forgetKept(plugin: File) {}
 }

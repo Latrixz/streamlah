@@ -231,6 +231,7 @@ internal class AndroidMpvHost(private val client: (String) -> OkHttpClient, priv
     }.getOrNull() }
     override fun resolve(base: String, url: String) = base.toHttpUrlOrNull()?.resolve(url)?.toString()
     override fun keep(name: String, text: String): String = File(cache.apply { mkdirs() }, name).apply { writeText(text) }.path
+    override fun keep(name: String, bytes: ByteArray): String? = File(cache.apply { mkdirs() }, name).apply { writeBytes(bytes) }.path
     override fun path(url: String): String = runCatching { File(java.net.URI(url.replace(" ", "%20"))).path }.getOrNull() ?: url.removePrefix("file://")
     override fun local(url: String) = File(path(url)).readBytes()
     override fun piece(path: String, at: Long, most: Int): ByteArray = runCatching {

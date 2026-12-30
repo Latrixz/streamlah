@@ -24,22 +24,24 @@ enum class Upscale(val word: String, /** What it mends, on its card. */ val abou
     AA("Extra crisp", "Very blurry", "A+A", listOf("Restore_CNN_S", "Upscale_CNN_x2_S", "Restore_CNN_S"), listOf("Restore_CNN_M", "Upscale_CNN_x2_M", "Restore_CNN_S", "AutoDownscalePre_x2", "AutoDownscalePre_x4", "Upscale_CNN_x2_S"));
     val label get() = tr(word)
     fun files(best: Boolean) = (if (best) this.best else light).let { if (it.isEmpty()) it else listOf("Clamp_Highlights") + it }
+    /** The one small network that draws larger: all there is on [Upscaling.least], between [MpvHooks.LEAST_FIRST] and [MpvHooks.LEAST_LAST]. */
+    val least get() = light.filter { it.startsWith("Upscale") }
 }
 
 /**
- * Anime upscaling as this device has it: its mode, the larger networks ([best]) or the small, how much of it is seen ([strength], hundredths:
- * the rest is the video as it is), and whether it is on: turned off, the mode is kept. Kept as one word ("A", "C best 85 off"); before there were
+ * Anime upscaling as this device has it: its mode, the larger networks ([best]), the small, or for a weak chip the least there is ([least]), how much of it is seen ([strength], hundredths:
+ * the rest is the video as it is), and whether it is on: turned off, the mode is kept. Kept as one word ("A", "C best 85 off", "A least"); before there were
  * modes it was "Fast" or "Quality", which are Crisp's two.
  */
 @Serializable(with = UpscalingWord::class) @Immutable
-data class Upscaling(val mode: Upscale = Upscale.Off, val best: Boolean = false, val strength: Int = 100, val on: Boolean = true) {
+data class Upscaling(val mode: Upscale = Upscale.Off, val best: Boolean = false, val strength: Int = 100, val on: Boolean = true, val least: Boolean = false) {
     val drawn get() = on && mode != Upscale.Off
-    val files get() = mode.files(best)
-    fun word() = (listOf(mode.name) + listOfNotNull("best".takeIf { best }, strength.takeIf { it != 100 }?.toString(), "off".takeIf { !on })).joinToString(" ")
+    val files get() = if (least) mode.least else mode.files(best)
+    fun word() = (listOf(mode.name) + listOfNotNull("best".takeIf { best }, "least".takeIf { least }, strength.takeIf { it != 100 }?.toString(), "off".takeIf { !on })).joinToString(" ")
     companion object {
         fun of(word: String): Upscaling = when (word) {
             "Fast" -> Upscaling(Upscale.A); "Quality" -> Upscaling(Upscale.A, best = true)
-            else -> word.split(' ').let { w -> Upscaling(Upscale.entries.firstOrNull { it.name == w[0] } ?: Upscale.Off, "best" in w, (w.firstNotNullOfOrNull { it.toIntOrNull() } ?: 100).coerceIn(0, 100), "off" !in w) }
+            else -> word.split(' ').let { w -> Upscaling(Upscale.entries.firstOrNull { it.name == w[0] } ?: Upscale.Off, "best" in w, (w.firstNotNullOfOrNull { it.toIntOrNull() } ?: 100).coerceIn(0, 100), "off" !in w, "least" in w && "best" !in w) }
         }
     }
 }
@@ -54,7 +56,7 @@ object Anime4K {
     fun drawnOver(type: String?) = type in setOf("Anime", "AnimeMovie", "OVA", "Cartoon")
     private val texts = mutableMapOf<String, String>()
     /** The shaders' text for [u], read once from the app's files. One used twice is another file to mpv the second time, as Anime4K asks. */
-    suspend fun load(u: Upscaling): List<String> { val seen = mutableSetOf<String>(); return u.files.map { f -> text(f).let { if (seen.add(f)) it else "$it\n// again\n" } } }
+    suspend fun load(u: Upscaling): List<String> { val seen = mutableSetOf<String>(); return u.files.map { f -> text(f).let { if (seen.add(f)) it else "$it\n// again\n" } }.let { if (u.least && it.isNotEmpty()) listOf(MpvHooks.LEAST_FIRST) + it + MpvHooks.LEAST_LAST else it } }
     private suspend fun text(f: String) = texts[f] ?: com.streamlah.res.Res.readBytes("files/anime4k/Anime4K_$f.glsl").decodeToString().also { texts[f] = it }
 
     /**
@@ -76,7 +78,7 @@ fun UpscaleDrawn(player: Player, type: String?) {
     val store = LocalStore.current; val prefs = store.prefs; val up = prefs.upscale
     val drawn = upscaledHere(type)
     androidx.compose.runtime.LaunchedEffect(player, up.strength) { player.upscaleBy(up.strength / 100f) }
-    androidx.compose.runtime.LaunchedEffect(player, drawn, up.mode, up.best) { player.upscale(if (drawn) runCatching { Anime4K.load(up) }.getOrDefault(emptyList()) else emptyList()) }
+    androidx.compose.runtime.LaunchedEffect(player, drawn, up.mode, up.best, up.least) { player.upscale(if (drawn) runCatching { Anime4K.load(up) }.getOrDefault(emptyList()) else emptyList()) }
 }
 
 /**
@@ -135,10 +137,33 @@ object MpvHooks {
     class Slot(val w: Int, val h: Int)
     /** A pass drawn [w]×[h] into slot [out], each name it reads at its slot ([reads]: HOOKED among them). */
     class Step(val pass: Int, val w: Int, val h: Int, val out: Int, val reads: List<Pair<String, Int>>)
-    class Plan(val steps: List<Step>, val slots: List<Slot>, val result: Int) {
+    class Plan(val steps: List<Step>, val slots: List<Slot>, val result: Int, /** How many of the last steps are drawn as one, straight into what is shown ([glesLast]). */ val last: Int) {
         val w get() = slots[result].w
         val h get() = slots[result].h
+        /** The steps drawn into textures of their own, before the last. */
+        val before get() = steps.dropLast(last)
+        /** Read only by passes of its own size, each at its pixels' middles: nothing is ever blended between them, which costs a weak chip twice as much. */
+        fun exact(slot: Int) = exact[slot]
+        private val exact = slots.indices.map { slot -> steps.all { s -> s.reads.none { it.second == slot } || s.w == slots[slot].w && s.h == slots[slot].h } }
     }
+
+    private const val PLAIN = "vec4 hook() { return HOOKED_tex(HOOKED_pos); }"
+    /**
+     * The lightest way ([Upscaling.least]), for a weak chip: the network sees the video at half the size it is shown, 540 lines at most, and
+     * [LEAST_LAST] adds only what it drew sharper to the whole video, which so loses nothing. At 1080p a quarter of the pixels, through
+     * half of the passes.
+     */
+    const val LEAST_FIRST = "//!HOOK MAIN\n//!BIND HOOKED\n//!SAVE SLWHOLE\n//!DESC Streamlah, the whole video\n$PLAIN\n" +
+        "//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH OUTPUT.w 2 /\n//!HEIGHT OUTPUT.h 2 /\n//!WHEN OUTPUT.h 1100 < MAIN.h OUTPUT.h 1.9 / > * MAIN.h 1100 < *\n//!DESC Streamlah, half as large as shown\n$PLAIN\n" +
+        "//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH MAIN.w 540 * MAIN.h /\n//!HEIGHT 540\n//!WHEN OUTPUT.h 1100 > MAIN.h 560 > * MAIN.h 1100 < *\n//!DESC Streamlah, 540 lines\n$PLAIN\n" +
+        "//!HOOK MAIN\n//!BIND HOOKED\n//!SAVE SLSMALL\n//!DESC Streamlah, what the network sees\n$PLAIN\n"
+    const val LEAST_LAST = "//!HOOK MAIN\n//!BIND HOOKED\n//!BIND SLWHOLE\n//!BIND SLSMALL\n//!DESC Streamlah, what is sharper added\nvec4 hook() { return SLWHOLE_tex(HOOKED_pos) + HOOKED_tex(HOOKED_pos) - SLSMALL_tex(HOOKED_pos); }\n"
+
+    /**
+     * A video larger than it is shown made as large as that first (1080p on a phone's 720p screen: under half the pixels for every
+     * pass after it). What the networks would draw finer than the screen's own pixels nobody sees.
+     */
+    const val SHOWN_FIRST = "//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH OUTPUT.w\n//!HEIGHT OUTPUT.h\n//!WHEN OUTPUT.w MAIN.w 0.9 * <\n//!DESC Streamlah, as large as it is shown\nvec4 hook() { return HOOKED_tex(HOOKED_pos); }\n"
 
     /**
      * The passes as they run for a video [inW]×[inH] shown [outW]×[outH]. A pass draws into a slot of its own, never one it reads;
@@ -158,6 +183,8 @@ object MpvHooks {
         for ((i, p) in order) {
             if (p.whenDrawn != null && sum(p.whenDrawn) { n, c -> sizeOf(n, c) } == 0f) continue
             val main = named.getValue("MAIN")
+            // Only kept by another name: it is that texture, and nothing needs drawing.
+            if (p.body.trim() == PLAIN && p.width == null && p.height == null && p.save != null && p.save !in setOf("MAIN", "HOOKED", "PREKERNEL")) { named[p.save] = main; continue }
             val w = p.width?.let { kotlin.math.round(sum(it) { n, c -> sizeOf(n, c) }).toInt() } ?: slots[main].w
             val h = p.height?.let { kotlin.math.round(sum(it) { n, c -> sizeOf(n, c) }).toInt() } ?: slots[main].h
             if (w <= 0 || h <= 0) continue
@@ -173,45 +200,93 @@ object MpvHooks {
             val held = named.values.toSet()
             for (s in 1 until slots.size) if (s !in held && s !in free) free += s
         }
-        return Plan(steps, slots, named.getValue("MAIN"))
+        return Plan(steps, slots, named.getValue("MAIN"), together(passes, steps))
+    }
+
+    /** The last step, and the one before it where the last reads what that drew only at its own pixel: they are drawn as one. */
+    private fun together(passes: List<Pass>, steps: List<Step>): Int {
+        if (steps.size < 2) return steps.size
+        val last = steps[steps.size - 1]; val prev = steps[steps.size - 2]
+        val names = last.reads.filter { it.second == prev.out }.map { it.first }
+        if (names.isEmpty() || last.w != prev.w || last.h != prev.h) return 1
+        val n = names.joinToString("|"); val rest = passes[last.pass].body.replace(Regex("\\b($n)_tex\\(\\w+_pos\\)"), "")
+        return if (Regex("\\b($n)_tex(Off)?\\b").containsMatchIn(rest)) 1 else 2
+    }
+
+    private val MACRO = Regex("""#define (go_\d+)\(x_off, y_off\) (.*)""")
+    private val MACRO_READ = Regex("""(\w+)_texOff\(vec2\(x_off, y_off\)\)""")
+    private val MACRO_USED = Regex("""\b(go_\d+)\((-?\d)\.0, (-?\d)\.0\)""")
+    /**
+     * A network's pass reads its nine neighbours twice, for what is above 0 and what is below, and not every phone's driver sees that they are
+     * the same: each is read once, first, at a place the chip works out by itself (`_near`).
+     */
+    private fun readOnce(body: String): String {
+        val macros = MACRO.findAll(body).associate { it.groupValues[1] to it.groupValues[2] }
+        if (macros.isEmpty() || macros.values.any { !MACRO_READ.containsMatchIn(it) }) return body
+        val read = LinkedHashMap<String, String>()
+        val said = MACRO_USED.replace(body) { u ->
+            val (m, x, y) = u.destructured
+            macros[m]?.let { e -> MACRO_READ.replace(e) { r -> read.getOrPut("${r.groupValues[1]}_near($x, $y)") { "near_${read.size}" } } } ?: u.value
+        }
+        return said.replaceFirst("vec4 hook() {", "vec4 hook() {\n" + read.entries.joinToString("\n") { "    vec4 ${it.value} = ${it.key};" })
+    }
+
+    /** Colours and the networks' numbers in half floats, as the textures keep them: twice as quick on a phone's chip. Places stay whole floats. */
+    private const val GLES_HEAD = "#version 300 es\nprecision mediump float;\nprecision mediump sampler2D;\nin highp vec2 at;\nout vec4 drawn;\n"
+
+    /** What a pass reads, each name a sampler `<as><name>_raw` and its size `<as><name>_size`, all at `at`; [made] are drawn by the pass before in the same shader. */
+    private fun StringBuilder.names(p: Pass, `as`: String = "", made: Set<String> = emptySet()) {
+        for (n in p.names) {
+            appendLine("#define ${n}_pos at")
+            if (n in made) { appendLine("#define ${n}_tex(pos) made"); continue }
+            appendLine("uniform sampler2D $`as`${n}_raw;")
+            appendLine("uniform highp vec2 $`as`${n}_size;")
+            if (`as`.isNotEmpty()) appendLine("#define ${n}_size $`as`${n}_size")
+            appendLine("#define ${n}_pt (vec2(1.0) / $`as`${n}_size)")
+            appendLine("#define ${n}_tex(pos) texture($`as`${n}_raw, pos)")
+            appendLine("#define ${n}_texOff(off) ${n}_tex(at + ${n}_pt * (off))")
+            appendLine("#define ${n}_near(x, y) textureOffset($`as`${n}_raw, at, ivec2(x, y))")
+        }
     }
 
     /** A pass as OpenGL ES 3's fragment shader: each name read is a sampler `<name>_raw`, its size `<name>_size`, all at `at`. */
     fun gles(p: Pass): String = buildString {
-        appendLine("#version 300 es")
-        appendLine("precision highp float;")
-        appendLine("in vec2 at;")
-        appendLine("out vec4 drawn;")
-        for (n in p.names) {
-            appendLine("uniform sampler2D ${n}_raw;")
-            appendLine("uniform vec2 ${n}_size;")
-            appendLine("#define ${n}_pos at")
-            appendLine("#define ${n}_pt (vec2(1.0) / ${n}_size)")
-            appendLine("#define ${n}_tex(pos) texture(${n}_raw, pos)")
-            appendLine("#define ${n}_texOff(off) ${n}_tex(at + ${n}_pt * (off))")
-        }
-        appendLine(p.body)
+        append(GLES_HEAD); names(p)
+        appendLine(readOnce(p.body))
         appendLine("void main() { drawn = hook(); }")
+    }
+
+    private val DEFINED = Regex("""(?m)^\s*#define (\w+)"""); private val FUNCTION = Regex("""(?m)^\w+ (\w+)\([^)]*\)\s*\{""")
+    /**
+     * [plan]'s last passes ([Plan.last]) as one shader, drawn into what media3 shows: `strength` of what they make, the rest the video as it
+     * came (`plain`), all of that left of `cut`. At twice the video's size a pass and its texture are most of what there is to carry to and from
+     * memory, and this spares two of the three. The names of pass 0 begin with `s0_`, of pass 1 with `s1_`.
+     */
+    fun glesLast(passes: List<Pass>, plan: Plan): String = buildString {
+        append(GLES_HEAD)
+        append("uniform sampler2D plain;\nuniform float strength;\nuniform highp float cut;\nvec4 made;\n")
+        val steps = plan.steps.takeLast(plan.last)
+        steps.forEachIndexed { i, step ->
+            val p = passes[step.pass]; val body = readOnce(p.body)
+            val made = if (i == 0) emptySet() else step.reads.filter { it.second == steps[i - 1].out }.map { it.first }.toSet()
+            // Each pass's words are its own: gone before the next's.
+            val own = buildString { for (f in FUNCTION.findAll(body).map { it.groupValues[1] }.distinct()) appendLine("#define $f s${i}_$f"); names(p, "s${i}_", made); appendLine(body) }
+            append(own)
+            for (d in DEFINED.findAll(own).map { it.groupValues[1] }.distinct()) appendLine("#undef $d")
+        }
+        appendLine("void main() {")
+        for (i in steps.indices) appendLine("    made = s${i}_hook();")
+        appendLine("    drawn = mix(texture(plain, at), made, at.x < cut ? 0.0 : strength);")
+        appendLine("}")
     }
 
     /** What every pass's vertices are: the whole texture, `at` 0 to 1 across it. */
     const val GLES_VERTEX = """#version 300 es
 in vec4 corner;
-out vec2 at;
+out highp vec2 at;
 void main() {
     gl_Position = corner;
     at = vec2(corner.x * 0.5 + 0.5, corner.y * 0.5 + 0.5);
 }
-"""
-    /** The last texture into media3's own: `strength` of it, the rest the video as it came (`plain`), all of that left of `cut`. */
-    const val GLES_COPY = """#version 300 es
-precision highp float;
-in vec2 at;
-out vec4 drawn;
-uniform sampler2D image;
-uniform sampler2D plain;
-uniform float strength;
-uniform float cut;
-void main() { drawn = mix(texture(plain, at), texture(image, at), at.x < cut ? 0.0 : strength); }
 """
 }

@@ -74,8 +74,13 @@ const val SOURCE_WAIT = 90_000L
 const val LOW_WAIT = 45_000L
 /** How many channels a device short of memory keeps for its next start ([LiveTv.load]). */
 const val LOW_KEPT = 4_000
+/** How long a channel's list is waited on as the channel opens with an address that has run out ([LiveTv.fresh]). */
+private const val FRESH_WAIT = 20_000L
+/** How long an address that doesn't say when it runs out is taken to last ([LiveTv.isWorn]). */
+private const val DATA_LASTS = 3600L * 1000
 /** How many other places a channel that doesn't play is tried at ([LiveTv.alike]). */
 private const val ALIKE_MOST = 6
+private const val ALIKE_AGAIN = 600_000L
 internal const val KEPT = "kept:"
 /** What a playlist that came empty is asked again as ([LiveTv.fetched]). */
 internal const val PLAYLIST_AGENT = "okhttp/4.12.0"
@@ -113,11 +118,48 @@ private val logoHeaders = mapOf("User-Agent" to "Streamlah (https://github.com/L
 
 @Serializable @Immutable data class Channel(val title: Title, val group: String = "", val feed: String, val from: String,
     /** Its id in the playlist (tvg-id), for finding it in a guide. */ val guide: String? = null,
-    /** Its number, where its server gives one. */ val number: String? = null)
+    /** Its number, where its server or playlist (tvg-chno) gives one. */ val number: String? = null)
 /** A channel that plays at once (a playlist's, a Jellyfin or Emby server's), rather than opening a page of its source's. */
 val Channel.plays get() = title.source == LIVE || title.url.startsWith(JELLYFIN_LIVE) && title.source.startsWith("$SERVER_PLUGIN/")
 
 private val liveJson = Json { ignoreUnknownKeys = true }
+
+private val runsOut = Regex("(?<![a-z])exp(?:ires|iry)?(?:=|%3D|\\\\u003d)(\\d{10})(?!\\d)", RegexOption.IGNORE_CASE)
+/** When the address a channel plays from runs out, where it says so (JioTV's cookie: "__hdnea__=st=…~exp=1798565665~…", six hours). */
+internal fun runsOutAt(data: String): Long? = runsOut.findAll(data).minOfOrNull { it.groupValues[1].toLong() * 1000 }
+/** Whether a source's channel has what it plays in its address (streams, cookies, keys, as JSON), rather than a page's. */
+internal fun holdsData(url: String) = "{\"" in url || "%7B%22" in url
+/** [c] among [all], its feed's channels by name as they came now: itself, or the same one at a new address. In doubt null: the wrong channel is worse. */
+internal fun sameNow(c: Channel, all: Map<String, List<Channel>>): Channel? {
+    val named = all[c.title.name].orEmpty().filter { it.feed == c.feed && it.title.source == c.title.source }
+    named.firstOrNull { it.title.key == c.title.key }?.let { return it }
+    fun place(x: Channel) = directUrl(x.title.url).substringBefore('?')
+    // A playlist's: the same place, another token. A source's has no place of its own: its name says which it is.
+    val same = if (c.title.source == LIVE) place(c).let { p -> named.filter { place(it) == p } } else if (holdsData(c.title.url)) named else emptyList()
+    return same.singleOrNull() ?: same.filter { it.group == c.group }.singleOrNull()
+}
+
+private const val LIVE_FILE = "live.json"
+/** [all] as a JSON list, a channel to a line: any number of them without a text of them all. */
+internal fun channelLines(all: List<Channel>): Sequence<String> = sequence {
+    yield("[")
+    all.forEachIndexed { i, c -> yield(liveJson.encodeToString(Channel.serializer(), c) + if (i < all.lastIndex) "," else "") }
+    yield("]")
+}
+/** The channels of [channelLines], or of the one line they were until 1.5.1. None where there are more than [most]: the rest aren't read. */
+internal fun channelsIn(lines: Sequence<String>, most: Int = Int.MAX_VALUE): List<Channel> {
+    val out = ArrayList<Channel>()
+    for (l in lines) {
+        val t = l.trim().removeSuffix(",")
+        when {
+            t.isEmpty() || t == "[" || t == "]" -> continue
+            t.startsWith("[") -> out += liveJson.decodeFromString<List<Channel>>(t)
+            else -> out += liveJson.decodeFromString(Channel.serializer(), t)
+        }
+        if (out.size > most) return emptyList()
+    }
+    return out
+}
 
 private val channelAddress = Regex("^(https?|rtmp|rtsp|udp)://.+", RegexOption.IGNORE_CASE)
 
@@ -128,7 +170,7 @@ private val channelAddress = Regex("^(https?|rtmp|rtsp|udp)://.+", RegexOption.I
  */
 fun parseM3u(text: String, feed: String, from: String): List<Channel> {
     val out = ArrayList<Channel>()
-    var name: String? = null; var logo: String? = null; var group = ""; var id: String? = null; var headers = LinkedHashMap<String, String>()
+    var name: String? = null; var logo: String? = null; var group = ""; var id: String? = null; var number: String? = null; var headers = LinkedHashMap<String, String>()
     var keyKind: String? = null; var license: String? = null; var manifest: String? = null
     val attr = Regex("([A-Za-z0-9_-]+)=\"([^\"]*)\"")
     for (raw in text.lineSequence()) {
@@ -145,6 +187,7 @@ fun parseM3u(text: String, feed: String, from: String): List<Channel> {
                 logo = attrs["tvg-logo"]?.takeIf { it.startsWith("http") }
                 group = attrs["group-title"]?.substringBefore(';')?.trim().orEmpty()
                 id = attrs["tvg-id"]?.takeIf { it.isNotBlank() }
+                number = (attrs["tvg-chno"] ?: attrs["channel-number"])?.takeIf { it.isNotBlank() }
                 attrs["http-referrer"]?.let { headers["Referer"] = it }; attrs["http-user-agent"]?.let { headers["User-Agent"] = it }
             }
             line.startsWith("#EXTGRP:", true) -> if (group.isEmpty()) group = line.substringAfter(':').trim()
@@ -171,9 +214,9 @@ fun parseM3u(text: String, feed: String, from: String): List<Channel> {
                     val referer = headers.remove("Referer")
                     val kind = when (manifest) { "mpd", "dash" -> "DASH".takeIf { streamKindOf(url) != "DASH" }; "hls" -> "M3U8".takeIf { streamKindOf(url) != "M3U8" }; else -> null } ?: liveKind(url)
                     val t = Title(name?.ifBlank { null } ?: nameOfAddress(url), directData(url, referer, headers.toMap(), kind, keys = kodiKeys(keyKind, license), license = kodiLicense(keyKind, license)), LIVE, logo, null, "Live")
-                    out += Channel(t, group.takeIf { !it.equals("undefined", true) }.orEmpty(), feed, from, id)
+                    out += Channel(t, group.takeIf { !it.equals("undefined", true) }.orEmpty(), feed, from, id, number)
                 }
-                name = null; logo = null; group = ""; id = null; headers = LinkedHashMap(); keyKind = null; license = null; manifest = null
+                name = null; logo = null; group = ""; id = null; number = null; headers = LinkedHashMap(); keyKind = null; license = null; manifest = null
             }
         }
     }
@@ -303,7 +346,7 @@ class LiveTv(private val store: Store) {
     private var rowJob: Job? = null
 
     /** The person's Jellyfin and Emby servers: their Live TV's channels come by themselves. */
-    val servers get() = store.saved.servers.filter { it.kind == ServerKind.Jellyfin || it.kind == ServerKind.Emby }
+    val servers get() = store.servers.filter { it.kind == ServerKind.Jellyfin || it.kind == ServerKind.Emby }
     /** Each playlist, source and server, by key, with its name. */
     val feeds get() = store.saved.playlists.map { it.url to it.name } + store.liveSources.map { it.id to it.name } + servers.map { it.sourceId to it.shown }
     /** Whether there are channels to show: a server counts once it has some. */
@@ -372,6 +415,47 @@ class LiveTv(private val store: Store) {
         if (out.any { it in store.saved.liveKept }) store.keepLive { it - out }
         remember(channels, with)
     }
+    /** When each feed's channels last came, since the app started. */
+    private val cameAt = HashMap<String, Long>()
+    /** Whether the address of [c] has run out: by what it says, else an hour after its list came, where what it plays is in it. */
+    internal fun isWorn(c: Channel): Boolean {
+        if (c.title.source != LIVE && (!holdsData(c.title.url) || store.liveSources.none { it.id == c.feed })) return false
+        val now = store.platform.now()
+        runsOutAt(c.title.url)?.let { return it <= now }
+        return c.title.source != LIVE && now - (cameAt[c.feed] ?: return true) !in 0 until DATA_LASTS
+    }
+    /**
+     * [c] as its list has it now, where its address has run out (Neko Daioh, Discord: "Jio Tv +" puts a six hours' cookie in each
+     * channel's address, so a favourite played on the day it was made and never again, while the same channel played from Live TV's
+     * page). Its feed is asked, and every channel here and kept from it goes to its new address with it. As it was where that can't be had.
+     */
+    suspend fun fresh(c: Channel): Channel {
+        if (!isWorn(c)) return c
+        val all = try {
+            withTimeout(FRESH_WAIT) { store.saved.playlists.firstOrNull { it.url == c.feed }?.let { channelsOf(it) } ?: store.liveSources.firstOrNull { it.id == c.feed }?.let { channelsOf(it) } }
+        } catch (_: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        if (all.isNullOrEmpty()) return c
+        cameAt[c.feed] = store.platform.now()
+        val had = channels
+        val (now, by) = withContext(Dispatchers.Default) { val by = all.groupBy { it.title.name }; had.map { if (it.feed == c.feed) sameNow(it, by) ?: it else it } to by }
+        // Not over a list that came meanwhile.
+        if (channels === had) channels = now
+        movedToNew(all)
+        return sameNow(c, by) ?: c
+    }
+    /** What is kept (Favourites, the person's groups, a guide chosen) of channels that come at a new address in [all] is kept at that one. */
+    private fun movedToNew(all: List<Channel>) {
+        val p = store.prefs; val had = store.saved.liveKept
+        val mine = p.livePinned.toHashSet().apply { p.liveGroups.forEach { addAll(it.keys) } }
+        val here = all.mapTo(HashSet()) { it.title.key }
+        val lost = had.filterKeys { it in mine && it !in here }.values; if (lost.isEmpty()) return
+        val names = lost.mapTo(HashSet()) { it.title.name }; val by = all.filter { it.title.name in names }.groupBy { it.title.name }
+        val moved = lost.mapNotNull { c -> sameNow(c, by)?.let { c.title.key to it } }.toMap(); if (moved.isEmpty()) return
+        fun key(k: String) = moved[k]?.title?.key ?: k
+        // Kept before the groups name them, so that Home's row has them all along.
+        store.keepLive { it + moved.values.associateBy { c -> c.title.key } }
+        edit { q -> q.copy(livePinned = q.livePinned.map(::key).distinct(), liveGroups = q.liveGroups.map { it.copy(keys = it.keys.map(::key).distinct()) }, liveGuideOf = q.liveGuideOf.mapKeys { key(it.key) }) }
+    }
     /** The keys of protected channels whose playlist gives only where to ask for them. */
     internal val licenses = LicenseKeys(store.platform)
     /**
@@ -384,8 +468,10 @@ class LiveTv(private val store: Store) {
         suspend fun look(all: List<Channel>) = withContext(Dispatchers.Default) { for (c in all) if (c.title.source == LIVE && c.title.key != t.key && sameChannel(me, c)) found.getOrPut(c.title.key) { c } }
         if (started) look(shown())
         // Only Home's row is here, or what is here has none: the playlists are asked, until one has it.
+        // One that came lately isn't fetched again: a list of 38,000, read whole for each dead channel gone past, slowed the whole app.
         if (found.isEmpty()) for (p in store.saved.playlists.filter { it.url !in store.prefs.liveOff }.sortedByDescending { it.url == me.feed }) {
-            try { look(channelsOf(p)) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+            if (started && store.platform.now() - (cameAt[p.url] ?: 0) in 0 until ALIKE_AGAIN) continue
+            try { val all = channelsOf(p); cameAt[p.url] = store.platform.now(); look(all) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
             if (found.isNotEmpty()) break
         }
         return Streams(found.values.sortedByDescending { it.feed == me.feed }.take(ALIKE_MOST).let { l -> coroutineScope { l.map { c -> async { c to licenses.streams(c.title.url) } }.awaitAll() } }
@@ -514,10 +600,10 @@ class LiveTv(private val store: Store) {
      */
     fun startRow() { if (!started && !rowOnly) { rowOnly = true; loadRow() } }
     /** Another profile is in use: its own favourites and groups, and its row. Where every channel is here, they are its too. */
-    fun turned() {
+    fun turned(/** With other extensions and servers: other feeds. */ others: Boolean = false) {
         if (!started) { rowJob?.cancel(); channels = emptyList(); if (rowOnly) loadRow(); return }
         // A device short of memory fetched only the feeds the one before had on.
-        if (store.platform.lowMemory) load() else if (!loading) { movedToKeys(channels); remember(channels) }
+        if (others || store.platform.lowMemory) load() else if (!loading) { movedToKeys(channels); remember(channels) }
     }
     /** A profile was removed: its row goes. */
     suspend fun dropRow(profile: String) = withContext(Dispatchers.Default) { store.platform.write(rowFile(profile), "") }
@@ -553,7 +639,7 @@ class LiveTv(private val store: Store) {
                 // What it had of a feed that didn't answer is kept.
                 val before = kept?.channels.orEmpty().groupBy { it.feed }
                 for (pl in lists) { if (first >= most && missing.isEmpty()) break; if (pl.url in off) continue; keep(ask { channelsOf(pl) } ?: before[pl.url].orEmpty()) }
-                for (so in sources) { if (first >= most && missing.isEmpty()) break; if (so.id in off) continue; keep(ask { withTimeout(SOURCE_WAIT) { store.liveChannels(so).map { (g, t) -> Channel(t, g, so.id, so.name) } } } ?: before[so.id].orEmpty()) }
+                for (so in sources) { if (first >= most && missing.isEmpty()) break; if (so.id in off) continue; keep(ask { withTimeout(SOURCE_WAIT) { channelsOf(so) } } ?: before[so.id].orEmpty()) }
                 for (se in servers) { if (first >= most && missing.isEmpty()) break; if (se.sourceId in off) continue; keep(ask { withTimeout(SOURCE_WAIT) { (store.library.shelf(se) as? JellyfinShelf)?.liveChannels().orEmpty() } } ?: before[se.sourceId].orEmpty()) }
                 // In the feeds' order, as the row has them when every channel is here.
                 val rank = order.withIndex().associate { it.value to it.index }
@@ -582,8 +668,9 @@ class LiveTv(private val store: Store) {
         job = store.scope.launch {
             // A device short of memory doesn't take back more than it would have kept (a Mi Box 4's of 24,761 channels, from
             // before it kept fewer, filled its memory).
-            if (channels.isEmpty()) channels = withContext(Dispatchers.Default) { store.platform.read("live.json")?.let { runCatching { liveJson.decodeFromString<List<Channel>>(it) }.getOrNull() }.orEmpty() }
-                .let { if (store.platform.lowMemory && it.size > LOW_KEPT) emptyList() else it }
+            if (channels.isEmpty()) channels = withContext(Dispatchers.Default) {
+                try { store.platform.readLines(LIVE_FILE) { channelsIn(it, if (store.platform.lowMemory) LOW_KEPT else Int.MAX_VALUE) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+            }.orEmpty()
             val lists = store.saved.playlists; val sources = store.liveSources; val servers = servers
             if (lists.isEmpty() && sources.isEmpty() && servers.isEmpty()) return@launch
             // A device short of memory fetches them once the app has been up a while: a Mi Box 4 with 190 playlists went down
@@ -611,7 +698,7 @@ class LiveTv(private val store: Store) {
                 val full = tr("This device keeps up to {1} channels", LOW_KEPT)
                 suspend fun take(key: String, name: String, ask: suspend () -> List<Channel>) {
                     if (room <= 0) { by.remove(key); failed[key] = full; show(); return }
-                    try { val got = ask().let { if (it.size > room) it.take(room) else it }; by[key] = got; room -= got.size; failed.remove(key) }
+                    try { val got = ask().let { if (it.size > room) it.take(room) else it }; by[key] = got; room -= got.size; failed.remove(key); cameAt[key] = store.platform.now() }
                     catch (e: CancellationException) { currentCoroutineContext().ensureActive(); failed[key] = tr("Could not load {1}", name) }
                     catch (t: Throwable) { failed[key] = t.message ?: tr("Could not load {1}", name) }
                     show()
@@ -623,7 +710,7 @@ class LiveTv(private val store: Store) {
                 coroutineScope {
                     val off = if (store.platform.lowMemory) store.prefs.liveOff else emptySet()
                     for (p in lists) if (p.url in off) by.remove(p.url) else launch { turn { take(p.url, p.name) { channelsOf(p) } } }
-                    for (s in sources) launch { turn { take(s.id, s.name) { withTimeout(SOURCE_WAIT) { store.liveChannels(s).map { (g, t) -> Channel(t, g, s.id, s.name) } } } } }
+                    for (s in sources) launch { turn { take(s.id, s.name) { withTimeout(SOURCE_WAIT) { channelsOf(s) } } } }
                     // A server's Live TV: one without it (or that can't be reached and never had any) says nothing.
                     for (s in servers) launch { turn {
                         val had = by[s.sourceId].orEmpty().isNotEmpty()
@@ -636,9 +723,15 @@ class LiveTv(private val store: Store) {
                 show(true)
                 val fresh = channels
                 movedToKeys(fresh)
+                movedToNew(fresh)
                 remember(fresh)
-                // Kept for the next start as one text: there, too many for its memory are not kept (they are asked for again).
-                withContext(Dispatchers.Default) { store.platform.write("live.json", if (store.platform.lowMemory && fresh.size > LOW_KEPT) "" else liveJson.encodeToString(fresh)) }
+                // Kept for the next start: on a device short of memory, too many for it are not kept (they are asked for again).
+                // One playlist after another taken in by sync begins this again each time: what it was writing stops there. Not
+                // kept (the disk is full), they are asked for again too: no reason to close the app.
+                withContext(Dispatchers.Default) {
+                    try { store.platform.writeLines(LIVE_FILE, if (store.platform.lowMemory && fresh.size > LOW_KEPT) emptySequence() else channelLines(fresh).onEach { ensureActive() }) }
+                    catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                }
             } finally { loading = false }
             guide.load()
             // Home's row, kept by itself for the next start, with what the guide now has of it.
@@ -675,6 +768,7 @@ class LiveTv(private val store: Store) {
         store.platform.fetch(p.url).let { if (it.isNotBlank()) return it }
         return store.platform.send(p.url, mapOf("User-Agent" to PLAYLIST_AGENT), null).takeIf { it.ok }?.text?.takeIf { it.isNotBlank() } ?: throw EngineError(tr("Could not load {1}", p.name))
     }
+    private suspend fun channelsOf(s: Source): List<Channel> = store.liveChannels(s).map { (g, t) -> Channel(t, g, s.id, s.name) }
     private suspend fun channelsOf(p: Playlist): List<Channel> {
         val text = if (p.kept) store.platform.read(p.url.removePrefix(KEPT)) ?: throw EngineError(tr("That isn't a playlist")) else fetched(p)
         listGuides[p.url] = m3uGuides(text)
@@ -713,12 +807,14 @@ class LiveTv(private val store: Store) {
         if (p.kept) store.scope.launch { runCatching { store.platform.write(p.url.removePrefix(KEPT), "") } }
     }
 
-    /** What a channel does: it plays. A source's (an extension's, an add-on's) is asked for first ([Screen.Opening]). */
-    fun open(c: Channel, nav: Nav) {
-        val t = c.title
-        if (c.plays) nav.push(Screen.Play(t, listOf(Episode(t.name, null, null, t.url, null, null, null)), 0, 0))
-        else nav.push(Screen.Opening(t))
+    /** What a channel does: it plays. A source's (an extension's, an add-on's), and one whose address has run out ([fresh]), is asked for first ([Screen.Opening]). */
+    fun open(c: Channel, nav: Nav, /** Those it is among there, for a remote to go on through ([Surf]). */ among: List<Channel> = emptyList()) {
+        openedAmong = among
+        if (c.plays && !isWorn(c)) nav.push(plain(c)) else nav.push(Screen.Opening(c.title, channel = c))
     }
+    internal var openedAmong: List<Channel> = emptyList(); private set
+    /** A playlist's channel, playing. */
+    internal fun plain(c: Channel) = c.title.let { t -> Screen.Play(t, listOf(Episode(t.name, null, null, t.url, null, null, null)), 0, 0) }
 
     /** Held on Live TV's page: played, in Favourites or out, put in the person's groups. (Home's row is arranged where it is.) */
     fun held(c: Channel, nav: Nav) {
@@ -771,6 +867,9 @@ fun OpeningScreen(s: Screen.Opening, nav: Nav) {
     val here = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { here.take() }
     LaunchedEffect(s) {
+        val c = s.channel?.let { store.live.fresh(it) }
+        if (c != null && c.plays) { nav.replace(s, store.live.plain(c)); return@LaunchedEffect }
+        val t = c?.title ?: s.title
         val next = try { val d = store.known(t) ?: store.details(t); (if (s.film) filmPlay(store, t, d) else channelPlay(t, d)) ?: Screen.DetailsOf(t).also { it.details = d } }
             catch (e: CancellationException) { throw e }
             catch (e: Throwable) { store.checkClock(); Screen.DetailsOf(t).also { it.failed = e.message ?: tr("Could not open this title") } }
@@ -872,7 +971,7 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null, onFocus: ((Channe
                 val look = arranged(arr, c.title.key, row)
                 Box(look) {
                     ChannelTile(c, size, if (i == 0 && first != null && moving == null) Modifier.focusRequester(first) else Modifier, ring = me, onFocus = onFocus?.let { f -> { f(c) } },
-                        onLong = { arr.hold(c.title.key) }) { if (moving == null) live.open(c, nav) else if (me) done() else arr.moving = c.title.key }
+                        onLong = { arr.hold(c.title.key) }) { if (moving == null) live.open(c, nav, row) else if (me) done() else arr.moving = c.title.key }
                     // Over it: the arrows that move it, beside it as a television's home has them.
                     ArrangeArrows(arr, c.title.key, -(14.dp))
                 }
@@ -973,7 +1072,7 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
                 items(shown.size, key = { shown[it].feed + "|" + shown[it].title.key }, contentType = { 0 }) { i ->
                     val c = shown[i]
                     // As wide as its column: the columns are at least [size], and a tile of [size] in a wider one left a gap beside it.
-                    BoxWithConstraints { ChannelTile(c, maxWidth, pinned = c.title.key in store.prefs.livePinned, onFocus = { lit = i }, onLong = { live.held(c, nav) }, from = if (page?.gone?.contains(c.title.key) == true) tr("Not in its playlist now") else if (mixed) names[c.feed] ?: live.nameOf(c.feed, c.from) else null) { live.open(c, nav) } }
+                    BoxWithConstraints { ChannelTile(c, maxWidth, pinned = c.title.key in store.prefs.livePinned, onFocus = { lit = i }, onLong = { live.held(c, nav) }, from = if (page?.gone?.contains(c.title.key) == true) tr("Not in its playlist now") else if (mixed) names[c.feed] ?: live.nameOf(c.feed, c.from) else null) { live.open(c, nav, if (query.isEmpty()) shown else emptyList()) } }
                 }
             } }
         }

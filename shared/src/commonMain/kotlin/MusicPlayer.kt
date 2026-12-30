@@ -48,6 +48,21 @@ interface AudioOut {
     fun volume(v: Float) {}
     /** How fast it plays, the voice's pitch kept: 1 as it is (an audiobook's 1.5). */
     fun speed(x: Float) {}
+    /** What the sound playing is, where the player says; null until it is known. */
+    val sound: SoundIs? get() = null
+}
+
+/** A sound's kind (as FFmpeg or Android names it), bits and samples a second; 0 where not known. */
+@Immutable data class SoundIs(val codec: String, val bits: Int = 0, val hz: Int = 0) {
+    /** "MP3 · 320 kbps", "FLAC · 44.1 kHz". */
+    fun said(both: Boolean = false): String {
+        val c = codec.lowercase().substringAfterLast('/')
+        val name = when { "flac" in c -> "FLAC"; "alac" in c -> "ALAC"; c.startsWith("pcm") || c == "raw" || "wav" in c -> "WAV"; "opus" in c -> "Opus"; "vorbis" in c -> "Vorbis"; "mp4a" in c || "aac" in c -> "AAC"; "mp3" in c || "mpeg" in c -> "MP3"; "eac3" in c -> "E-AC-3"; "ac3" in c -> "AC-3"; else -> c.uppercase() }
+        val whole = name == "FLAC" || name == "ALAC" || name == "WAV"
+        val rate = if (hz <= 0) null else (hz / 100).let { "${it / 10}" + (if (it % 10 == 0) "" else ".${it % 10}") + " kHz" }
+        val flow = if (bits <= 0) null else "${(bits + 500) / 1000} kbps"
+        return listOfNotNull(name, flow.takeIf { !whole }, rate.takeIf { whole || both || flow == null }).joinToString(" · ")
+    }
 }
 
 @Serializable enum class Repeat(val word: String) { Off("Repeat off"), All("Repeat all"), One("Repeat one"); val label get() = tr(word) }
@@ -92,7 +107,14 @@ class MusicQueue(private val random: kotlin.random.Random = kotlin.random.Random
         val s = songs.removeAt(i); before = before?.let { b -> b.toMutableList().also { it.remove(s) } }
         return when { i < at -> { at--; false }; i == at -> { if (at >= songs.size) at = songs.size - 1; true }; else -> false }
     }
-    fun clearAfter() { while (songs.size > at + 1) songs.removeAt(songs.size - 1) }
+    /** What follows the one playing, put in the order of [list]; one that isn't in it any more is left at the end, one gone since isn't brought back. */
+    fun arrangeAfter(list: List<Song>) {
+        val rest = songs.drop(at + 1).toMutableList()
+        val now = list.mapNotNull { s -> rest.indexOfFirst { it.key == s.key }.takeIf { it >= 0 }?.let { rest.removeAt(it) } } + rest
+        for ((i, s) in now.withIndex()) if (songs[at + 1 + i] != s) songs[at + 1 + i] = s
+    }
+    /** Takes away what follows the one playing: not brought back by shuffling off either. */
+    fun clearAfter() { while (songs.size > at + 1) songs.removeAt(songs.size - 1); before = before?.let { songs.toList() } }
     fun shuffle(on: Boolean) {
         if (on == shuffled) return
         val now = now
@@ -133,6 +155,7 @@ class MusicPlayer(
     private val notice: (String) -> Unit,
     /** What plays, each time it is told to the system; null once it stops. */
     private val told: (NowPlaying?) -> Unit = {},
+    private val clock: () -> Long = { 0L },
 ) {
     val queue = MusicQueue()
     var playing by mutableStateOf(false); private set
@@ -146,11 +169,25 @@ class MusicPlayer(
     var rateOf: (Song) -> Float = { 1f }
     /** The one playing is the last before a pause (an audiobook's sleep timer, at the end of its part): nothing follows it. */
     var holdAfter by mutableStateOf(false)
+    /** When the sleep timer pauses it (the device's clock); null for none. At the end of what plays is [holdAfter]. */
+    var sleepAt by mutableStateOf<Long?>(null); private set
+    /** Pauses after [minutes], or at the end of what plays (0); null for no timer. */
+    fun sleep(minutes: Int?) { sleepAt = if (minutes == null || minutes == 0) null else clock() + minutes * 60_000L; hold(minutes == 0) }
+    /** What the sound is: as it is first told of each song, not each moment's bits. */
+    var sound by mutableStateOf<SoundIs?>(null); private set
+    /** 0 to 1, of this player alone. */
+    var volume by mutableFloatStateOf(1f); private set
+    fun volume(v: Float) { volume = v.coerceIn(0f, 1f); audio?.volume(volume) }
     /** Told before it stops, while what played and where are still known (an audiobook keeps its place). */
     var stopping: () -> Unit = {}
     /** Paused at the end of one (held after it): the next is to be started, not played on. */
     private var due = false
     val now get() = queue.now
+    /**
+     * The song chosen is still being looked for (or wasn't found): the sound has only the one before it, which is silent
+     * and has no more say. What is pressed meanwhile is for the one coming.
+     */
+    private var coming = false
 
     private var job: Job? = null
     private var ticker: Job? = null
@@ -159,9 +196,9 @@ class MusicPlayer(
     private val audio: AudioOut? by lazy { out()?.also { it.events = events } }
 
     private val events = object : AudioEvents {
-        override fun ended() { scope.launch { onEnd() } }
-        override fun followed() { scope.launch { onFollowed() } }
-        override fun failed(why: String?) { scope.launch { onFailed(why) } }
+        override fun ended() { scope.launch { if (!coming) onEnd() } }
+        override fun followed() { scope.launch { if (!coming) onFollowed() } }
+        override fun failed(why: String?) { scope.launch { if (!coming) onFailed(why) } }
         override fun remote(r: Remote) { scope.launch { when (r) {
             Remote.Play -> resume(); Remote.Pause -> pause(); Remote.Toggle -> toggle(); Remote.Stop -> stop()
             Remote.Next -> next(); Remote.Previous -> previous(); is Remote.SeekTo -> seek(r.ms)
@@ -189,6 +226,8 @@ class MusicPlayer(
     fun playNext(list: List<Song>) { val was = queue.at; queue.playNext(list); if (was < 0) start(queue.at, 0) else ready() }
     fun add(list: List<Song>) { val was = queue.at; queue.add(list); if (was < 0) start(queue.at, 0) else ready() }
     fun move(from: Int, to: Int) { queue.move(from, to); ready() }
+    fun arrangeAfter(list: List<Song>) { queue.arrangeAfter(list); ready() }
+    fun clearAfter() { queue.clearAfter(); ready() }
     fun remove(i: Int) { if (queue.remove(i)) { if (queue.now != null) start(queue.at, 0) else stop() } else ready() }
     fun shuffle(on: Boolean = !queue.shuffled) { queue.shuffle(on); ready() }
     fun repeat(r: Repeat = Repeat.entries[(queue.repeat.ordinal + 1) % Repeat.entries.size]) { queue.repeat = r; ready() }
@@ -197,15 +236,15 @@ class MusicPlayer(
     fun replace(old: Song, new: Song) { queue.songs.indices.filter { queue.songs[it].key == old.key }.forEach { queue.songs[it] = new }; tell() }
 
     fun toggle() { if (playing) pause() else resume() }
-    fun pause() { audio?.pause(); playing = false; tell() }
-    fun resume() { if (queue.now == null) return; if (due) { due = false; start(queue.at, positionMs); return }; if (audio == null || failed != null && job?.isActive != true) { start(queue.at, positionMs); return }; audio?.play(); playing = true; tell() }
-    fun seek(ms: Long) { if (now?.live == true) return; if (!due) audio?.seek(ms.coerceAtLeast(0)); positionMs = ms.coerceAtLeast(0); tell() }
+    fun pause() { if (!coming) audio?.pause(); playing = false; tell() }
+    fun resume() { if (queue.now == null) return; if (due) { due = false; start(queue.at, positionMs); return }; if (audio == null || (coming || failed != null) && job?.isActive != true) { start(queue.at, positionMs); return }; if (!coming) audio?.play(); playing = true; tell() }
+    fun seek(ms: Long) { if (now?.live == true) return; if (!due && !coming) audio?.seek(ms.coerceAtLeast(0)); positionMs = ms.coerceAtLeast(0); tell() }
     fun next() { queue.nextIndex(true)?.let { start(it, 0) } ?: stop() }
     /** Back to its start where it has played a while, else the one before. */
     fun previous() { if (positionMs > 3_000 && now?.live != true) seek(0) else start(queue.previousIndex(), 0) }
     fun stop() {
         if (queue.now != null) stopping()
-        due = false; holdAfter = false
+        due = false; holdAfter = false; sleepAt = null; coming = false; sound = null
         job?.cancel(); ticker?.cancel(); audio?.stop(); audio?.show(null); told(null)
         playing = false; buffering = false; positionMs = 0; queue.set(emptyList(), 0, false); open = false
     }
@@ -218,13 +257,19 @@ class MusicPlayer(
     private fun start(i: Int, startMs: Long) {
         queue.go(i)
         val s = queue.now ?: return
-        job?.cancel(); following = null; due = false
-        failed = null; positionMs = startMs; durationMs = s.ms; buffering = true; playing = true
+        job?.cancel(); following = null; due = false; counting?.cancel()
+        sound = null; failed = null; positionMs = startMs; durationMs = s.ms; buffering = true; playing = true
         val a = audio ?: run { failed = tr("Music can't be played on this device yet"); playing = false; buffering = false; return }
+        // Quiet at once: finding the next one may take seconds, and what is shown is what is heard.
+        coming = true; a.follow(null, null); a.pause()
         job = scope.launch {
             val st = try { streamOf(s) } catch (e: CancellationException) { throw e } catch (e: Throwable) { onFailed(e.message); return@launch } ?: return@launch
-            a.open(st, startMs, s.live, about(s, startMs, true))
-            a.speed(rateOf(s))
+            // From where it was sought to meanwhile, and paused where it was paused.
+            val at = positionMs
+            coming = false
+            a.open(st, at, s.live, about(s, at, playing))
+            if (!playing) a.pause()
+            a.speed(rateOf(s)); if (volume != 1f) a.volume(volume)
             onStarted(s)
             if (s.live) runCatching { source(s.source)?.played(s) }
             ready()
@@ -249,7 +294,7 @@ class MusicPlayer(
 
     private fun onFollowed() {
         val n = following ?: queue.nextIndex(false) ?: return
-        queue.go(n); fails = 0
+        queue.go(n); fails = 0; sound = null
         positionMs = 0; durationMs = queue.now?.ms ?: 0
         queue.now?.let { s -> audio?.speed(rateOf(s)); onStarted(s); counted(s) }
         ready()
@@ -281,13 +326,16 @@ class MusicPlayer(
             var told = 0L
             while (isActive && queue.now != null) {
                 // Waiting at the next one's start: the one that ended says nothing of it.
-                audio?.takeIf { !due }?.let { a ->
+                audio?.takeIf { !due && !coming }?.let { a ->
                     positionMs = a.positionMs; a.durationMs.takeIf { it > 0 }?.let { durationMs = it }
                     buffering = a.buffering
                     // Paused or played elsewhere (a notification, headphones) shows here; not while it loads.
                     if (!a.buffering && job?.isActive != true || a.playing) playing = a.playing
                     if (a.playing) fails = 0
+                    // Once it has played a moment: at first it may still say the one before.
+                    if (sound == null && a.playing && positionMs in 2_000..Long.MAX_VALUE) sound = a.sound
                 }
+                sleepAt?.let { if (clock() >= it) { sleepAt = null; pause() } }
                 // Now and then, so the lock screen's line stays where it is.
                 if (playing && ++told % 20 == 0L) tell()
                 delay(250)

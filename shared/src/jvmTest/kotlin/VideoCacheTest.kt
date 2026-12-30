@@ -80,8 +80,43 @@ class VideoCacheTest {
     }
     @Test fun onlyWhatIsSaidToBe() = run {
         val c = cache(); c.belongs("http://a/v.mp4", "a"); assertEquals("a", c.ownerOf("http://a/v.mp4")); assertNull(c.ownerOf("http://b/v.mp4"))
-        // Opened from a private space after: no longer.
+        // Not to be kept after all: no longer.
         c.belongs("http://a/v.mp4", null); assertNull(c.ownerOf("http://a/v.mp4"))
+    }
+    /** A private space's: kept while it is open, half watched too, and gone as it locks; the profile's stays. */
+    @Test fun hiddenGoesAsItLocks() = run {
+        val c = cache().started(); val h = c.hiddenOwner("a"); assertNotEquals("a", h); assertNotEquals(h, cache().hiddenOwner("a"))
+        c.belongsHidden("http://a/v.mp4", h); assertEquals(h, c.ownerOf("http://a/v.mp4")); until("written down first") { disk.list == setOf(h) }
+        c.open(h); disk.kept[h] = clock; disk.kept["b"] = clock; c.letGo(h, false)
+        c.open("b"); c.letGo("b", false); delay(200); assertTrue(h in disk.kept, "half watched, it stays while the space is open")
+        c.forgetHidden(); assertNull(c.ownerOf("http://a/v.mp4")); until("gone") { h !in disk.kept }
+        disk.kept[h] = clock; until("a late piece too") { h !in disk.kept }
+        until("nothing is left to delete") { disk.list.isEmpty() }; assertTrue("b" in disk.kept)
+    }
+    @Test fun hiddenGoesUnderItsPlayer() = run {
+        val c = cache().started(); val h = c.hiddenOwner("a"); c.belongsHidden("http://a/v.mp4", h); c.open(h); disk.kept[h] = clock
+        c.forgetHidden(); until("gone though a player still has it") { h !in disk.kept }
+        disk.kept[h] = clock; c.letGo(h, false); until("and what that wrote since") { h !in disk.kept }
+    }
+    @Test fun hiddenFinishedGoes() = run {
+        val c = cache().started(); val h = c.hiddenOwner("a"); c.belongsHidden("http://a/v.mp4", h); c.open(h); disk.kept[h] = clock
+        c.ended(h); until("ended, it is gone with the space still open") { h !in disk.kept }; c.letGo(h, true)
+    }
+    @Test fun hiddenLeftOpenGoesAtTheNextStart() = run {
+        val run1 = CoroutineScope(SupervisorJob() + main); val c = cache(run1).started(); val h = c.hiddenOwner("a")
+        c.belongsHidden("http://a/v.mp4", h); c.open(h); disk.kept[h] = clock; until("written down") { h in disk.list }; run1.cancel()
+        cache().started(); assertTrue(h !in disk.kept)
+    }
+    /** The store's own: a space's video is kept under a name of its own, and locking deletes it. */
+    @Test fun spaceKeepsUntilLocked() = run {
+        fun dir() = java.io.File.createTempFile("video", "").let { it.delete(); it.mkdirs(); it }
+        val real = DesktopPlatform(dir(), dir(), scope); val c = cache().started()
+        val s = Store(object : Platform by real { override val videoCache get() = c }, scope)
+        val t = Title("T", "/t", "S", type = "TvSeries"); val url = "https://cdn.example/v.m3u8"; val st = Stream("A", url, 720, "VIDEO", emptyMap(), false)
+        assertTrue(s.openSpace("hunter22", again = true)); s.cached(t, "/e1", st)
+        val h = assertNotNull(c.ownerOf(url)); assertNotEquals(videoOwner(t, "/e1"), h); disk.kept[h] = clock; disk.kept["b"] = clock
+        s.lockSpace(); assertNull(s.space); until("gone") { h !in disk.kept }; assertTrue("b" in disk.kept)
+        s.cached(t, "/e1", st); assertEquals(videoOwner(t, "/e1"), c.ownerOf(url))
     }
     @Test fun localServersOnlyThisRun() {
         val far = "http://cdn.example/1.ts"; val near = "http://127.0.0.1:41233/s/1.ts"

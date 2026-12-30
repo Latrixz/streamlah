@@ -24,6 +24,8 @@ class AddBoxTest {
         "https://tv.example/list.m3u" to "#EXTM3U\n#EXTINF:-1,One\nhttps://tv.example/one.m3u8\n",
         "https://dir.example/lists.json" to """{"lists":[{"kind":"cloudstream","url":"https://cs.example/repo.json"},{"kind":"stremio","url":"https://tor.example/manifest.json"}]}""",
         "https://cutt.ly/mydir" to """{"lists":[{"kind":"cloudstream","url":"https://cs.example/repo.json"}]}""",
+        "https://github.com/mornyeapp/Mornye-Extension" to "<html>A repository</html>",
+        "https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry.json" to """{"version":1,"extensions":[{"id":"soundcloud","display_name":"SoundCloud","version":"1.0.16","download_url":"https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/extensions/soundcloud.sflx","category":"download"}]}""",
         "https://github.com/someone/lists" to "<html>A repository</html>",
         "https://box.example/tv" to """//x
             {"sites":[{"key":"a","name":"甲","type":1,"api":"https://a.example/api.php/provide/vod/"}],}""",
@@ -44,6 +46,12 @@ class AddBoxTest {
         return Store(p, scope).also { runBlocking { it.start().join() } }
     }
 
+    /** Mornye's repository, by its page on GitHub, is its list of music sources. */
+    @Test fun mornyesRepository() {
+        val l = assertIs<LinkIs.OfMusic>(runBlocking { store().whatIs("https://github.com/mornyeapp/Mornye-Extension") })
+        assertEquals("Mornye", l.list.name); assertEquals(listOf("SoundCloud"), l.list.sources.map { it.name }); assertFalse(l.had)
+    }
+
     @Test fun aListIsReadNotKept() {
         val s = store()
         val f = assertIs<LinkIs.OfList>(runBlocking { s.whatIs("https://cs.example/repo.json") })
@@ -55,6 +63,14 @@ class AddBoxTest {
         assertEquals(listOf("Kisskh", "AnimeKai"), s.offeredOf(f.repo).map { it.name })
         // Without its scheme, as people paste it.
         assertIs<LinkIs.OfList>(runBlocking { s.whatIs("cs.example/repo.json") })
+    }
+
+    /** Kotatsu plugins of a form that can't be opened: said so (not "not a list"), however they are added. */
+    @Test fun kotatsuPluginsNotOpened() {
+        val s = store(); val redo = "https://kotatsu-83g.pages.dev/kotatsu/kotatsu-parsers-redo.json"
+        val f = assertIs<LinkIs.Unopened>(runBlocking { s.whatIs(redo) }); assertTrue(f.alike); assertEquals(Takes.Kotatsu, takesOf(f))
+        assertFalse(assertIs<LinkIs.Unopened>(runBlocking { s.whatIs("https://github.com/skepsun/kototoro-parsers") }).alike)
+        assertFalse(runBlocking { s.addRepo(redo).await() }); assertTrue(s.notice.orEmpty().startsWith("Streamlah can't open this kind of Kotatsu plugin yet."), s.notice)
     }
 
     @Test fun aLinkNamingExtensionsTicksThem() {

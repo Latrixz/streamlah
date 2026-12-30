@@ -51,7 +51,7 @@ fun PlayerLayer(nav: Nav, wide: Boolean) {
     remember(s) { if (s.whose == null) s.whose = store.whose }
     // Time goes to the right, whatever is read.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        key(s) { BoxWithConstraints(Modifier.fillMaxSize()) {
+        Surfing(s, nav, whole = !mini) { key(s) { BoxWithConstraints(Modifier.fillMaxSize()) {
             val d = LocalDensity.current
             val safe = WindowInsets.safeDrawing
             // Clear of the system's bars, the tabs on a phone and the rail beside them elsewhere (on the right where words go from the right).
@@ -117,7 +117,7 @@ fun PlayerLayer(nav: Nav, wide: Boolean) {
                 .size(with(d) { wPx.toDp() }, with(d) { hPx.toDp() }).shadow(18.dp, round).clip(round).background(Color.Black).testTag("mini video")) {
                 PlayerScreen(s, nav, if (mini) moves else null)
             }
-        } }
+        } } }
     }
 }
 

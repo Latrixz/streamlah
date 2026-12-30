@@ -70,12 +70,65 @@ class Anime4KTest {
         }
     }
 
+    /** What is drawn at the end is one pass, straight into what is shown: at twice the size that is most of the work of a weak chip. */
+    @Test fun lastPassesAsOne() {
+        for (u in all.filter { it.mode != Upscale.Off }) for ((w, h) in listOf(640 to 360, 1280 to 720, 1920 to 1080)) for ((ow, oh) in listOf(1280 to 720, 1920 to 1080, 3840 to 2160)) {
+            val ps = passes(u); val p = MpvHooks.plan(ps, w, h, ow, oh)
+            // The clamp reads what came before only at its own pixel, so it goes with it, unless that was a change of size.
+            val prev = p.steps[p.steps.size - 2]; val same = prev.w == p.w && prev.h == p.h
+            assertEquals(if (same) 2 else 1, p.last, "${u.word()} $w to $ow"); assertEquals(p.steps.size, p.before.size + p.last)
+            // Nothing the last ones read is left undrawn.
+            val drawn = p.before.map { it.out }.toSet() + 0
+            p.steps.takeLast(p.last).forEachIndexed { i, s -> for ((n, slot) in s.reads) assertTrue(slot in drawn || i == 1 && slot == prev.out, "$n of ${u.word()}") }
+            val g = MpvHooks.glesLast(ps, p)
+            assertEquals(p.last, Regex("made = s\\d_hook\\(\\);").findAll(g).count())
+        }
+        // One that looks around itself isn't.
+        val around = MpvHooks.parse("//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return HOOKED_tex(HOOKED_pos); }\n//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return HOOKED_texOff(vec2(1.0, 0.0)); }\n")
+        assertEquals(1, MpvHooks.plan(around, 640, 360, 640, 360).last)
+    }
+
+    /** A network's pass reads each neighbour once. */
+    @Test fun readsOnce() {
+        val conv = passes(fast)[4]; assertEquals(18, Regex("go_\\d\\(-?\\d").findAll(conv.body).count())
+        val g = MpvHooks.gles(conv)
+        assertEquals(9, Regex("= conv2d_tf_near\\(").findAll(g).count()); assertTrue(!Regex("go_\\d\\(-?\\d").containsMatchIn(g))
+        assertTrue("precision mediump float;" in g && "uniform highp vec2 conv2d_tf_size;" in g && "in highp vec2 at;" in g)
+    }
+
+    /** 1080p on a phone of 720p: every pass draws the pixels there are to see, no more; a video that fits is left alone. */
+    @Test fun noLargerThanItIsShown() {
+        val ps = MpvHooks.parse(MpvHooks.SHOWN_FIRST) + passes(fast)
+        val p = MpvHooks.plan(ps, 1920, 1080, 1280, 720)
+        assertEquals(1280 to 720, p.w to p.h); assertTrue(p.steps.all { it.w == 1280 && it.h == 720 }); assertEquals(1 + 3 + 4, p.steps.size)
+        assertEquals(12, MpvHooks.plan(ps, 960, 540, 1920, 1080).steps.size); assertEquals(7, MpvHooks.plan(ps, 1920, 1080, 1920, 1080).steps.size)
+    }
+
+    /** Lightest: one small network over no more than 540 lines, and the whole video kept under what it adds. */
+    @Test fun least() {
+        for (m in Upscale.entries.filter { it != Upscale.Off }) {
+            val u = Upscaling(m, least = true); val ps = MpvHooks.parse(MpvHooks.LEAST_FIRST) + passes(u) + MpvHooks.parse(MpvHooks.LEAST_LAST)
+            fun plan(w: Int, h: Int, ow: Int, oh: Int) = MpvHooks.plan(ps, w, h, ow, oh)
+            fun work(p: MpvHooks.Plan) = p.before.sumOf { it.w * it.h } + p.w * p.h
+            for ((w, h) in listOf(1280 to 720, 1920 to 1080)) for ((ow, oh) in listOf(1280 to 720, 1920 to 1080, 2560 to 1440)) {
+                val p = plan(w, h, ow, oh); val small = if (oh == 720) 640 to 360 else 960 to 540
+                assertEquals(small.first * 2 to small.second * 2, p.w to p.h, "$w on $ow"); assertTrue(p.before.all { it.w to it.h == small }); assertEquals(5, p.before.size); assertEquals(2, p.last)
+                // The whole video, not the small one, is what is added to.
+                assertEquals(0, p.steps.last().reads.first { it.first == "SLWHOLE" }.second)
+            }
+            // Small already: seen as it is, what is added to it the same as without.
+            assertEquals(1280 to 720, plan(640, 360, 1920, 1080).let { it.w to it.h }); assertEquals(4, plan(640, 360, 1920, 1080).before.size)
+            // 1080p on a 1080p screen, which was the most work: a third or less of Fast's.
+            if (m != Upscale.C) { val f = MpvHooks.plan(passes(Upscaling(m)), 1920, 1080, 1920, 1080); assertTrue(work(plan(1920, 1080, 1920, 1080)) * 5 < work(f) * 2, "${work(f)}") }
+        }
+    }
+
     @Test fun animeOnly() {
         assertTrue(Anime4K.drawnOver("Anime")); assertTrue(Anime4K.drawnOver("Cartoon")); assertTrue(!Anime4K.drawnOver("Movie")); assertTrue(!Anime4K.drawnOver(null))
     }
     /** Its mode and the rest are one word, and what was kept before there were modes still says the same. */
     @Test fun keptAsAWord() {
-        for (u in all + Upscaling(Upscale.C, true, 85, false)) assertEquals(u, Upscaling.of(u.word()))
+        for (u in all + Upscaling(Upscale.C, true, 85, false) + Upscaling(Upscale.B, strength = 85, least = true)) assertEquals(u, Upscaling.of(u.word()))
         assertEquals(fast, Upscaling.of("Fast")); assertEquals(quality, Upscaling.of("Quality")); assertEquals(Upscaling(), Upscaling.of("Off")); assertEquals(Upscaling(), Upscaling.of("Later"))
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
         assertEquals(quality, json.decodeFromString<Prefs>("""{"upscale":"Quality"}""").upscale)

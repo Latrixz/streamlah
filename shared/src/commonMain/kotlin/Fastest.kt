@@ -44,11 +44,28 @@ fun isLocal(url: String) = hostOnly(url).let { it == "127.0.0.1" || it == "local
 fun serverOf(s: Stream): String? = if (isLocal(s.url)) "local/" + bareName(s.name) else streamHost(s.url)
 
 /** What the person asked for, as [ranked] goes by it before any stream's size. */
-class RaceFor(val most: Int, val weak: Boolean = false, val wanted: Wanted? = null, val sound: List<String> = emptyList(), val mine: Mine? = null, val host: (String) -> HostRecord? = { null })
+class RaceFor(val most: Int, val weak: Boolean = false, val wanted: Wanted? = null, val sound: List<String> = emptyList(), val mine: Mine? = null, val host: (String) -> HostRecord? = { null },
+              /** The person set the quality to start with ([most] is theirs, not what suits the device). */ val set: Boolean = false)
+
+/**
+ * The least quality that may take over from [now]: its own, where the person set the quality to start with, or [now] is larger than the app
+ * would begin with by itself (picked by hand before, and gone on with). A 4K remux takes longer to open than any 1080p, which took
+ * over each time (a user: "It loads and skips back to some plain 1080p"). 0 where any may, as for what the app chose.
+ */
+fun raceLeast(now: Stream, a: RaceFor): Int = if (a.set || a.most > 0 && now.quality > a.most) now.quality.coerceAtLeast(0) else 0
+/** Whether [s] is of [least] or more; one that doesn't say its size may be, but not 4K, which names say. */
+private fun largeEnough(s: Stream, least: Int) = least <= 0 || s.quality >= least || s.quality <= 0 && least <= 1080
+/** Whether the file size set ([Wanted.size]) lets [s] go before [now]: not a smaller file where the largest was asked for, nor a larger one where the smallest was. */
+private fun sizeFits(s: Stream, now: Stream, size: FileSize?): Boolean {
+    if (size == null || size == FileSize.Auto) return true
+    val was = gigabytesOf(now) ?: return true; val its = gigabytesOf(s) ?: return false
+    return if (size == FileSize.Largest) its >= was else its <= was
+}
 
 /**
  * Which of [streams] may take over from the one at [on], the best first, one of each server before any server's second: none that
- * the person's own order, languages or qualities put behind it, none in a language it doesn't say itself nor the app or [on] does.
+ * the person's own order, languages or qualities put behind it, none in a language it doesn't say itself nor the app or [on] does,
+ * and none smaller than was asked for ([raceLeast], [FileSize]).
  */
 fun racers(streams: List<Stream>, on: Int, out: Set<Int>, a: RaceFor): List<Int> {
     val now = streams.getOrNull(on) ?: return emptyList()
@@ -61,7 +78,8 @@ fun racers(streams: List<Stream>, on: Int, out: Set<Int>, a: RaceFor): List<Int>
         if (serverOf(s)?.let(a.host)?.failing == true) 1 else 0, if (a.weak && isHeavy(s, true)) 1 else 0)
     val mine = place(now)
     fun ahead(p: List<Int>): Boolean { for (i in p.indices) if (p[i] != mine[i]) return p[i] < mine[i]; return true }
-    val may = streams.indices.filter { i -> val s = streams[i]; i != on && i !in out && !s.torrent && s.url.startsWith("http", true) && (a.most <= 0 || s.quality <= a.most) && ahead(place(s)) }
+    val least = raceLeast(now, a)
+    val may = streams.indices.filter { i -> val s = streams[i]; i != on && largeEnough(s, least) && sizeFits(s, now, a.wanted?.size) && i !in out && !s.torrent && s.url.startsWith("http", true) && (a.most <= 0 || s.quality <= a.most) && ahead(place(s)) }
     val seen = hashSetOf(serverOf(now))
     val (new, more) = may.partition { seen.add(serverOf(streams[it])) }
     return new + more

@@ -292,7 +292,7 @@ private fun FolderTile(f: VideoFolder, modifier: Modifier, onLong: () -> Unit, o
     val l = remember(f.id, v.list, v.kept.hidden) { v.inside(f.id) }; val last = l.maxByOrNull { it.at }
     Column(modifier.pressable(14.dp, onLong = onLong, onClick = onClick), Arrangement.spacedBy(3.dp)) {
         Box(Modifier.fillMaxWidth(), Alignment.TopCenter) {
-            Box(Modifier.fillMaxWidth(.68f).height(20.dp).background(Ink.line.copy(alpha = .6f), RoundedCornerShape(12.dp)))
+            Box(Modifier.fillMaxWidth(.68f).height(20.dp).background(Ink.lineAt(.6f), RoundedCornerShape(12.dp)))
             Box(Modifier.padding(top = 5.dp).fillMaxWidth(.84f).height(20.dp).background(Ink.line, RoundedCornerShape(12.dp)))
             Box(Modifier.padding(top = 10.dp).fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(12.dp)).background(blankGround), Alignment.Center) { if (last != null) VideoPicture(last, Modifier.fillMaxSize()) else Icon(Icons.folder, 26.dp, Ink.mute) }
         }

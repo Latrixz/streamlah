@@ -86,6 +86,21 @@ class BannerTest {
         assertEquals(tall, back !in seen, "$seen")
     } }
 
+    /** A manga's or novel's poster is there at once, its source not asked yet (Lims, Discord), and stays while it is up; a film is still waited for. */
+    @Test fun readingAtOnce() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.Unconfined); val store = Store(handheld(scope), scope); store.setPrefs { it.copy(matchNames = false) }
+        for (wide in listOf(false, true)) for (kind in listOf(MangaParts.KIND, NovelParts.KIND)) {
+            val t = Title("Pick Me Up", "https://x/$kind/$wide", "s/p", poster = "https://x/p.jpg", type = kind)
+            val looks = BannerLooks(store, wide) { _, _ -> true }
+            assertFalse(looks.held(t), kind); assertEquals(t.poster, looks.picture(t)); looks.settle(t)
+            knows(store, Details(t, null, "https://x/wide.jpg", emptyList(), null, null, emptyList(), emptyList())); looks.look(t); looks.settle(t)
+            assertEquals(t.poster, looks.picture(t), "changed while it was up")
+            // The next time it comes up: the wide one its source gave.
+            looks.leave(emptySet()); assertEquals("https://x/wide.jpg", looks.picture(t))
+            assertTrue(looks.held(t.copy(url = t.url + "/film", type = "Movie")))
+        }
+    }
+
     /** One picture a slide: never its poster (its name on it) and then another. Its poster where there is nothing else, and then for as long as it is up. */
     @Test fun onePicture() = runBlocking {
         val scope = CoroutineScope(Dispatchers.Unconfined); val store = Store(handheld(scope), scope); store.setPrefs { it.copy(matchNames = false) }

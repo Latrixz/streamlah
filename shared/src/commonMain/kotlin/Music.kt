@@ -36,7 +36,7 @@ data class MusicItem(val kind: MusicKind, val id: String, val name: String, val 
 }
 
 /** A row on Music's home: tracks, or cards. */
-@Immutable data class MusicShelf(val name: String, val tracks: List<Song> = emptyList(), val items: List<MusicItem> = emptyList(), /** Stations: shown round, as a radio's dial. */ val round: Boolean = false)
+@Serializable @Immutable data class MusicShelf(val name: String, val tracks: List<Song> = emptyList(), val items: List<MusicItem> = emptyList(), /** Stations: shown round, as a radio's dial. */ val round: Boolean = false)
 
 @Immutable data class MusicFound(
     val tracks: List<Song> = emptyList(), val albums: List<MusicItem> = emptyList(), val artists: List<MusicItem> = emptyList(),
@@ -47,7 +47,7 @@ data class MusicItem(val kind: MusicKind, val id: String, val name: String, val 
 }
 
 /** An album's, playlist's or list's tracks; an artist's top tracks and their albums. */
-@Immutable data class MusicPage(
+@Serializable @Immutable data class MusicPage(
     val item: MusicItem, val tracks: List<Song>, val about: String? = null, val year: Int? = null,
     val albums: List<MusicItem> = emptyList(), val playlists: List<MusicItem> = emptyList(), /** A bigger picture, for the top of the page. */ val banner: String? = null,
 )
@@ -64,6 +64,12 @@ interface MusicSource {
     /** As tracks and items name it: the same on every device. */
     val id: String
     val name: String
+    /** It lists songs and has no sound of its own: they play from the sources that have them ([SongFinder]). */
+    val catalogue: Boolean get() = false
+    /** Where a catalogue's song is looked for first, the least: the person's own, then the best at having it. */
+    val playsFirst: Int get() = 3
+    /** Whether a link to a song, album or playlist is something to search it for. */
+    val takesLinks: Boolean get() = false
     suspend fun home(): List<MusicShelf>
     suspend fun search(query: String): MusicFound
     suspend fun page(item: MusicItem): MusicPage

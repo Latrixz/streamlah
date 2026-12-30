@@ -19,6 +19,9 @@
     if (!BASE) return s;
     try { return new G.URL(s, BASE).href; } catch (e) { return s; }
   }
+  // What a module calls a title or an episode by, handed back to it later: a place on its site made whole, a bare id ("ustv-abc",
+  // USA TV's) as it is, as Sora hands it back. Made an address, the module knew none of its own channels.
+  function ref(s) { return KIND === 'manga' || !/[\/.?#]/.test(s) ? s : (abs(s) || s); }
 
   // ---------------------------------------------------------------- the host's requests
   // Its headers as a module reads them: by their names as sent (Set-Cookie) and in small letters, and get() as the Fetch standard's.
@@ -103,7 +106,7 @@
       var name = text(x.title) || text(x.name);
       if (!link || !name || seen[link]) return null;
       seen[link] = true;
-      return { name: name, link: KIND === 'manga' ? link : (abs(link) || link), imageUrl: abs(x.image || x.imageURL || x.imageUrl || x.poster || x.cover) };
+      return { name: name, link: ref(link), imageUrl: abs(x.image || x.imageURL || x.imageUrl || x.poster || x.cover) };
     }).filter(Boolean);
   }
   // A page of what was searched for: a manga module may page its search (its second argument), the others give all at once.
@@ -150,14 +153,14 @@
         if (!link) return null;
         var n = number(e.number !== undefined ? e.number : e.chapter);
         return {
-          name: text(e.title) || text(e.name), url: KIND === 'manga' ? link : (abs(link) || link), number: n,
+          name: text(e.title) || text(e.name), url: ref(link), number: n,
           thumbnailUrl: abs(e.image || e.thumbnail), description: text(e.description), scanlator: text(e.group), dateUpload: null,
         };
       }).filter(Boolean);
       // Newest first, as Mangayomi's are: the app turns them round. Modules list them oldest first.
       var numbered = chapters.every(function (c) { return c.number !== null; });
       if (numbered) chapters.sort(function (a, b) { return b.number - a.number; }); else chapters.reverse();
-      return { name: d.name, imageUrl: d.imageUrl, description: d.description, author: d.author, artist: null, status: null, genre: d.genre, link: KIND === 'manga' ? null : String(url), chapters: chapters };
+      return { name: d.name, imageUrl: d.imageUrl, description: d.description, author: d.author, artist: null, status: null, genre: d.genre, link: KIND === 'manga' || !/^https?:/i.test(String(url)) ? null : String(url), chapters: chapters };
     });
   }
 

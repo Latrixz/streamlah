@@ -29,7 +29,44 @@ class PartyTest {
         val t = n.copy(itemUrl = "movie|tmdb:1153714", videoUrl = token("movie|tmdb:1153714"), imdb = "tt30953759")
         assertEquals(t, PartyMedia.of(t.json())); assertEquals(t.key, n.key)
         assertNull(PartyMedia.of(t.copy(imdb = "tt1/x").json())!!.imdb); assertNull(PartyMedia.of(t.copy(byId = false).json())!!.imdb); assertNull(PartyMedia.of(n.copy(imdb = "tt33764258").json())!!.imdb)
-                for (bad in listOf("file:///sdcard/a", "/etc/x", "magnet:?x", "content://x", "C:\\a")) { assertNull(PartyMedia.of(m.copy(itemUrl = bad).json())); assertNull(PartyMedia.of(m.copy(videoUrl = bad).json())) }
+        // Another's word for a file on this device is refused, and one is never sent.
+        fun said(k: String, v: String) = PartyMedia.of(kotlinx.serialization.json.JsonObject(m.json() + (k to kotlinx.serialization.json.JsonPrimitive(v))))
+        for (bad in listOf("file:///sdcard/a", "/etc/x", "magnet:?x", "content://x", "C:\\a")) { assertNull(said("itemUrl", bad)); assertNull(said("videoUrl", bad)); if (bad != "/etc/x") assertNull(PartyMedia.of(m.copy(itemUrl = bad).json())) }
+        // A place on the source's own site (Aniyomi's, Vega's titles) goes sealed, and comes out as it was.
+        val p = m.copy(itemUrl = "/anime/naruto"); assertFalse("\"/anime" in p.json().toString()); assertEquals(p, PartyMedia.of(p.json()))
+    }
+    /** Zaidu Baidu, Discord: Naruto from 4KHDHub (Vega's) "can't be shared with the party", as its titles are named by their place on its site. */
+    @Test fun placesOnASite() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val dir = File("/tmp/sl-party-places").apply { deleteRecursively(); mkdirs() }
+        val desk = DesktopPlatform(dir, File("../engine-desktop/lib").canonicalFile, scope)
+        // A provider that knows its own places alone.
+        fun provider(name: String, at: String): Installed {
+            val modules = mapOf(
+                "catalog" to "exports.catalog = [];",
+                "posts" to """exports.getPosts = async function () { return []; }; exports.getSearchPosts = async function (a) { return a.page > 1 ? [] : [{ title: "Naruto", link: "$at", image: "" }]; };""",
+                "meta" to """exports.getMeta = async function (a) { if (a.link !== "$at") throw new Error("no such page"); return { title: "Naruto", type: "series", image: "", synopsis: "", imdbId: "",
+                    linkList: [{ title: "Season 1", directLinks: [{ title: "Episode 10", link: "$at#10" }, { title: "Episode 11", link: "$at#11" }] }] }; };""",
+                "stream" to "exports.getStream = async function () { return []; };")
+            val file = File(dir, "$name.json").apply { writeText(kotlinx.serialization.json.JsonObject(modules.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }).toString()) }
+            val info = PluginInfo("vega-$name", "4KHDHub", "https://l/$name", 1, 1, null, "en", null, listOf("Movie", "TvSeries"), false)
+            return Installed(info, file.path, listOf(VegaParts.source(info, "vega-$name")), "https://l/manifest.json", "vega-$name")
+        }
+        val theirs = provider("4khdhub", "/naruto-series-12/"); val other = provider("other", "https://other.example/naruto/")
+        fun device(vararg has: Installed): Store {
+            val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+            val s = Store(object : Platform by desk { override suspend fun read(name: String): String? = files[name]; override suspend fun write(name: String, text: String) { files[name] = text } }, scope)
+            runBlocking { s.start().join() }; s.changeForTests { it.copy(installed = has.toList()) }; return s
+        }
+        val host = device(theirs); val t = Title("Naruto", "/naruto-series-12/", host.sources.first { it.vega }.id, null, null, "TvSeries")
+        val e = host.details(t).episodes.first { it.number == 11 }
+        val m = assertNotNull(PartyMedia.of(assertNotNull(host.partyMedia(t, e, false), "can be shared").json()))
+        assertEquals("/naruto-series-12/", m.itemUrl); assertTrue(m.installable)
+        // The same extension, though another of its name comes first; and with only that other, the title by its name there.
+        val same = assertNotNull(device(other, theirs).findForParty(m)); assertEquals("/naruto-series-12/", same.title.url); assertEquals(e.data, same.episodes[same.index].data)
+        val by = assertNotNull(device(other).findForParty(m)); assertEquals("https://other.example/naruto/", by.title.url); assertEquals(11, by.episodes[by.index].number); assertTrue("other.example" in by.episodes[by.index].data)
+        // A file of this device's is still nobody else's.
+        assertNull(host.partyMedia(Title("Mine", "file:///sdcard/a.mkv", DIRECT, null, null, "Movie"), Episode("Mine", null, null, "file:///sdcard/a.mkv", null, null, null), true))
+        scope.cancel()
     }
     /** Announced on Discord through the Assistant: who and what plays, no source or address of the video; and why not, in words. */
     @Test fun announces() = runBlocking<Unit> {

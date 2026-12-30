@@ -84,8 +84,7 @@ private class WordsAsked(val session: TextContextMenuSession, val data: TextCont
 /** Searches [q] in every source, in Search's box to be changed there; Back returns here. */
 fun Nav.searchEverywhere(store: Store, q: String) {
     backTo = tab to stack.toList()
-    stack.clear(); query.setTextAndPlaceCursorAtEnd(q); foundOpened = null; searchHere = false; searchExplore = false; searchAll = true; tab = Tab.Search
-    store.find(q, null, everywhere = true)
+    searchFor(q, everywhere = true)
 }
 
 /**

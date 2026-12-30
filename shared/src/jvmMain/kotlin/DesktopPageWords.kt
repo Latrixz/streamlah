@@ -5,7 +5,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.int
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -87,11 +87,13 @@ internal object DesktopPageWords {
             if (!sure && p.exitValue() != 3) { say("translate: the page's words couldn't be read (${p.exitValue()}): $why"); return@runCatching null }
             if (!sure && !quick) say("translate: read roughly, not kept: $why")
             val out = got.toByteArray().decodeToString()
-            Json.parseToJsonElement(out).jsonArray.map { e ->
+            val lines = Json.parseToJsonElement(out).jsonArray.map { e ->
                 val o = e as JsonObject
-                fun n(k: String) = o[k]!!.jsonPrimitive.int
-                PageWords(n("x"), n("y"), n("w"), n("h"), o["text"]!!.jsonPrimitive.content, n("lines"), sure)
+                fun n(k: String) = o[k]!!.jsonPrimitive.double
+                PageLine(n("x"), n("y"), n("w"), n("h"), o["text"]!!.jsonPrimitive.content)
             }
+            pageBlocks(lines, lang?.lowercase()?.substringBefore('-') !in setOf("ja", "zh"))
+                .map { if (sure) it else PageWords(it.x, it.y, it.w, it.h, it.text, it.lines, false) }
         }.getOrNull()
     }
 }

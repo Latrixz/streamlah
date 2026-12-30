@@ -155,6 +155,23 @@ class TrackersTest {
         val show = told { t.now(ep, "start", .1f) }.single(); assertTrue("sync/add-to-list" in show && """"to":"watching"""" in show, show)
         assertEquals(emptyList(), told { t.now(ep, "pause", .2f) })
     }
+    /** A title's score on Simkl: found in the name of who is signed in, or by its page from Simkl's catalog without; Simkl's redirect is only a link, never asked. */
+    @Test fun simklScore() = runBlocking<Unit> {
+        assertEquals("mal=10", simklBy(mapOf("imdb" to "tt1", "mal" to "10", "tmdb" to "5"), false)); assertEquals("imdb=tt1", simklBy(mapOf("imdb" to "tt1", "tmdb" to "5"), true))
+        assertEquals("tmdb=5&type=movie", simklBy(mapOf("tmdb" to "5"), true)); assertEquals("tmdb=5&type=show", simklBy(mapOf("tmdb" to "5"), false)); assertEquals(null, simklBy(mapOf("imdb" to "x&y"), true))
+        val n = net(); val t = made(n, Tracker.Simkl)
+        n.on("/search/id") { """[{"type":"movie","ids":{"simkl":88}}]""" }; n.on("/movies/88") { """{"ratings":{"simkl":{"rating":6.7,"votes":5037}}}""" }
+        assertEquals(Score(Rater.Simkl, "6.7", page = "https://simkl.com/movies/88"), t.simklScore(n, "imdb=tt1", null))
+        assertTrue("Bearer" in n.sent[0] && "Bearer" !in n.sent[1], n.sent.toString())
+        // Too few votes: its page alone. Not known there: nothing. Not answered: a failure, asked again next time.
+        n.on("/movies/88") { """{"ratings":{"simkl":{"rating":10,"votes":1}}}""" }; assertEquals(Score(Rater.Simkl, "", page = "https://simkl.com/movies/88"), t.simklScore(n, "imdb=tt1", null))
+        n.on("/search/id") { "[]" }; assertEquals(null, t.simklScore(n, "imdb=tt1", null))
+        n.on("/search/id", 500) { "" }; assertTrue(runCatching { t.simklScore(n, "imdb=tt1", null) }.isFailure)
+        // Signed out, from its catalog: by its page there.
+        val m = net(); val out = made(m); m.on("/anime/99") { """{"ratings":{"simkl":{"rating":9.2,"votes":6979}}}""" }
+        val page = "https://simkl.com/anime/99/a-name"; assertEquals(Score(Rater.Simkl, "9.2", page = page), out.simklScore(m, null, page)); assertEquals(1, m.sent.size)
+        assertTrue(out.simklLink("imdb=tt1").startsWith("https://api.simkl.com/redirect?to=simkl&imdb=tt1&")); assertTrue((n.sent + m.sent).none { "/redirect" in it })
+    }
     @Test fun simkl() = runBlocking<Unit> {
         val n = net(); val t = made(n, Tracker.Simkl, Tracker.AniList)
         n.on("/search/id") { """[{"type":"anime","ids":{"simkl":77}}]""" }; n.on("/anime/77") { """{"ids":{"simkl":77,"mal":10,"anilist":20}}""" }; n.list(null, 0, 12)

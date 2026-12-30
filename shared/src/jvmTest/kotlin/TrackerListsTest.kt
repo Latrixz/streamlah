@@ -46,7 +46,14 @@ class TrackerListsTest {
         n.answers["shows/3/progress"] = """{"aired":12,"completed":12,"last_watched_at":"2026-11-30T02:51:00.000Z","next_episode":null}"""
         n.answers["sync/watchlist"] = """[{"type":"movie","listed_at":"2026-11-28T15:08:27.000Z","movie":{"title":"Later","ids":{"trakt":7,"tmdb":77}}},{"type":"season","season":{}}]"""
         n.answers["sync/watched/movies"] = """[{"last_watched_at":"2026-12-04T12:13:00.000Z","movie":{"title":"Avengers: Doomsday","ids":{"trakt":8,"tmdb":1003596}}}]"""
-        val got = made(n, Tracker.Trakt).pulled().getValue(Tracker.Trakt).associateBy { it.title.name }
+        n.answers["sync/ratings/shows"] = """[{"rating":9,"type":"show","show":${show(1, 287496, "The Road to Splendor")}}]"""
+        n.answers["sync/ratings/movies"] = """[{"rating":2,"type":"movie","movie":{"title":"Avengers: Doomsday","ids":{"trakt":8,"tmdb":1003596}}}]"""
+        val on = made(n, Tracker.Trakt)
+        val got = on.pulled().getValue(Tracker.Trakt).associateBy { it.title.name }
+        // What was rated there; and a show hidden there is on no list, but kept as seen, for the next start too.
+        assertEquals(9, got.getValue("The Road to Splendor").rating); assertEquals(2, got.getValue("Avengers: Doomsday").rating); assertNull(got.getValue("Avatar").rating)
+        assertEquals(listOf("Gone"), on.lists.more.getValue(Tracker.Trakt).map { it.title.name })
+        assertEquals(listOf("Gone"), Trackers(n, scope) { MAIN }.also { it.start() }.lists.more.getValue(Tracker.Trakt).map { it.title.name })
         val road = got.getValue("The Road to Splendor")
         assertEquals(Title("The Road to Splendor", "tv/287496", TMDB, "https://media.trakt.tv/shows/1/poster.webp", null, "TvSeries", 2026), road.title)
         assertEquals(OnList.Watching, road.shelf); assertEquals(1 to 1, road.season to road.number); assertEquals(.59f, road.part); assertEquals(45, road.minutes)
@@ -65,13 +72,13 @@ class TrackerListsTest {
         fun m(id: Int, name: String, more: String) = """{"id":$id,"idMal":${id + 1000},"format":"TV","title":{"english":"$name"},"coverImage":{"large":"c$id"},"seasonYear":2025,$more}"""
         n.answers["MediaListCollection"] = """{"data":{"a":{"lists":[{"entries":[
             {"status":"CURRENT","progress":4,"updatedAt":1796000000,"media":${m(1, "Airing", "\"episodes\":12,\"nextAiringEpisode\":{\"episode\":5}")}},
-            {"status":"CURRENT","progress":4,"updatedAt":1795000000,"media":${m(2, "Out", "\"episodes\":12,\"nextAiringEpisode\":null")}},
+            {"status":"CURRENT","progress":4,"score":7,"updatedAt":1795000000,"media":${m(2, "Out", "\"episodes\":12,\"nextAiringEpisode\":null")}},
             {"status":"PLANNING","progress":0,"updatedAt":1,"media":${m(3, "Later", "\"episodes\":null")}}]}]},
             "m":{"lists":[{"entries":[{"status":"REPEATING","progress":30,"updatedAt":1796500000,"media":${m(4, "A manga", "\"chapters\":null")}}]}]}}}"""
         val got = made(n, Tracker.AniList).pulled().getValue(Tracker.AniList).associateBy { it.title.name }
         assertTrue(n.asked.any { "\"u\":42" in it })
         // Episode 5 hasn't aired: nothing to go on to.
-        assertNull(got.getValue("Airing").number); assertEquals(5, got.getValue("Out").number); assertEquals("2", got.getValue("Out").title.url); assertEquals(ANILIST, got.getValue("Out").title.source)
+        assertNull(got.getValue("Airing").number); assertEquals(5, got.getValue("Out").number); assertEquals(7, got.getValue("Out").rating); assertNull(got.getValue("Airing").rating); assertEquals("2", got.getValue("Out").title.url); assertEquals(ANILIST, got.getValue("Out").title.source)
         assertEquals(OnList.Planning, got.getValue("Later").shelf)
         val manga = got.getValue("A manga"); assertTrue(manga.manga); assertEquals(OnList.Watching, manga.shelf); assertEquals(31, manga.number); assertEquals(MangaParts.KIND, manga.title.type); assertEquals(TRACKED, manga.title.source)
         assertEquals(1796500000000, manga.at)
@@ -79,23 +86,23 @@ class TrackerListsTest {
 
     @Test fun mal() = runBlocking<Unit> {
         val n = net()
-        n.answers["/animelist"] = """{"data":[{"node":{"id":5,"title":"Kimi","alternative_titles":{"en":"You"},"main_picture":{"large":"p5"},"num_episodes":12,"media_type":"tv","start_season":{"year":2024}},"list_status":{"status":"watching","num_episodes_watched":3,"updated_at":"2026-12-01T00:00:00+00:00"}},
+        n.answers["/animelist"] = """{"data":[{"node":{"id":5,"title":"Kimi","alternative_titles":{"en":"You"},"main_picture":{"large":"p5"},"num_episodes":12,"media_type":"tv","start_season":{"year":2024}},"list_status":{"status":"watching","num_episodes_watched":3,"score":8,"updated_at":"2026-12-01T00:00:00+00:00"}},
             {"node":{"id":6,"title":"Unknown","num_episodes":0},"list_status":{"status":"completed","num_episodes_watched":0}}],"paging":{}}"""
         n.answers["/mangalist"] = """{"data":[{"node":{"id":7,"title":"Book","num_chapters":0},"list_status":{"status":"plan_to_read","num_chapters_read":0}}],"paging":{}}"""
         n.answers["idMal_in"] = """{"data":{"p0":{"media":[{"id":500,"idMal":5}]}}}"""
         val got = made(n, Tracker.Mal).pulled().getValue(Tracker.Mal).associateBy { it.title.name }
-        assertEquals(Title("You", "500", ANILIST, "p5", null, "Anime", 2024), got.getValue("You").title); assertEquals(4, got.getValue("You").number)
+        assertEquals(Title("You", "500", ANILIST, "p5", null, "Anime", 2024), got.getValue("You").title); assertEquals(4, got.getValue("You").number); assertEquals(8, got.getValue("You").rating)
         assertEquals("mal/6", got.getValue("Unknown").title.url); assertEquals(OnList.Completed, got.getValue("Unknown").shelf)
         assertTrue(got.getValue("Book").manga); assertEquals(OnList.Planning, got.getValue("Book").shelf)
     }
 
     @Test fun simkl() = runBlocking<Unit> {
         val n = net()
-        n.answers["sync/all-items"] = """{"shows":[{"status":"watching","last_watched_at":"2026-12-02T00:00:00Z","next_to_watch":"S02E04","watched_episodes_count":15,"total_episodes_count":20,"show":{"title":"A show","year":2020,"poster":"ab/cd","ids":{"simkl":1,"tmdb":"11"}}}],
+        n.answers["sync/all-items"] = """{"shows":[{"status":"watching","last_watched_at":"2026-12-02T00:00:00Z","next_to_watch":"S02E04","watched_episodes_count":15,"user_rating":4,"total_episodes_count":20,"show":{"title":"A show","year":2020,"poster":"ab/cd","ids":{"simkl":1,"tmdb":"11"}}}],
             "anime":[{"status":"hold","anime_type":"tv","next_to_watch":"E7","show":{"title":"An anime","ids":{"simkl":2,"anilist":"22","mal":"33"}}}],
             "movies":[{"status":"plantowatch","movie":{"title":"A film","ids":{"simkl":3,"tmdb":"44"}}}]}"""
         val got = made(n, Tracker.Simkl).pulled().getValue(Tracker.Simkl).associateBy { it.title.name }
-        val s = got.getValue("A show"); assertEquals("tv/11", s.title.url); assertEquals(2 to 4, s.season to s.number); assertEquals("https://simkl.in/posters/ab/cd_m.jpg", s.title.poster)
+        val s = got.getValue("A show"); assertEquals("tv/11", s.title.url); assertEquals(2 to 4, s.season to s.number); assertEquals(4, s.rating); assertEquals("https://simkl.in/posters/ab/cd_m.jpg", s.title.poster)
         val a = got.getValue("An anime"); assertEquals(ANILIST, a.title.source); assertEquals(OnList.Paused, a.shelf); assertEquals(null to 7, a.season to a.number)
         assertEquals("movie/44", got.getValue("A film").title.url); assertEquals(OnList.Planning, got.getValue("A film").shelf)
     }

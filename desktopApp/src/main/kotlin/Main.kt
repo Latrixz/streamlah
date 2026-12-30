@@ -133,7 +133,7 @@ fun main(args: Array<String>) {
     val store = Store(platform, scope)
     val called = kotlinx.coroutines.flow.MutableStateFlow(0)
     if (!mac) { Only.listen(dir) { l -> scope.launch { called.value++; if ("://" in l || l.startsWith("magnet:")) store.offer(l) } }; scope.launch(Dispatchers.IO) { takeLinks() } }
-    coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(com.streamlah.PlexPictureMapper); add(com.streamlah.SmallerPictureMapper); add(AvifDecoder.Factory()); add(com.streamlah.SvgPictures); add(com.streamlah.SpacePictures); add(com.streamlah.PassedPictures); add(com.streamlah.PictureAgent) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
+    coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(com.streamlah.PlexPictureMapper); add(com.streamlah.SmallerPictureMapper); add(AvifDecoder.Factory()); add(com.streamlah.SvgPictures); add(com.streamlah.SpacePictures); add(com.streamlah.OwnPictures); add(com.streamlah.PassedPictures); add(com.streamlah.PictureAgent) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
     store.start()
     // Closed: where the player is kept and sent before the app ends (Store.leaving), the window waiting up to 4 s for the server.
     fun leave() {
@@ -188,6 +188,7 @@ fun main(args: Array<String>) {
     }
     // The opening animation, once as the app starts (a window made anew after a fault doesn't play it again).
     Opening.arm()
+    MacParents.guard()
     application {
         val window = rememberWindowState(width = (last?.get(0) ?: 1240f).dp, height = (last?.get(1) ?: 780f).dp)
         // Out of the full screen it goes back to what it was: filling the screen, or a window.

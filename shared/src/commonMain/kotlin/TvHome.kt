@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRestorer
@@ -32,6 +33,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -63,6 +66,7 @@ fun TvHome(nav: Nav) {
     // Live TV's row, as the other Home has it: in Movies & Dramas alone, never in a private space (the playlists are the profile's, outside it).
     val liveHere = store.prefs.liveHome && media == Media.Films && store.space == null
     if (liveHere) LaunchedEffect(store.ready, store.saved.playlists.size) { if (store.ready) store.live.startRow() }
+    val mine = rememberHomeShelf(nav, media, watching)
     // The one the remote is on, and what the top shows: that one once it has rested on it a moment. Another category begins with its own.
     var lead by remember(media) { mutableStateOf<TvLead?>(null) }
     var shown by remember(media) { mutableStateOf<TvLead?>(null) }
@@ -80,8 +84,19 @@ fun TvHome(nav: Nav) {
         // None anywhere: the poster itself, cut wide as Keep watching's cards are, rather than black.
         if (shown === l) shown = TvLead(t, art ?: l.picture ?: return@LaunchedEffect, true, l.kicker, l.line, l.part)
     }
+    // The episode's picture of the card the remote rests on, where neither its source nor another device gave one: this Home finds them so
+    // where memory is short, not for the whole row ahead.
+    LaunchedEffect(lead) { val k = lead?.title?.key; val p = watching.firstOrNull { it.first.title.key == k && it.second == null }?.first
+        if (p != null && media != Media.Shorts && store.prefs.cards(store.platform) == WatchCards.Wide) { delay(900); store.findStill(p) } }
     val first = remember { FocusRequester() }
-    val list = rememberLazyListState()
+    val watchStart = remember { FocusRequester() }; val cardsRow = remember { FocusRequester() }; val all = remember { FocusRequester() }
+    val list = rememberLazyListState(); val along = rememberLazyListState()
+    // My list's row: its cards, its View more, where it is along; and the focus on its cards, which have the collections' names over them too.
+    val mineCards = remember { FocusRequester() }; val mineStart = remember { FocusRequester() }; val mineAll = remember { FocusRequester() }; val mineAlong = rememberLazyListState(); val mineIn = remember { booleanArrayOf(false) }
+    var mineWas by remember { mutableStateOf(mine?.id) }; LaunchedEffect(mine?.id) { if (mineWas != mine?.id) { if (mineWas != null) mineAlong.scrollToItem(0); mineWas = mine?.id } }
+    // What was pressed before the page now left, for the remote to come back to.
+    val back = remember { FocusRequester() }; var pressedId by remember { mutableStateOf<String?>(null) }
+    fun Modifier.pressedOne(id: String) = if (pressedId == id) focusRequester(back) else this
     val scope = rememberCoroutineScope()
     val keepName = keepWord(media)
     // At first, the first of Keep watching, else of the first row.
@@ -89,13 +104,26 @@ fun TvHome(nav: Nav) {
     var inside by remember { mutableStateOf(false) }
     LaunchedEffect(watching.firstOrNull()?.first?.title?.key, rows.firstOrNull()?.items?.firstOrNull()?.key, rows.size, store.current?.id) {
         if (lead == null) (watching.firstOrNull()?.first?.let { watchLead(it, keepName) } ?: rows.firstOrNull()?.let { r -> r.items.firstOrNull()?.let { titleLead(it, said(r.name)) } })?.let { lead = it; shown = it }
-        if (watching.isNotEmpty() || rows.isNotEmpty()) if (!inside) { delay(100); first.take() }
+        if (watching.isNotEmpty() || rows.isNotEmpty()) if (!inside) {
+            // Come back to from a page: on what was pressed. The row's first card, asked for, isn't even drawn where the row was moved along,
+            // and nothing had the focus. One just watched is the row's first now: the row goes to it.
+            val id = nav.opened; nav.opened = null
+            val at = if (id == null) -1 else watching.indexOfFirst { WATCHED + it.first.title.key == id }
+            val saved = if (id == null) -1 else mine?.titles?.indexOfFirst { MINE + it.key == id } ?: -1
+            pressedId = id?.takeIf { at >= 0 || saved >= 0 || it == WATCHED && watching.isNotEmpty() || rows.any { r -> it.startsWith(r.name) } }
+            delay(100)
+            if (at >= 0 && along.layoutInfo.visibleItemsInfo.none { it.index == at }) along.scrollToItem(at)
+            if (saved >= 0 && mineAlong.layoutInfo.visibleItemsInfo.none { it.index == saved }) mineAlong.scrollToItem(saved)
+            if (pressedId == null || !back.take()) { if (along.firstVisibleItemIndex > 0) along.scrollToItem(0); first.take() }
+        }
     }
     // Keep watching come where there was none (back from the first video in a category): the list kept its place by its first row's key,
     // and the new row lay above the screen.
     LaunchedEffect(watching.isEmpty()) { if (watching.isNotEmpty() && list.firstVisibleItemIndex <= 1) list.scrollToItem(0) }
     // Back climbs to the top before it leaves.
-    val top by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
+    // Its first row in focus rests a little down ([Snapped]): that is the top too, or the first Back did nothing that could be seen (GitHub issue 70).
+    val near = with(LocalDensity.current) { 58.dp.roundToPx() }
+    val top by remember(near) { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= near } }
     // (Not with the choice of category over it, which Back puts away: it went to the top behind it, and the choice stayed.)
     store.platform.BackHandler(!top && !nav.mediaOpen) { scope.launch { list.scrollToItem(0); first.take() } }
     // What is on Home and in what order, as the person put it (Settings › Appearance › Home rows): of its parts, those this Home has.
@@ -111,7 +139,7 @@ fun TvHome(nav: Nav) {
     } }
     val lines = store.prefs.homeLines(store.current?.id, rows.map { it.name }).filter { l -> !store.prefs.hidden(store.current?.id, l) && when (l) {
         is HomeLine.Part -> l.part == HomePart.Live && live || l.part == HomePart.Watching && watching.isNotEmpty()
-        is HomeLine.Of -> true; is HomeLine.Friend -> false } }
+        is HomeLine.Of -> true; is HomeLine.Mine -> mine != null; is HomeLine.Friend -> false } }
         // All of the source's rows hidden for a phone's Home, which has others: they are what this one is made of.
         .let { l -> if (l.none { it is HomeLine.Of } && l.none { it is HomeLine.Part && it.part == HomePart.Watching }) l + rows.map { HomeLine.Of(it.name) } else l }
     val byName = rows.associateBy { it.name }
@@ -122,8 +150,10 @@ fun TvHome(nav: Nav) {
         val cardW = 124.dp * big
         // Live TV's name stands higher over its row than the others' ([LiveRow]).
         val above = if (live) 58.dp else 36.dp
+        // The collections' names, over My list's cards.
+        val names = if (mine?.collections.isNullOrEmpty()) 0.dp else 44.dp
         // The top gives way to bigger posters, so a row of them is seen whole under it; where too little of it would be left, it goes.
-        val heroH = if (!store.prefs.banner) 0.dp else minOf(maxHeight * (if (store.prefs.bannerSize == BannerSize.Low) .38f else .52f), maxHeight - cardW * 1.5f - above - if (look.names == Names.Below) 30.dp else 10.dp).takeIf { it >= 158.dp } ?: 0.dp
+        val heroH = if (!store.prefs.banner) 0.dp else minOf(maxHeight * (if (store.prefs.bannerSize == BannerSize.Low) .38f else .52f), maxHeight - cardW * 1.5f - maxOf(above, 36.dp + names) - if (look.names == Names.Below) 30.dp else 10.dp).takeIf { it >= 158.dp } ?: 0.dp
         val edge = 48.dp
         if (heroH > 0.dp) TvHero(shown, Modifier.fillMaxWidth().height(heroH).testTag("tvTop"))
         Column(Modifier.fillMaxSize()) {
@@ -132,6 +162,9 @@ fun TvHome(nav: Nav) {
                 val round = RoundedCornerShape(22.dp); val ground = Ink.raised.compositeOver(Ink.base)
                 SourcePill(nav)
                 if (store.prefs.orders.homeSearch) HomeSearch(nav, Modifier.background(ground, round), 44.dp)
+                // A remote can't pull the list down: this asks the source again, the trackers and Live TV with it, as the other Home's does.
+                Box(Modifier.pressable(22.dp) { store.showHome(); store.trackers.lists.pull(true); if (liveHere) store.live.reload() }.size(44.dp).background(ground, round).semantics { contentDescription = tr("Refresh") }.testTag("tvRefresh"), Alignment.Center) {
+                    if (store.homeLoading) Busy(width = 22.dp, blob = 22.dp) else Icon(Icons.refresh, 19.dp) }
                 // The way out of a private space, while one is open.
                 SpaceButton(nav, Modifier.size(44.dp).background(ground, round))
                 // Put away (Categories on Home), they are still on Home's button.
@@ -141,21 +174,40 @@ fun TvHome(nav: Nav) {
                 // The clock in the line, beside the pill: in the corner over the page, as on the other Home, it lay on the last category.
                 if (store.platform.isTv && store.prefs.tvClock) TvClock(Modifier, Ink.raised.compositeOver(Ink.base))
             }
-            Spacer(Modifier.height(if (heroH > 0.dp) heroH - 64.dp else 18.dp))
+            Spacer(Modifier.height((if (heroH > 0.dp) heroH - 64.dp else 18.dp) - 8.dp))
             // A row's cards come up to just under the top, its name above them; each move along it a jump.
-            Snapped(above) {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth().focusGroup(), list, PaddingValues(bottom = 200.dp)) {
+            Snapped(above, { if (mineIn[0]) maxOf(above, 36.dp + names) else above }) {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth().focusGroup(), list, PaddingValues(top = 8.dp /* The ring round View more, on the first row's own line, was cut at the list's edge. */, bottom = 200.dp)) {
                     for ((n, line) in lines.withIndex()) when (line) {
                         is HomeLine.Friend -> {}
+                        // What is saved and not watched yet, a collection's where one is chosen (MyListRow.kt).
+                        is HomeLine.Mine -> mine?.let { row -> item(key = MINE, contentType = 4) {
+                            val name = tr("My list"); val start = if (n == 0) first else mineStart
+                            val across = Shapes.most(row.titles); val w = if (across) wideCard(cardW) else cardW
+                            TvRow(name, edge, more = {
+                                Row(Modifier.focusRequester(mineAll).focusProperties { down = mineCards; if (Lang.rtl) right = mineCards else left = mineCards }.pressable(16.dp) { nav.openShelf(store, media, row) }.padding(horizontal = 10.dp, vertical = 3.dp).testTag("tvMineAll"), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("View more"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) }
+                            }, under = { ShelfChips(row, edge, mineCards, snapped = true) { nav.chooseShelf(store, it) } }) {
+                                LazyRow(Modifier.onFocusChanged { mineIn[0] = it.hasFocus }.focusRequester(mineCards).focusRestorer(start).focusGroup(), mineAlong, contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                                    items(row.titles.size, key = { row.titles[it].key }, contentType = { 0 }) { i ->
+                                        val t = row.titles[i]
+                                        TvPosterCard(t, w, cardTall(across), look, (if (i == 0) Modifier.focusRequester(start) else Modifier).pressedOne(MINE + t.key).then(if (i == row.titles.lastIndex) Modifier.focusProperties { if (Lang.rtl) left = mineAll else right = mineAll } else Modifier), onFocus = { lead = titleLead(t, name) }) { nav.opened = MINE + t.key; nav.push(Screen.DetailsOf(t)) }
+                                    }
+                                }
+                            }
+                        } }
                         is HomeLine.Part -> if (line.part == HomePart.Live) item(key = " live", contentType = 3) { LiveRow(nav, edge, if (n == 0) first else null) { c -> lead = TvLead(c.title, c.title.poster, false, tr("Live TV"), emptyList(), channel = c) } }
                         else item(key = " watching", contentType = 1) {
-                            val cards = store.prefs.cards(store.platform); val tall = media == Media.Shorts || cards == WatchCards.Posters
-                            TvRow(keepName, edge) {
-                                LazyRow(Modifier.then(if (n == 0) Modifier.focusRestorer(first) else Modifier).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            val cards = store.prefs.cards(store.platform); val tall = media == Media.Shorts || cards == WatchCards.Posters && !Shapes.of(watching.first().first.title)
+                            val start = if (n == 0) first else watchStart
+                            TvRow(keepName, edge, more = {
+                                // All of it on its own page: Right from the last card comes here, or Up from one under it; Down goes back to the cards.
+                                Row(Modifier.focusRequester(all).focusProperties { down = cardsRow; if (Lang.rtl) right = cardsRow else left = cardsRow }.pressedOne(WATCHED).pressable(16.dp) { nav.opened = WATCHED; nav.push(Screen.Watching(media)) }.padding(horizontal = 10.dp, vertical = 3.dp).testTag("tvWatchAll"), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("View more"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) }
+                            }) {
+                                LazyRow(Modifier.focusRequester(cardsRow).focusRestorer(start).focusGroup(), along, contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(gap)) {
                                     items(watching.size, key = { watching[it].first.title.key }, contentType = { 0 }) { i ->
                                         val (p, from) = watching[i]
-                                        TvWatchCard(p, tall, cards == WatchCards.Backdrops, if (tall) cardW else 232.dp * big, look, if (n == 0 && i == 0) Modifier.focusRequester(first) else Modifier, onFocus = { lead = watchLead(p, keepName) },
-                                            onLong = { back -> held[0] = back; nav.watchSheet(store, p, from, false) {} }) { nav.playWatched(store, p, from) }
+                                        TvWatchCard(p, tall, cards == WatchCards.Backdrops, if (tall) cardW else 232.dp * big, look, (if (i == 0) Modifier.focusRequester(start) else Modifier).pressedOne(WATCHED + p.title.key).then(if (i == watching.lastIndex) Modifier.focusProperties { if (Lang.rtl) left = all else right = all } else Modifier), onFocus = { lead = watchLead(p, keepName) },
+                                            onLong = { back -> held[0] = back; nav.watchSheet(store, p, from, false) {} }) { nav.opened = WATCHED + p.title.key; nav.playWatched(store, p, from) }
                                     }
                                 }
                             }
@@ -164,13 +216,15 @@ fun TvHome(nav: Nav) {
                             val pager = store.pages(row)
                             val items = pager?.items ?: row.items
                             val name = said(row.name)
+                            // As wide as its source's pictures are, as on the other Home.
+                            val across = Shapes.of(items.firstOrNull()); val w = if (across) wideCard(cardW) else cardW
                             TvRow(name, edge) {
                                 LazyRow(Modifier.then(if (n == 0) Modifier.focusRestorer(first) else Modifier).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(gap)) {
                                     items(items.size, key = { items[it].key }, contentType = { 0 }) { i ->
                                         val t = items[i]
                                         // Near its end, the next page of a row that has more.
                                         if (pager != null && i >= items.size - 6) LaunchedEffect(items.size) { pager.next() }
-                                        TvPosterCard(t, cardW, look, if (n == 0 && i == 0) Modifier.focusRequester(first) else Modifier, onFocus = { lead = titleLead(t, name) }) { nav.push(Screen.DetailsOf(t)) }
+                                        TvPosterCard(t, w, cardTall(across), look, (if (n == 0 && i == 0) Modifier.focusRequester(first) else Modifier).pressedOne(row.name + t.key), onFocus = { lead = titleLead(t, name) }) { nav.opened = row.name + t.key; nav.push(Screen.DetailsOf(t)) }
                                     }
                                 }
                             }
@@ -201,20 +255,22 @@ private fun TvHero(lead: TvLead?, modifier: Modifier) {
     val type = LocalType.current
     BoxWithConstraints(modifier) {
         val w = maxWidth; val h = maxHeight
+        // A source's own picture that is wide lies across it too, until a better one is found (none is in a private space).
+        val across = lead == null || lead.wide || lead.picture?.let { Shapes.wide[it] } == true
         // Changed in one frame, never faded: a fade is drawn off-screen first, two big layers a frame, and on a TV's chip each such
         // frame took 50 to 100 ms (the projector, 24 presses: every frame late). The pause before it changes keeps it calm.
         if (lead != null) key(lead) {
             val l = lead
             Box(Modifier.fillMaxSize()) {
                 if (l.channel != null) Box(Modifier.align(Alignment.BottomEnd).padding(end = 64.dp, bottom = 16.dp)) { ChannelLogo(l.channel, minOf(h - 96.dp, 150.dp)) }
-                else if (l.wide) Poster(l.title, w * .7f, h, Modifier.align(Alignment.TopEnd), url = l.picture, radius = 0.dp)
+                else if (across) Poster(l.title, w * .7f, h, Modifier.align(Alignment.TopEnd), url = l.picture, radius = 0.dp)
                 // Upright, under the top's pills and clear of the first row.
                 else Poster(l.title, (h - 96.dp) * 2f / 3f, h - 96.dp, Modifier.align(Alignment.TopEnd).padding(top = 80.dp, end = 64.dp), url = l.picture, radius = 14.dp)
             }
         }
         // The page's own colour over the picture's left edge and its foot, and only there: where no picture lies the ground is the page's
         // own. Drawn once for its size; two layers over the whole top had made every frame of the projector's late with the rest.
-        if (lead?.wide != false) Box(Modifier.fillMaxSize().drawWithCache {
+        if (across) Box(Modifier.fillMaxSize().drawWithCache {
             val ground = Ink.base
             val left = size.width * .3f; val edge = size.width * .3f; val foot = size.height * .4f
             val across = Brush.horizontalGradient(0f to ground, 1f to ground.copy(alpha = 0f), startX = left, endX = left + edge)
@@ -243,28 +299,38 @@ private fun TvHero(lead: TvLead?, modifier: Modifier) {
     }
 }
 
+/** Before a title's key, one of Keep watching's cards ([Nav.opened]); alone, its View more. */
+private const val WATCHED = " watching"
+/** The same, of My list's row. */
+private const val MINE = " mine"
+
 /** A row's name and its cards. */
 @Composable
-private fun TvRow(name: String, edge: Dp, cards: @Composable () -> Unit) {
+private fun TvRow(name: String, edge: Dp, /** At the end of its name's line. */ more: (@Composable () -> Unit)? = null, /** Between its name and its cards. */ under: (@Composable () -> Unit)? = null, cards: @Composable () -> Unit) {
     val type = LocalType.current
     Column(Modifier.fillMaxWidth().padding(bottom = 22.dp)) {
-        Txt(name, type.row, Modifier.padding(start = edge, bottom = 10.dp), maxLines = 1)
+        if (more == null) Txt(name, type.row, Modifier.padding(start = edge, bottom = 10.dp), maxLines = 1)
+        else Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = 10.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) { Txt(name, type.row, Modifier.weight(1f), maxLines = 1); more() }
+        under?.invoke()
         Margins(edge, edge, snapped = true) { cards() }
     }
 }
 
 /** A poster and its name, the ring drawn round it in focus: nothing grows, nothing is shaded. Held, it lifts out of its row with what can be done with it (Lift.kt), as everywhere else. */
 @Composable
-private fun TvPosterCard(t: Title, w: Dp, look: CardLook, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
+private fun TvPosterCard(t: Title, w: Dp, /** Height over width. */ tall: Float, look: CardLook, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
     val type = LocalType.current; val lifter = LocalLifter.current
     val at = remember { arrayOfNulls<LayoutCoordinates>(1) }; val back = remember { FocusRequester() }; val open by rememberUpdatedState(onClick); val over = remember { mutableStateOf(false) }
+    // Watched already: as on every other poster (PosterCard).
+    val watched = look.seen != SeenLook.Plain && LocalStore.current.watchedMarks.has(t, remember(t.name) { plainTitle(t.name) }); val grey = watched && look.seen == SeenLook.Grey
     Column(Modifier.width(w)) {
-        Box(Modifier.onPlaced { at[0] = it }.drawWithContent { if (lifter?.now?.token !== at) drawContent() }.focusRequester(back).then(modifier).then(if (look.nameTags) Modifier.watched(over) else Modifier).pressable(look.corners + 2.dp, onFocus = onFocus, hoverRing = false,
+        Box(Modifier.onPlaced { at[0] = it }.drawWithContent { if (lifter?.now?.token !== at) drawContent() }.focusRequester(back).then(modifier).then(if (look.nameTags || grey) Modifier.watched(over) else Modifier).pressable(look.corners + 2.dp, onFocus = onFocus, hoverRing = false,
             onLong = lifter?.let { l -> { at[0]?.takeIf { it.isAttached }?.let { c -> l.now = Lift(t, c.boundsInRoot(), { open() }, true, back, at) }; Unit } }, onClick = onClick).testTag("tvPoster")) {
-            Poster(t, w, w * 1.5f, radius = look.corners)
-            val star = if (look.scores) shownStar(t.score) else null
-            PosterTags(t, w, look, 0.dp, star != null, over.value, low = look.names != Names.On)
+            Poster(t, w, w * tall, radius = look.corners, grey = if (grey) ({ !over.value }) else null)
+            val star = if (look.scores && !watched) shownStar(t.score) else null
+            PosterTags(t, w, look, 0.dp, star != null, look.nameTags && over.value, low = look.names != Names.On)
             if (star != null) ScoreTag(star, Modifier.align(Alignment.TopEnd))
+            if (watched) SeenTick(Modifier.align(Alignment.TopEnd))
             if (look.names == Names.On) Txt(look.nameOf(t), type.small.copy(color = Color.White), Modifier.align(Alignment.BottomStart).width(w).drawWithCache {
                 val shade = Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))); val r = CornerRadius(look.corners.toPx())
                 onDrawBehind { drawRoundRect(shade, Offset(0f, -18.dp.toPx()), Size(size.width, size.height + 18.dp.toPx()), r) }
@@ -282,11 +348,11 @@ private fun TvPosterCard(t: Title, w: Dp, look: CardLook, modifier: Modifier, on
 private fun TvWatchCard(p: Progress, tall: Boolean, backdrops: Boolean, w: Dp, look: CardLook, modifier: Modifier, onFocus: () -> Unit, onLong: (FocusRequester) -> Unit, onClick: () -> Unit) {
     val type = LocalType.current; val back = remember { FocusRequester() }
     val part = if (p.title.type != "Live" && p.durationMs > 0) (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f
-    val own = p.art?.takeIf { it != p.title.poster }
-    val order = if (tall) listOf(p.title.poster, p.art, p.backdrop) else if (backdrops) listOf(p.backdrop, own, p.title.poster) else listOf(own, p.backdrop, p.title.poster)
+    val order = LocalStore.current.watchPictures(p, tall, backdrops)
     Column(Modifier.width(w)) {
         Box(Modifier.focusRequester(back).then(modifier).pressable(look.corners + 2.dp, onFocus = onFocus, onLong = { onLong(back) }, hoverRing = false, onClick = onClick).testTag("tvWatch")) {
-            Poster(p.title, w, if (tall) w * 1.5f else w * .5625f, url = order.firstOrNull { it != null }, radius = look.corners, or = order)
+            if (tall && p.title.poster != null) WholePoster(p.title, w, w * 1.5f, look.corners, or = order)
+            else Poster(p.title, w, if (tall) w * 1.5f else w * .5625f, url = order.firstOrNull { it != null }, radius = look.corners, or = order)
             if (part > 0f && !p.caughtUp) Box(Modifier.align(Alignment.BottomStart).padding(10.dp).size(w - 20.dp, 4.dp).drawWithCache {
                 val r = CornerRadius(size.height / 2)
                 onDrawBehind { drawRoundRect(Color(0xB3000000), cornerRadius = r); drawRoundRect(Ink.pandan, size = Size(size.width * part, size.height), cornerRadius = r) }
@@ -300,12 +366,12 @@ private fun TvWatchCard(p: Progress, tall: Boolean, backdrops: Boolean, w: Dp, l
 /** Up and down bring a row's cards to just under the top ([before] for its name above them), at once rather than sliding. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Snapped(before: Dp, content: @Composable () -> Unit) {
-    val a = with(LocalDensity.current) { before.toPx() }
-    val spec = remember(a) {
+private fun Snapped(before: Dp, /** For the row the focus is in now, where one has more over its cards. */ now: () -> Dp, content: @Composable () -> Unit) {
+    val density = LocalDensity.current; val over by rememberUpdatedState(now)
+    val spec = remember(before, density) {
         object : BringIntoViewSpec {
             @Suppress("OVERRIDE_DEPRECATION") override val scrollAnimationSpec = snap<Float>()
-            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = offset - a
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = offset - with(density) { over().toPx() }
         }
     }
     CompositionLocalProvider(LocalBringIntoViewSpec provides spec, content = content)

@@ -436,7 +436,7 @@ fun BoxScope.NamePanel(n: Naming, nav: Nav, slide: Modifier) {
         if (screen != null) { store.keepRemote(screen.copy(called = if (s == screen.name) "" else s.take(40))); close(); return }
         if (s.isEmpty()) return
         if (channel != null) { store.live.rename(channel, s); close(); return }
-        if (n.playlist) { close(); val id = store.music.newList(s); if (wide) store.music.pane = id else nav.push(Screen.OwnMusic(id)); return }
+        if (n.playlist) { close(); val id = store.music.newList(s); if (wide && !store.platform.isTv) store.music.pane = id else nav.push(Screen.OwnMusic(id)); return }
         if (n.site) { oldSite?.let { w -> store.scope.launch { store.websites.rename(w, s) } }; close(); return }
         if (n.addons) { if (oldAddons != null) store.renameAddonGroup(oldAddons.id, s) else nav.push(Screen.Shelves(ADDON_GROUP + store.newAddonGroup(s))); close(); return }
         if (n.group) { if (oldGroup != null) store.live.setGroup(oldGroup.id) { it.copy(name = s.take(40)) } else store.live.newGroup(s, n.channel) }

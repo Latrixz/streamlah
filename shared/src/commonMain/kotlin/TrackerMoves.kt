@@ -9,12 +9,12 @@ import kotlinx.serialization.json.*
  */
 
 /**
- * The lists [x] can go to on [t] from where it is. Simkl, AniList and MyAnimeList have all five (a film on Simkl only those
+ * The lists [x] can go to on [t] from where it is. Simkl, AniList, MyAnimeList and MangaBaka have all five (a film on Simkl only those
  * it has for films). Trakt's are what was watched and the watchlist, so only Completed; TMDB's none it can be put on by hand.
  */
 fun movesOn(t: Tracker, x: Listed): List<OnList> = if (x.ref == null) emptyList() else when (t) {
     Tracker.Simkl -> if (x.ref.startsWith("movies:")) listOf(OnList.Planning, OnList.Completed, OnList.Dropped) else OnList.entries
-    Tracker.AniList, Tracker.Mal -> OnList.entries
+    Tracker.AniList, Tracker.Mal, Tracker.MangaBaka -> OnList.entries
     Tracker.Trakt -> listOf(OnList.Completed)
     Tracker.Tmdb -> emptyList()
 }.filter { it != x.shelf }
@@ -40,6 +40,7 @@ suspend fun Trackers.move(t: Tracker, x: Listed, to: OnList?): Boolean = try {
         Tracker.Mal -> malMove(ref, to, x)
         Tracker.Trakt -> traktMove(ref, to, x)
         Tracker.Tmdb -> to == null && tmdbOff(ref, x)
+        Tracker.MangaBaka -> bakaMove(ref, to, x)
     }
 } catch (e: CancellationException) { throw e } catch (_: Throwable) { false }
 
@@ -58,6 +59,7 @@ suspend fun Trackers.put(t: Tracker, x: Listed, to: OnList): Boolean = try {
         Tracker.Mal -> malMove(ref, to, x)
         Tracker.Trakt -> json(t, "https://api.trakt.tv/sync/${if (to == OnList.Planning) "watchlist" else "history"}", buildJsonObject { put(if (ref.startsWith("movie:")) "movies" else "shows", buildJsonArray { add(buildJsonObject { put("ids", buildJsonObject { put("trakt", ref.substringAfter(':').toLong()) }) }) }) })
         Tracker.Tmdb -> { val user = logins[t]?.user; user != null && json(t, "$TMDB_API/account/$user/watchlist", buildJsonObject { put("media_type", ref.substringBefore('/')); put("media_id", ref.substringAfter('/').toInt()); put("watchlist", true) }) }
+        Tracker.MangaBaka -> bakaMove(ref, to, x)
     }
 } catch (e: CancellationException) { throw e } catch (_: Throwable) { false }
 

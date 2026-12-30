@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
  * (its source's wide picture, else TMDB's; its poster, which has the name on, only where there is neither), and its name as drawn
  * for it, else in words. Each is chosen once as a slide comes and kept while it is up: never one picture and then another before
  * one's eyes. A source's "wide" picture that is another poster, upright, isn't taken for one ([wideHere] looks at it: across a
- * computer's window or a television it was the name again, huge, behind the logo). What isn't known yet is waited for ([WAIT] at most), and the slide after is looked for ahead.
+ * computer's window or a television it was the name again, huge, behind the logo). What isn't known yet is waited for ([WAIT] at most; never a manga's or novel's), and the slide after is looked for ahead.
  */
 @Stable
 class BannerLooks(private val store: Store, private val wide: Boolean, /** Whether a title's picture is wide, looked at; null: it can't be told. */ private val wideHere: (suspend (Title, String) -> Boolean?)? = null) {
@@ -45,7 +45,9 @@ class BannerLooks(private val store: Store, private val wide: Boolean, /** Wheth
     private fun clean(t: Title): String? =
         // AniList's wide ones are too low for a tall banner.
         if (!wide && t.source == ANILIST) t.poster
-        else given(t)?.takeIf { wideHere == null || weighed[it] == true } ?: pictures[t.key]
+        // A manga or novel has no wide one but what its source gives, and nearly none does: its poster at once, where the banner stood
+        // empty until the source had answered, only to show it then (Lims, Discord, 2026-12-28).
+        else given(t)?.takeIf { wideHere == null || weighed[it] == true } ?: pictures[t.key] ?: t.poster?.takeIf { t.read }
     /** What its source gives as its wide picture. */
     private fun given(t: Title) = details(t)?.background?.takeIf { it.isNotBlank() && it != t.poster }
     private suspend fun weigh(t: Title, url: String): Boolean = weighed[url] ?: (t.source == TMDB || wideHere?.invoke(t, url) != false).also { weighed[url] = it }

@@ -92,6 +92,12 @@ suspend fun firstAnswering(order: List<Int>, eachMs: Long = QUALITY_CHECK_EACH_M
 
 /** How long a quality is tried, all its streams together, before what played before comes back. */
 const val QUALITY_TRY_MS = 20_000L
+/** The same where its video is coming: a remux of tens of GB has its index at its other end and needs tens of MB for its first seconds. */
+const val QUALITY_COMING_MS = 60_000L
+/** Whether a stream or quality picked while another played has had its time: [waitedMs] since it was, [coming] where some of it is here. */
+fun tryOver(waitedMs: Long, coming: Boolean) = waitedMs >= if (coming) QUALITY_COMING_MS else QUALITY_TRY_MS
+/** Something of the video opening is here: its length, or some of it past where it starts. */
+val Player.coming get() = durationMs > 0 || bufferedMs > positionMs
 
 /** A quality being tried since [began]: [back], what played before, where it was ([backAt]), the quality chosen then ([was]) and the size it showed ([shown]). */
 class QualityTry(val step: Int, val back: Attempt, val backAt: Long, val was: Int?, val shown: String?, val began: Long)
@@ -106,7 +112,8 @@ class StreamTry(val back: Attempt, val backAt: Long, val shown: String, val bega
 @Stable class Choosing(val quality: String? = null, val source: String? = null, val loading: Boolean = false,
                        val dubs: List<String> = emptyList(), val dub: Int = -1, val onDub: (Int) -> Unit = {},
                        /** Time by speech beside the subtitles' button, while a subtitle file is on. */
-                       val canTime: Boolean = false, val onTime: () -> Unit = {})
+                       val canTime: Boolean = false, val onTime: () -> Unit = {},
+                       /** No picture yet, the bars up all the same (While a video opens: Player). */ val early: Early? = null)
 val LocalChoosing = compositionLocalOf { Choosing() }
 
 /**

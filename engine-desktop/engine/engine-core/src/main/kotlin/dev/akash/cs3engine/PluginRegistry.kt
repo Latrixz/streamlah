@@ -56,6 +56,9 @@ class PluginRegistry(private val loader: PluginLoader, private val context: () -
     // still be running.
     private val classLoaders = WeakHashMap<ClassLoader, File>()
 
+    /** [OwnPicks.forget] has been done; loads come one at a time. */
+    private var picksForgotten = false
+
     /** The plugin whose code [error] passed through, if any: a crash on one of its threads. */
     fun pluginIn(error: Throwable): File? {
         val loaders = synchronized(classLoaders) { classLoaders.entries.map { it.key to it.value } }
@@ -114,6 +117,8 @@ class PluginRegistry(private val loader: PluginLoader, private val context: () -
             PluginManager.onLoaded(file, manifest.name ?: file.nameWithoutExtension, manifest.version ?: 0, plugin, url)
             // As CloudStream's PluginManager: the plugin's own resources, before it loads.
             if (manifest.requiresResources && plugin is Plugin) plugin.resources = loader.resources(file, prepared.classLoader)
+            // Only before the first: later, one that runs would have its number taken from it.
+            if (!picksForgotten) { picksForgotten = true; runCatching { OwnPicks.forget(context()) } }
             if (plugin is Plugin) plugin.load(context()) else plugin.load()
             val providers = APIHolder.allProviders.filter { it.sourcePlugin == file.absolutePath }.toList()
             val extractors = extractorApis.withLock { extractorApis.count { it.sourcePlugin == file.absolutePath } }

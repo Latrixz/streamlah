@@ -57,7 +57,8 @@ import java.util.concurrent.TimeoutException
  * uiAction{session, node, action, value?} (action: click, longClick, check, text, submit, select, slide,
  * close; and focus (forward) and blur on a page node: Android's lent WebView, not counted as the person's),
  * closeUi{session, force?}, reloadPlugin{path, url?} (unload, then load: load() runs anew).
- * openPopups{path} (the extension's kept pop-ups as a screen, as its Support button opens them).
+ * openPopups{path} (the extension's kept pop-ups as a screen, as its Support button opens them),
+ * StreamLah's openCheck{path} (its site's check held for the person, shown; {} when it has gone) and leaveCheck{path}.
  * setLanguage{language} (the app's language: extensions' resources loaded from then on use it).
  * loadPlugin's and reloadPlugin's answers carry hasSettings.
  * prefs (every store of preferences, extensions' settings among them: {store: {key: typed value}}) and
@@ -126,7 +127,9 @@ import java.util.concurrent.TimeoutException
  *         is found: the answer at the end has them all as well.
  *     {"event": "popups", "plugin", "titles"}   the extension's kept pop-ups, newest first, whenever they change
  *         (its Support button). {"event": "popupKept", "plugin", "title"} says one was kept,
- *         {"event": "popupDropped", "plugin", "reason"} that one was dismissed as if closed (reason: page), and
+ *         {"event": "popupDropped", "plugin", "reason"} that one was dismissed as if closed (reason: page, or check: a
+ *         site asking whether one is a person), {"event": "checkHeld", "plugin"} that Home's is held for the person,
+ *         {"event": "checkGone", "plugin", "reason"} no longer (opened, closed: it passed by itself, or left), and
  *         {"event": "popupEscaped", "plugin", "why"} that one showed as Android draws it (why: thread).
  *     {"event": "pageFocusExit", "session", "node", "direction"}   focus left a page Android lent the sheet, towards
  *         forward, backward, up, down, left or right: the app moves its focus on.
@@ -244,7 +247,11 @@ class Engine(
         "providers" -> providers.values.sortedBy { it.name }.map(::describe)
         "mainPage" -> timed {
             val api = provider(params)
-            ui.call(pluginFile(api)) { inTurn(api) { mainPage(api, params.int("page", 1), params.optText("section")) } }
+            val plugin = pluginFile(api)
+            // StreamLah: who asks. "home", its own page: a site's check is held for the person; "person", one who pressed for the check: shown at once.
+            val by = params.optText("by")
+            val rows: suspend () -> Map<String, Any?> = { inTurn(api) { mainPage(api, params.int("page", 1), params.optText("section"), plugin.takeIf { by != null }) } }
+            ui.call(plugin) { when (by) { "home" -> ui.homeCall(plugin, rows); "person" -> ui.personCall(plugin, rows); else -> rows() } }
         }
         "search" -> timed {
             val api = provider(params)
@@ -304,6 +311,8 @@ class Engine(
         "webPage" -> RemoteWebViewHost.pageEvent(params.path("rid").asLong(), params)
         "openSettings" -> openSettings(File(params.text("path")))
         "openPopups" -> ui.openPopups(File(params.text("path")))
+        "openCheck" -> ui.openCheck(File(params.text("path")))
+        "leaveCheck" -> { ui.leaveCheck(File(params.text("path"))); true }
         "uiAction" -> ui.act(params.int("session", -1), params.int("node", -1), params.text("action"), params.value("value"))
         "closeUi" -> ui.close(params.int("session", -1), params.path("force").asBoolean(false))
         // StreamLah: the address where a link (or a subtitle that came with it) is had with what its source does to requests.
@@ -540,11 +549,11 @@ class Engine(
         return turns.getOrPut(api) { Mutex() }.withLock { ask().also { kotlinx.coroutines.delay(api.sequentialMainPageDelay) } }
     }
 
-    private suspend fun mainPage(api: MainAPI, page: Int, section: String?): Map<String, Any?> {
+    private suspend fun mainPage(api: MainAPI, page: Int, section: String?, plugin: File? = null): Map<String, Any?> {
         val sections = mutableListOf<Map<String, Any?>>()
         for (data in api.mainPage.filter { section == null || it.name == section }) {
             try {
-                val response = pluginCall(MAIN_PAGE_TIMEOUT_MS) {
+                val response = pluginCall(mainPageLimit(api.getMainPageTimeoutMs), plugin) {
                     api.getMainPage(page, MainPageRequest(data.name, data.data, data.horizontalImages))
                 }
                 // hasNext is the response's, so each of its lists carries it: the app pages one section at a time.
@@ -697,8 +706,8 @@ class Engine(
         }
     }
 
-    /** While [plugin]'s full-screen window shows, the call that waits on it doesn't time out. */
-    private fun standStill(plugin: File?): () -> Boolean = { plugin != null && ui.fullScreenShowing(plugin) }
+    /** While [plugin]'s full-screen window shows, or its check waits for the person, the call that waits on it doesn't time out. */
+    private fun standStill(plugin: File?): () -> Boolean = { plugin != null && (ui.fullScreenShowing(plugin) || ui.checkHeld(plugin)) }
 
     private inline fun timed(block: () -> Map<String, Any?>): Map<String, Any?> {
         val started = System.nanoTime()
@@ -718,7 +727,10 @@ class Engine(
         private const val REST_MS = 3_000L
         /** CloudStream Asian's setting for its search of other sources for backup links. */
         private const val BACKUPS_KEY = "csasian_backup_links"
-        private const val MAIN_PAGE_TIMEOUT_MS = 30_000L
+        /** Not 30 s: NetMirror looks up its titles' names for 30 s at most before its Home is there, which was then cut off and lost. */
+        private const val MAIN_PAGE_TIMEOUT_MS = 60_000L
+        /** How long a Home may take: as long as the extension says ([asked], CloudStream's getMainPageTimeoutMs), two minutes at most. */
+        internal fun mainPageLimit(asked: Long?): Long = (asked ?: MAIN_PAGE_TIMEOUT_MS).coerceIn(5_000L, 120_000L)
         /** The longest a loadLinks that has found some goes on looking (see [loadLinks]). */
         const val LINKS_LIMIT_MS = 120_000L
         private const val LOAD_TIMEOUT_MS = 120_000L

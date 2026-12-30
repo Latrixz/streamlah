@@ -92,6 +92,41 @@ class SoraTest {
         assertEquals(listOf("SUB" to "https://cdn/2s.m3u8", "DUB" to "https://cdn/2d.m3u8"), two.links.map { it.name to it.url })
     }
 
+    /** A module of live channels, as USA TV is written: every channel for an empty search, each known by a bare id. */
+    private val channels = """
+        var CHANNELS = [{ id: "ustv-abc", name: "ABC", url: "https://cdn/abc.m3u8" }, { id: "ustv-fox", name: "Fox", url: "https://cdn/fox.m3u8" }];
+        function one(id) { return CHANNELS.find(function (c) { return c.id === id; }); }
+        async function searchResults(q) { return JSON.stringify(CHANNELS.filter(function (c) { return c.name.toLowerCase().indexOf(String(q || "").toLowerCase()) !== -1; }).map(function (c) { return { title: c.name, image: "https://img/1.png", href: c.id }; })); }
+        async function extractDetails(id) { return JSON.stringify(one(id) ? [{ title: one(id).name, description: "Live" }] : []); }
+        async function extractEpisodes(id) { return JSON.stringify(one(id) ? [{ number: 1, title: "Watch Live", href: id }] : []); }
+        async function extractStreamUrl(id) { return JSON.stringify({ streams: one(id) ? [{ title: "1080P", streamUrl: one(id).url, headers: {} }] : [], subtitles: [] }); }
+    """
+
+    /** A person's log (Windows, 1.5.1): Live TV gave USA TV's script to the CloudStream engine ("not a .dex or .zip file") and had none of its channels. */
+    @Test fun liveModuleInLiveTv() {
+        val path = write("live", channels); val i = info("live"); val source = SoraParts.source(i, i.internalName)
+        val files = java.util.concurrent.ConcurrentHashMap<String, String>(); val engine = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val p = object : Platform by platform {
+            override suspend fun read(name: String): String? = files[name]
+            override suspend fun write(name: String, text: String) { files[name] = text }
+            override suspend fun engine(request: String): String { engine += request; throw Exception("not a .dex or .zip file") }
+        }
+        val s = Store(p, scope)
+        runBlocking {
+            s.start().join()
+            s.changeForTests { it.copy(installed = listOf(Installed(i, path, listOf(source), null, i.internalName))) }
+            assertEquals(listOf(source.id), s.liveSources.map { it.id })
+            val got = s.liveChannels(s.liveSources.single())
+            assertEquals(listOf("ABC" to "ustv-abc", "Fox" to "ustv-fox"), got.map { it.second.name to it.second.url })
+            assertTrue(got.all { it.second.type == "Live" })
+            // And one plays.
+            val t = got[1].second; val d = s.details(t)
+            assertEquals(listOf("ustv-fox"), d.episodes.map { it.data }); assertEquals("Live", d.title.type); assertNull(d.ids["web"])
+            assertEquals(listOf("https://cdn/fox.m3u8"), s.streams(t, d.episodes[0].data).links.map { it.url })
+        }
+        assertEquals(emptyList(), engine.filter { path in it })
+    }
+
     @Test fun mangaModule() {
         val path = write("manga", """
             async function searchResults(keyword, page = 0) { return [{ id: "m-" + keyword + "-" + page, title: "Manga " + keyword, imageURL: "https://img/m.jpg" }]; }

@@ -255,7 +255,7 @@ fun KindChips(on: Collection<Media>, flip: (Media) -> Unit) {
     }
 }
 
-/** A novel's page as it will be read: its paper and ink, serif or plain letters, their size, the room between lines and between paragraphs, and the tint over it. */
+/** A novel's page as it will be read: its paper and ink, its letters, their size, the room between lines and between paragraphs, and the tint over it. */
 @Composable
 fun PaperPreview(p: Prefs, modifier: Modifier = Modifier) {
     val type = LocalType.current
@@ -264,7 +264,7 @@ fun PaperPreview(p: Prefs, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().clip(shape).background(Color(p.paper.ground)).border(1.dp, Ink.line, shape)) {
         Column(Modifier.padding(horizontal = 22.dp, vertical = 18.dp), Arrangement.spacedBy(8.dp)) {
             Txt(tr("Chapter 1"), type.label.copy(color = ink.copy(alpha = .6f), fontSize = 12.sp))
-            val words = type.body.copy(color = ink, fontSize = p.bookSize.sp, lineHeight = (p.bookSize * p.bookLines).sp, fontFamily = if (p.bookSerif) androidx.compose.ui.text.font.FontFamily.Serif else type.body.fontFamily)
+            val words = type.body.copy(color = ink, fontSize = p.bookSize.sp, lineHeight = (p.bookSize * p.bookLines).sp, fontFamily = bookFamily(p.bookLetters))
             Column(verticalArrangement = Arrangement.spacedBy(p.bookGapDp.dp)) {
                 Txt(tr("This is how your novels will look. The letters, their size, the room between lines and the paper are as you choose them below."), words, maxLines = 6)
                 Txt(tr("So is the room between paragraphs."), words, maxLines = 2)
@@ -297,7 +297,7 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
     // Each place passed is felt, a light tick, as an iPhone's lists do.
     fun drag(x: HomeLine, by: Float) { dy += by; if (step > 0f) { if (dy > step / 2 && move(x, 1)) { dy -= step; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) } else if (dy < -step / 2 && move(x, -1)) { dy += step; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) } } }
     fun done() { if (dragging != null) { dragging = null; dy = 0f; save(order) } }
-    @Composable fun label(l: HomeLine) = when (l) { is HomeLine.Part -> l.part.label; is HomeLine.Friend -> l.row.label; is HomeLine.Of -> said(l.name) }
+    @Composable fun label(l: HomeLine) = when (l) { is HomeLine.Part -> l.part.label; is HomeLine.Friend -> l.row.label; is HomeLine.Mine -> tr("My list"); is HomeLine.Of -> said(l.name) }
     Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         for ((i, x) in order.withIndex()) key(x.key) {
             // Off with what it belongs to (For you): greyed, saying so; its own Shown or Hidden kept for when that is on again.
@@ -307,7 +307,7 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
             val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }; val pillFocus = remember { androidx.compose.ui.focus.FocusRequester() }
             Row(Modifier.fillMaxWidth().zIndex(if (held) 1f else 0f).onSizeChanged { step = it.height + with(density) { gap.toPx() } }
                 .graphicsLayer { translationY = if (held) dy else 0f; val k = if (held) 1.02f else 1f; scaleX = k; scaleY = k; shadowElevation = if (held) 18f else 0f; this.shape = shape; clip = false }
-                .then(if (i == 0) first else Modifier).focusRequester(rowFocus)
+                .then(if (i == 0) first else Modifier).then(if (x is HomeLine.Mine) Modifier.foundHere(name, shape) else Modifier).focusRequester(rowFocus)
                 .pointerInput(x) { detectDragGesturesAfterLongPress({ haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); dragging = x; dy = 0f }, { done() }, { done() }) { c, o -> c.consume(); drag(x, o.y) } }
                 .onPreviewKeyEvent { k ->
                     if (k.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
@@ -331,7 +331,7 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
                 }.background(if (held) Ink.panel else Ink.raised, shape).border(1.dp, if (held) Ink.pandan else if (shown) Ink.line else Color.Transparent, shape).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 // Home's own parts with their picture; the source's rows plain.
-                val icon = if (x is HomeLine.Friend) Icons.heart else when ((x as? HomeLine.Part)?.part) { HomePart.Friends -> Icons.people; HomePart.Live -> Icons.tv; HomePart.Watching -> Icons.clock; HomePart.Categories -> Icons.compass; HomePart.JustOut -> Icons.play; HomePart.Coming -> Icons.clock; else -> null }
+                val icon = if (x is HomeLine.Friend) Icons.heart else if (x is HomeLine.Mine) Icons.bookmark else when ((x as? HomeLine.Part)?.part) { HomePart.Friends -> Icons.people; HomePart.Live -> Icons.tv; HomePart.Watching -> Icons.clock; HomePart.Categories -> Icons.compass; HomePart.JustOut -> Icons.play; HomePart.Coming -> Icons.clock; else -> null }
                 Box(Modifier.size(30.dp).background(if (icon != null) Ink.pandan.copy(alpha = if (shown) .16f else .06f) else Ink.lineAt(.5f), RoundedCornerShape(9.dp)), Alignment.Center) {
                     if (icon != null) Icon(icon, 16.dp, if (shown) Ink.pandan else Ink.mute) else Txt("${i + 1}", type.small.copy(color = if (shown) Ink.ivory else Ink.mute))
                 }

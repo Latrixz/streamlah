@@ -45,6 +45,70 @@ class PageTranslateTest {
         assertEquals(listOf<IntRange?>(null), asked)
     }
 
+    private fun line(y: Int, text: String, x: Int = 100, w: Int = 200, h: Int = 25) = PageLine(x.toDouble(), y.toDouble(), w.toDouble(), h.toDouble(), text)
+
+    /** A line a piece's end cut through, read as other words ("IN DIDNT I ACT"), gives way to the whole one; kept where no other piece read it. */
+    @Test fun cutLinesGiveWay() {
+        val read = PieceLines(800, 5000)
+        read.add(line(1175, "IN DIDNT I ACT"), 0, 1200); read.add(line(600, "HELLO"), 0, 1200)
+        read.add(line(1172, "WHY DIDN'T WE", h = 30), 900, 2100); read.add(line(2080, "WHAT IF", h = 20), 900, 2100)
+        assertEquals(listOf("HELLO", "WHY DIDN'T WE", "WHAT IF"), read.all().map { it.text })
+        // At the page's own ends nothing is cut.
+        val short = PieceLines(800, 1000); short.add(line(0, "TOP"), 0, 1000); short.add(line(975, "END"), 0, 1000)
+        assertEquals(listOf("TOP", "END"), short.all().map { it.text })
+    }
+
+    /** A balloon set wide is one; two balloons are two. */
+    @Test fun wideSetBalloonIsOne() {
+        assertEquals(listOf("YOU CAME ALL THIS WAY WITHOUT"), pageBlocks(listOf(line(100, "YOU CAME ALL"), line(151, "THIS WAY WITHOUT")), true).map { it.text })
+        assertEquals(2, pageBlocks(listOf(line(100, "SIR!"), line(160, "RUN!")), true).size)
+        assertEquals(2, pageBlocks(listOf(line(100, "SIR!"), line(151, "RUN AWAY", x = 180)), true).size)
+    }
+
+    /** Chinese down the page (as ML Kit reads a page of One-Punch Man): its columns one balloon, from the right; another balloon apart; a line across as it was. */
+    @Test fun columnsFromTheRight() {
+        fun col(x: Int, y: Int, w: Int, h: Int, t: String) = PageLine(x.toDouble(), y.toDouble(), w.toDouble(), h.toDouble(), t)
+        val got = pageBlocks(listOf(col(870, 441, 69, 388, "隻螃蟹怪物做"), col(955, 451, 63, 383, "你是不是對那"), col(792, 452, 70, 251, "了什麼?"),
+            col(1700, 250, 62, 302, "喂,小鬼,"), col(100, 60, 640, 56, "一拳超人")), false)
+        assertEquals(listOf("一拳超人", "喂,小鬼,", "你是不是對那隻螃蟹怪物做了什麼?"), got.map { it.text })
+        assertEquals(3, got.last().lines); assertEquals(792 to 441, got.last().x to got.last().y)
+    }
+
+    @Test fun brokenWordsWhole() {
+        assertEquals("I CAN'T BELIEVE HE DEFEATED THE GUARDIAN", joinedLines(listOf("I CAN'T BE-", "LIEVE HE DE-", "FEATED THE GUARD-", "IAN")))
+        assertEquals("SELF-CONTROL", joinedLines(listOf("SELF-", "CONTROL")))
+        assertEquals("WHAT THE- HE'S HERE", joinedLines(listOf("WHAT THE-", "HE'S HERE")))
+        assertEquals("They're- they're pretty good", joinedLines(listOf("They're-", "they're pretty good")))
+        assertEquals("W- WHAT?", joinedLines(listOf("W-", "WHAT?"))); assertEquals("GROWL-- HUH?", joinedLines(listOf("GROWL--", "HUH?")))
+    }
+
+    @Test fun capitalsCalmed() {
+        assertEquals("Get out of my way! I can't, I'm late...", calmed("GET OUT OF MY WAY! I CAN'T, I'M LATE...", "en"))
+        assertEquals("The TV and HP of S1109", calmed("THE TV AND HP OF S1109", "en"))
+        assertEquals("¿Qué haces?", calmed("¿QUÉ HACES?", "es")); assertEquals("Işık geldi", calmed("IŞIK GELDİ", "tr"))
+        for (t in listOf("Hello, AJ.", "안녕 OK", "なに", "I", "Kaiden SAID so")) assertEquals(t, calmed(t, null))
+    }
+
+    @Test fun drawnSoundsLeft() {
+        assertTrue(drawnSound(PageWords(0, 4, 680, 813, "CLASH", 1), 690))
+        assertTrue(!drawnSound(PageWords(0, 4, 300, 60, "SIR!", 1), 690) && !drawnSound(PageWords(0, 4, 300, 400, "NO WAY", 3), 690))
+        assertTrue(!drawnSound(PageWords(0, 4, 54, 800, "你想死喔", 1), 690))
+    }
+
+    /** Read by an earlier way: read again; with no connection, as it was kept. */
+    @Test fun earlierReadingDoneAgain() = runBlocking<Unit> {
+        val file = page()
+        File(wordsFile(file, "en", false)).writeText("""{"w":600,"h":900,"blocks":[{"x":1,"y":1,"w":50,"h":20,"text":"OLD","lines":1,"ground":-1}]}""")
+        File(saidFile(file, "en", "fr", false, 0)).writeText("""["vieux"]""")
+        val shouting = Shouting(listOf(PageWords(10, 10, 200, 60, "RUN AWAY!", 1)))
+        val offline = object : Platform by shouting { override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = Answer(0, ByteArray(0)) }
+        assertEquals(listOf("vieux"), translatePage(offline, file, "fr", "en")?.said)
+        val t = assertNotNull(translatePage(shouting, file, "fr", "en"))
+        assertEquals(listOf("RUN AWAY!"), t.blocks.map { it.text }); assertEquals(listOf("fr:RUN AWAY!"), t.said)
+        val read = shouting.read; translatePage(shouting, file, "fr", "en"); assertEquals(read, shouting.read, "kept now")
+        listOf(wordsFile(file, "en", false), saidFile(file, "en", "fr", false), saidFile(file, "en", "fr", false, 0)).forEach { File(it).delete() }
+    }
+
     /** What upper-cases what it is asked, and reads [words] off any page (counting how often): a translator and a reader to watch. */
     private class Shouting(val words: List<PageWords>) : Platform by DesktopPlatform(File("/tmp/none"), File("/tmp/none"), kotlinx.coroutines.GlobalScope) {
         var read = 0; var asked = 0

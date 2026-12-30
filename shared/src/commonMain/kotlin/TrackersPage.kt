@@ -7,11 +7,15 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -28,6 +32,8 @@ fun TrackersPage(nav: Nav) {
     var said by remember { mutableStateOf<Outcome?>(null) }
     var invite by remember { mutableStateOf<Invite?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
+    /** The one whose token is being asked for. */
+    var token by remember { mutableStateOf<Tracker?>(null) }
     val scope = rememberCoroutineScope()
     val edge = if (wide) 28.dp else 20.dp
     FirstFocus(first)
@@ -66,6 +72,7 @@ fun TrackersPage(nav: Nav) {
                                 pressed = x
                                 if (x.client.isEmpty()) said = bad(tr("This build has no {1}", x.label))
                                 else if (x in t.logins) nav.sheet = Sheet(x.label, tr("What is marked there stays."), listOf(tr("Stay signed in") to {}, tr("Sign out") to { t.signOut(x); Unit }))
+                                else if (x == Tracker.MangaBaka) { said = null; token = x }
                                 else enter(x)
                             }
                             repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
@@ -88,6 +95,7 @@ fun TrackersPage(nav: Nav) {
             item { Fact("↺", tr("Your lists there show in Library, and what you are partway through comes to Keep watching.")) }
         } } }
         invite?.let { v -> InvitePanel(pressed?.label.orEmpty(), v, ::stop) }
+        token?.let { x -> TokenPanel(x, BAKA_TOKENS, { token = null; nav.closedSheet++ }) { said = good(tr("{1} is on. What you read from now on is told there", x.label)); token = null; nav.closedSheet++ } }
     }
 }
 
@@ -125,6 +133,49 @@ internal fun Fact(sign: String, text: String, modifier: Modifier = Modifier) =
         Txt(sign, LocalType.current.small.copy(color = Ink.pandan, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), maxLines = 1)
         Txt(text, LocalType.current.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal, lineHeight = 17.sp), Modifier.weight(1f), 5)
     }
+
+/** A tracker signed in to by a token the person makes on its [page]: where to make it, a field for it, and what came of it. */
+@Composable
+private fun BoxScope.TokenPanel(x: Tracker, page: String, onClose: () -> Unit, onDone: () -> Unit) {
+    val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current || store.platform.isTv
+    val token = remember { TextFieldState() }; val first = remember { FocusRequester() }; val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }; var wrong by remember { mutableStateOf<String?>(null) }
+    if (!store.platform.hasTouch) LaunchedEffect(Unit) { first.take() }
+    store.platform.BackHandler(true, onClose)
+    fun save() {
+        val v = token.text.toString().trim()
+        if (v.isEmpty()) { wrong = tr("It needs a token"); return }
+        if (!busy) scope.launch { busy = true; wrong = null; try { wrong = store.trackers.byToken(x, v); if (wrong == null) onDone() } finally { busy = false } }
+    }
+    val short = page.removePrefix("https://")
+    Box(Modifier.fillMaxSize().dimsPage().clickable(null, null) { onClose() }.focusProperties { canFocus = false })
+    Column(Modifier.align(Alignment.Center).imePadding().padding(16.dp).widthIn(max = if (wide) 720.dp else 560.dp).panelled(RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }) {
+        Row(Modifier.weight(1f, fill = false).then(if (store.platform.hasTouch) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(start = 24.dp, end = 24.dp, top = 24.dp), Arrangement.spacedBy(24.dp)) {
+            Column(Modifier.weight(1f).focusProperties { canFocus = true }.keepsFocus(), Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TrackerLogo(x, 46.dp)
+                    Column(Modifier.weight(1f)) { Txt(tr("Sign in to {1}", x.label), type.title, maxLines = 2); Txt(x.note, settingNote(type), Modifier.padding(top = 3.dp), 2) }
+                }
+                Txt(tr("Sign in on its page, make a token there and paste it here. It lasts a year."), settingNote(type), maxLines = 6)
+                Field(token, tr("Token"), Modifier.focusRequester(first).fillMaxWidth(), ImeAction.Done, ground = Ink.base) { save() }
+                if (busy) Txt(tr("Checking"), settingNote(type), maxLines = 1) else wrong?.let { Said(bad(it)) }
+                if (!store.platform.isTv) Row(Modifier.fillMaxWidth().pressable(16.dp) { store.platform.openPage(page) }.background(Ink.base, RoundedCornerShape(16.dp)).border(1.dp, Ink.line, RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Box(Modifier.size(32.dp).background(Ink.line, RoundedCornerShape(10.dp)), Alignment.Center) { Icon(Icons.key, 16.dp, Ink.pandan) }
+                    Column(Modifier.weight(1f)) { Txt(tr("Make a token"), settingName(type), maxLines = 2); Txt(short, settingNote(type), maxLines = 2) }
+                    Icon(Icons.forward, 16.dp, Ink.mute)
+                }
+            }
+            if (wide) Column(Modifier.width(172.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+                QrPicture(page, 156.dp)
+                Txt(short, type.small.copy(textAlign = TextAlign.Center), maxLines = 3)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 20.dp).parted(true, 0.dp).padding(horizontal = 24.dp, vertical = 16.dp).focusProperties { canFocus = true }.keepsFocus(), Arrangement.spacedBy(10.dp, Alignment.End), Alignment.CenterVertically) {
+            Button(tr("Close"), look = Look.Quiet, onClick = onClose)
+            Button(if (busy) tr("Checking") else tr("Connect"), look = Look.Primary) { save() }
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

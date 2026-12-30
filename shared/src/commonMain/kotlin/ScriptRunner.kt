@@ -64,6 +64,17 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
     private class Call(val done: String, val world: ScriptWorld, val ask: ScriptAsk?, val other: (channel: String, text: String) -> Any?) {
         val result = CompletableDeferred<String>()
         val clearing = kotlinx.coroutines.flow.MutableStateFlow(0)
+        /** Done once the call is over: a request a script is held at ([fetchNow]) is let go. */
+        val over = CompletableDeferred<Unit>()
+        /**
+         * A request answered at once, the script held meanwhile, for extensions written so (Mornye's): the app's own answer to
+         * "fetch" ([ask]) where it has one, else the web's.
+         */
+        fun fetchNow(o: JsonObject): String = runBlocking {
+            val asked = async { try { ask?.invoke("fetch", o) ?: world.fetch(o) } catch (e: CancellationException) { throw e } catch (t: Throwable) { buildJsonObject { put("__nuvioError", t.message ?: "It failed") }.toString() } }
+            val end = launch { over.await(); asked.cancel() }
+            try { asked.await() } catch (_: CancellationException) { """{"__nuvioError":"cancelled"}""" } finally { end.cancel() }
+        }
     }
 
     /** An engine with an extension's setup read once, kept for its next call: [call] the one running in it. */
@@ -82,6 +93,7 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
                     channel == c.done -> { c.result.complete(text); null }
                     channel == "nuvio_log" -> { heard?.invoke(text); null }
                     channel == "nuvio_crypto" -> c.world.crypto(obj(text))
+                    channel == "fetch_now" -> c.fetchNow(obj(text))
                     channel.startsWith("nuvio_dom_") -> c.world.page(channel.removePrefix("nuvio_dom_"), obj(text))
                     else -> c.other(channel, text)
                 }
@@ -198,6 +210,7 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
                 out = out ?: """{"error":"It took too long"}"""
                 // What it left going (a request it didn't wait for, a timer) given a moment to end, else the engine is let go.
                 clean = answered && withTimeoutOrNull(SETTLE_MS) { run.join() } != null && !run.isCancelled && !(engine.uses > 0 && faulted(out))
+                c.over.complete(Unit)
                 c.world.close()
                 if (!clean) { runCatching { engine.js.interruptEvaluation() }; withTimeoutOrNull(3000) { run.cancelAndJoin() } }
                 out

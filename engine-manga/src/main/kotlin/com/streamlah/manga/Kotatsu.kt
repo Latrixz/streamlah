@@ -78,6 +78,10 @@ object Kotatsu {
     fun versionOf(file: File): Int = runCatching {
         ZipFile(file).use { z -> z.getEntry("classes.dex")?.time }?.let { ((it - EPOCH_2020) / 60_000L).toInt().coerceAtLeast(1) }
     }.getOrNull() ?: 1
+    /** The same of a plugin whose DEX says no date (Sheby's builds: 1970), by when the server says the file was made ([lastModified]). */
+    fun versionOf(file: File, lastModified: String?): Int = versionOf(file).takeIf { it > 1 }
+        ?: lastModified?.takeIf { it.isNotBlank() }?.let { runCatching { java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(it) }.getOrNull() }
+            ?.let { ((it.time - EPOCH_2020) / 60_000L).toInt().coerceAtLeast(1) } ?: 1
     private const val EPOCH_2020 = 1577836800000L
 
     /** A source's id: from its plugin's name and its own, as Mihon's are made from theirs. */
@@ -116,7 +120,7 @@ object Kotatsu {
             file.delete(); if (!part.renameTo(file)) { part.copyTo(file, overwrite = true); part.delete() }
         }
         val plugin = open(file)
-        val version = versionOf(file)
+        val version = versionOf(file, runCatching { tags.readLines().getOrNull(1) }.getOrNull())
         val named = nameOf(url)
         return buildJsonObject {
             put("name", named); put("kotatsu", true)
@@ -136,7 +140,8 @@ object Kotatsu {
     /** A plugin's list's name: its GitHub repository's ("UMA"), else its file's. */
     fun nameOf(url: String): String {
         val path = url.substringBefore('?').substringAfter("://").split('/')
-        if (path.firstOrNull() == "github.com" && path.size > 2) return path[2]
+        // Sheby's repository has several makers' plugins: named by the maker, as the file is.
+        if (path.firstOrNull() == "github.com" && path.size > 2 && path[2] != "kotatsu-multi-parsers") return path[2]
         return path.lastOrNull()?.removeSuffix(".jar")?.replaceFirstChar { it.uppercase() }?.ifEmpty { null } ?: "Kotatsu"
     }
 

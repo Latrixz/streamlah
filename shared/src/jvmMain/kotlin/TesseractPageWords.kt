@@ -72,7 +72,7 @@ internal class TesseractPageWords(private val dir: File, private val fetch: susp
                     // Words anywhere, in no order: a page of balloons, not a column of text.
                     api.SetPageSegMode(tesseract.PSM_SPARSE_TEXT)
                     val w = pixels.width; val h = pixels.height
-                    val read = ArrayList<PageLine>()
+                    val read = PieceLines(w, h)
                     val level = tesseract.RIL_TEXTLINE
                     for ((top, bottom) in pagePieces(w, h, rows)) {
                         // Each piece a picture of its own (Tesseract's rectangle within one read the first piece's marks each time).
@@ -92,13 +92,13 @@ internal class TesseractPageWords(private val dir: File, private val fetch: susp
                                     val x0 = IntArray(1); val y0 = IntArray(1); val x1 = IntArray(1); val y1 = IntArray(1)
                                     if (!it.BoundingBox(level, x0, y0, x1, y1)) continue
                                     val l = PageLine(x0[0].toDouble(), (top + y0[0]).toDouble(), (x1[0] - x0[0]).toDouble(), (y1[0] - y0[0]).toDouble(), text)
-                                    if (!readTwice(l, read)) read += l
+                                    read.add(l, top, bottom)
                                 } while (it.Next(level))
                             } finally { it.deallocate() }
                         } finally { leptonica.pixDestroy(piece) }
                     }
                     val spaced = !(lang.orEmpty().startsWith("ja") || lang.orEmpty().startsWith("zh"))
-                    pageBlocks(read, spaced)
+                    pageBlocks(read.all(), spaced)
                 } finally { api.End(); api.deallocate(); leptonica.pixDestroy(pix) }
             }.onFailure { say("translate: the page's words couldn't be read: $it") }.getOrNull()
         }

@@ -349,7 +349,7 @@ fun ExploreFindScreen(s: Screen.ExploreFind, nav: Nav) {
                 item { Segments(listOf(tr("All") to (s.kind == null), tr("Films") to (s.kind == "movie"), tr("Shows") to (s.kind == "tv"))) { s.kind = listOf(null, "movie", "tv")[it] } }
                 item { Spacer(Modifier.width(4.dp)) }
             }
-            item { Chip(tr("Filters"), seek.any, icon = Icons.options) { filters() } }
+            if (s.what.filtered(store.adult)) item { Chip(tr("Filters"), seek.any, icon = Icons.options) { filters() } }
             for ((name, off) in inUse) item(key = "off-$name") { Chip(name, true, after = Icons.close) { off() } }
             // Nothing typed: all that fits the filters, in an order to choose.
             if (seek.any && s.query.text.isBlank()) item(key = " order") { SlidingChoice(FindOrder.entries.map { it.label }, s.order.ordinal, height = 36.dp) { s.order = FindOrder.entries[it] } }
@@ -425,7 +425,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
         val own = at.copy(poster = at.poster ?: t.poster); val film = Episode(own.name, null, null, own.url, null, null, null)
         chooseStream(store, nav, scope, own, own.url, film) { chosen -> nav.push(Screen.Play(own, listOf(film), 0, store.progress(own)?.positionMs ?: 0, d?.background, chosen = chosen)) }
     }
-    fun search() { nav.stack.clear(); nav.query.setTextAndPlaceCursorAtEnd(t.name); nav.foundOpened = null; nav.searchHere = false; nav.searchExplore = false; nav.tab = Tab.Search; store.find(t.name, null) }
+    fun search() { nav.searchFor(t.name) }
     // The stream add-ons, asked by the title's IMDb id, before the sources that are searched by name.
     // An anime with no IMDb id (AniList's): by its Kitsu id, as anime add-ons know it.
     val kitsu by produceState<String?>(null, d) { val a = d?.ids?.get("anilist"); if (a != null && d.ids["imdb"] == null && !t.read) value = store.kitsuOf(a) }

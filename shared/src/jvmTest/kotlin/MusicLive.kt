@@ -17,11 +17,13 @@ class MusicLive {
     }
 
     /** Plays [s] for a while: true once it has gone past two seconds in. */
-    private fun plays(s: MusicStream, live: Boolean): Boolean {
+    internal fun plays(s: MusicStream, live: Boolean): Boolean {
         System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
         val m = JvmMpv.make() as? JvmMpv ?: error("no mpv")
         listOf("vid" to "no", "video" to "no", "vo" to "null", "audio-display" to "no", "terminal" to "no", "idle" to "yes", "ytdl" to "no", "volume" to "0").forEach { (k, v) -> m.option(k, v) }
-        if (s.headers.isNotEmpty()) m.option("http-header-fields", s.headers.entries.joinToString(",") { "${it.key}: ${it.value}" })
+        // As the app's player gives them: the browser's name by itself, a comma in the others kept.
+        s.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { m.option("user-agent", it.value) }
+        s.headers.filterKeys { !it.equals("User-Agent", true) }.takeIf { it.isNotEmpty() }?.let { h -> m.option("http-header-fields", h.entries.joinToString(",") { "${it.key}: ${it.value.replace(",", "\\,")}" }) }
         m.startSound()
         m.command("loadfile", s.url, "replace")
         val until = System.currentTimeMillis() + 25_000

@@ -45,12 +45,13 @@ class TrackerAddsTest {
 
     @Test fun whoTakesWhat() {
         fun of(t: Title) = Tracker.entries.associateWith { takes(it, t) }
-        val anime = Title("a", "1", ANILIST, type = "Anime"); assertTrue(of(anime).values.all { it == TrackerTakes.Sure })
-        assertEquals(setOf(Tracker.AniList, Tracker.Mal), of(Title("m", "1", "s", type = MangaParts.KIND)).filterValues { it != TrackerTakes.No }.keys)
+        val anime = Title("a", "1", ANILIST, type = "Anime"); assertEquals(setOf(Tracker.MangaBaka), of(anime).filterValues { it != TrackerTakes.Sure }.keys)
+        assertEquals(setOf(Tracker.AniList, Tracker.Mal, Tracker.MangaBaka), of(Title("m", "1", "s", type = MangaParts.KIND)).filterValues { it != TrackerTakes.No }.keys)
         // A source's plain series may be an anime: AniList and MyAnimeList only once it is found there.
         assertEquals(setOf(Tracker.AniList, Tracker.Mal), of(heart).filterValues { it == TrackerTakes.Maybe }.keys)
         assertEquals(TrackerTakes.No, takes(Tracker.AniList, heart.copy(type = "AsianDrama"))); assertEquals(TrackerTakes.Sure, takes(Tracker.Simkl, heart.copy(type = "AsianDrama")))
-        for (k in listOf("Live", "Music", "NSFW", NovelParts.KIND)) assertTrue(of(heart.copy(type = k)).values.all { it == TrackerTakes.No }, k)
+        for (k in listOf("Live", "Music", "NSFW")) assertTrue(of(heart.copy(type = k)).values.all { it == TrackerTakes.No }, k)
+        assertEquals(setOf(Tracker.MangaBaka), of(heart.copy(type = NovelParts.KIND)).filterValues { it != TrackerTakes.No }.keys)
     }
 
     /** The one asked about: a source has it as a plain series, and it is found among anime by its name and its very year, on none of the lists. */

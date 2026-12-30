@@ -28,6 +28,7 @@ class AndroidAudio(private val context: Context, private val client: okhttp3.OkH
     override var events: AudioEvents? = null
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var pos = 0L; @Volatile private var dur = 0L; @Volatile private var going = false; @Volatile private var waiting = false
+    @Volatile private var kind: SoundIs? = null
     private var live = false
     private var controller: Any? = null
 
@@ -74,7 +75,8 @@ class AndroidAudio(private val context: Context, private val client: okhttp3.OkH
     private fun tick() {
         main.postDelayed({
             if (MusicService.audio === this) {
-                runCatching { pos = exo.currentPosition; dur = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0; going = exo.isPlaying; waiting = exo.playbackState == Media3Player.STATE_BUFFERING || exo.playWhenReady && exo.playbackState == Media3Player.STATE_IDLE }
+                runCatching { pos = exo.currentPosition; dur = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0; going = exo.isPlaying; waiting = exo.playbackState == Media3Player.STATE_BUFFERING || exo.playWhenReady && exo.playbackState == Media3Player.STATE_IDLE
+                    kind = exo.audioFormat?.let { f -> (f.sampleMimeType ?: f.codecs)?.let { SoundIs(it, f.bitrate.coerceAtLeast(0), f.sampleRate.coerceAtLeast(0)) } } }
                 tick()
             }
         }, 250)
@@ -134,6 +136,7 @@ class AndroidAudio(private val context: Context, private val client: okhttp3.OkH
     override val durationMs get() = dur
     override val playing get() = going
     override val buffering get() = waiting
+    override val sound: SoundIs? get() = kind
     /** The session shows what the player has: each song's name, artist and picture went with it. */
     override fun show(n: NowPlaying?) {}
     override fun volume(v: Float) = main.post { exo.volume = v }.let {}

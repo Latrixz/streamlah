@@ -17,6 +17,7 @@ import dev.akash.cs3engine.ui.Sorting
 import dev.akash.cs3engine.ui.UiActions
 import dev.akash.cs3engine.ui.UiSession
 import dev.akash.cs3engine.ui.UiTree
+import dev.akash.cs3engine.ui.looksLikeCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -58,6 +59,9 @@ class JvmUiHost(
 
     /** Background pages parked for their second sort ([Sorting.Later]), with their extension: one forgotten meanwhile is never sorted. */
     private val parked = LinkedHashMap<Ui.Window, File>()
+
+    /** StreamLah: checks held for the person ([Sorting.Hold]), by extension. Their pages load once they are shown. */
+    private val held = HashMap<String, Ui.Window>()
 
     /** The web views' pages (part 5): told which web views are on screen after each read. Set once, as the engine starts. */
     @Volatile
@@ -148,6 +152,7 @@ class JvmUiHost(
             parked.remove(window)
             forceOut(window)
         }
+        held.remove(plugin.absolutePath)?.let(::forceOut)
         val windows = kept.take(plugin)
         windows.forEach(::forceOut)
         if (windows.isNotEmpty()) popups?.kept(plugin, emptyList(), null)
@@ -220,7 +225,8 @@ class JvmUiHost(
                 take(window, screen.session)
                 return@post
             }
-            when (val sorting = popups.sort(plugin, window.root.holdsPage(), window.unseen())) {
+            val unseen = window.unseen()
+            when (val sorting = popups.sort(plugin, window.root.holdsPage(), unseen)) {
                 is Sorting.Show -> {
                     // The person waits on it: shown at once, but for a word about support, which can wait for them, as
                     // on Android (Phisher's donation dialog, shown as its home page loads, came up as a title opened).
@@ -234,14 +240,15 @@ class JvmUiHost(
                 Sorting.Keep -> keep(window, plugin, popups)
                 is Sorting.Later -> {
                     parked[window] = plugin
-                    MainThread.postDelayed({ sortPage(window, plugin, popups) }, sorting.afterMs)
+                    MainThread.postDelayed({ sortPage(window, plugin, popups, unseen) }, sorting.afterMs)
                 }
+                Sorting.Hold -> {}
             }
         }
     }
 
     /** A background window holding a page, parked [Sorting.Later]: taken into its screen if one opened, else sorted again. */
-    private fun sortPage(window: Ui.Window, plugin: File, popups: Popups) {
+    private fun sortPage(window: Ui.Window, plugin: File, popups: Popups, unseen: Boolean) {
         // Forgotten meanwhile (its extension unloaded): nothing left to sort.
         if (parked.remove(window) == null) return
         // Closed meanwhile (its extension's own success, or the call ended it): nothing left to sort.
@@ -250,14 +257,33 @@ class JvmUiHost(
             take(window, screen.session)
             return
         }
-        if (popups.sortPage(plugin) == Sorting.Drop) drop(window, plugin, popups) else keep(window, plugin, popups)
+        // One its extension made invisible is no check a person could pass.
+        val check = !unseen && looksLikeCheck(UiTree(NodeIds()).wordsOf(window.root))
+        when (popups.sortPage(plugin, check)) {
+            Sorting.Hold -> { held[plugin.absolutePath] = window; popups.held(plugin) }
+            Sorting.Drop -> drop(window, plugin, popups, check)
+            else -> keep(window, plugin, popups)
+        }
+    }
+
+    override suspend fun openHeld(session: UiSession, plugin: File): Boolean = withContext(Dispatchers.Main.immediate) {
+        val window = held.remove(plugin.absolutePath)?.takeIf { Ui.isShowing(it.root) } ?: return@withContext false
+        screens[plugin.absolutePath] = Screen(session)
+        take(window, session)
+        true
+    }
+
+    override suspend fun dropHeld(plugin: File): Boolean = withContext(Dispatchers.Main.immediate) {
+        val window = held.remove(plugin.absolutePath) ?: return@withContext false
+        cancel(window)
+        true
     }
 
     /** A page a call of its extension waits on: closed as the person would close it, so the call goes on. */
-    private fun drop(window: Ui.Window, plugin: File, popups: Popups) {
+    private fun drop(window: Ui.Window, plugin: File, popups: Popups, check: Boolean = false) {
         HostHooks.log("${plugin.name}'s background window with a page in it, which a call waits on, closes, as if closed")
         cancel(window)
-        popups.dropped(plugin, "page")
+        popups.dropped(plugin, if (check) "check" else "page")
     }
 
     /** Kept out of sight for the extension's Support button, titled by its first words. */
@@ -279,6 +305,8 @@ class JvmUiHost(
 
     override fun dismissed(window: Ui.Window) {
         parked.remove(window)
+        // A held check its extension closed by itself: the site let it through.
+        held.entries.firstOrNull { it.value === window }?.let { (path, _) -> held.remove(path); popups?.heldGone(File(path)) }
         // A kept window its extension closed by itself: its Support button follows.
         kept.gone { it === window }?.let { plugin -> popups?.kept(plugin, kept.titles(plugin), null) }
         val gone = captured.firstOrNull { it.window === window } ?: return

@@ -41,6 +41,7 @@ private class SecondSeekHead(private val inner: Extractor) : Extractor by inner 
      */
     private var asked = -1L
 
+    override fun init(output: ExtractorOutput) = inner.init(PlainBase(output))
     override fun seek(position: Long, timeUs: Long) {
         asked = -1L
         // Opened again from elsewhere before it looked: as it is.

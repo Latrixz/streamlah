@@ -15,6 +15,7 @@
 // already syncing sends its code for that PIN (POST /v1/pair/<pin>).
 
 import { introDb, forgetSends } from './skips.js';
+import { wrong, forgetWrong } from './wrong.js';
 import { friends, forgetFriends } from './friends.js';
 import { support } from './support.js';
 // The wires friends.js opens (Durable Objects, bound as WIRE in wrangler.toml).
@@ -108,6 +109,9 @@ async function handle(request, env) {
 
   // Skip times marked in the player, sent on to IntroDB with StreamLah's key (skips.js).
   if (path === '/v1/introdb' && request.method === 'POST') return introDb(request, env);
+
+  // Sources told of as having another film under a title's name (wrong.js).
+  if (path === '/v1/wrong' || path === '/v1/wrong/back') return wrong(request, env);
 
   // Friends: handles, codes and an inbox of sealed messages for each profile's key (friends.js).
   if (path.startsWith('/v1/friends/')) return friends(request, env, path);
@@ -313,6 +317,7 @@ async function cleanUp(env) {
   }
   await env.DB.prepare('DELETE FROM pairings WHERE expires_at < ?').bind(Date.now()).run();
   await forgetSends(env);
+  await forgetWrong(env);
   await forgetFriends(env);
   return results.length;
 }

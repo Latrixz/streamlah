@@ -31,6 +31,8 @@ data class MediaServer(
     /** A website's: what was found of it when it was looked at. */ val site: SiteMap? = null,
     /** A website's name as the person renamed it; [name] stays what its titles are kept under. */ val label: String? = null,
     /** A website turned off by the person: kept and synced, but not on Home, in Search or in the Browser's sites; what was saved from it still opens. */ val off: Boolean = false,
+    /** Whose it is: the sets of extensions ([kitId]) it goes with, as a profile with its own has its own websites and servers too; null for every one's, as all were before. */
+    val whose: List<String>? = null,
 ) {
     val sourceId get() = "$SERVER_PLUGIN/$name"
     /** The name it shows: the person's, else a website added under its address by the site's own word ("luciferdonghua"). */
@@ -38,6 +40,15 @@ data class MediaServer(
 }
 
 const val SERVER_PLUGIN = "server"
+
+/** Goes with the extensions of [kit] ([kitId]). */
+fun MediaServer.goesWith(kit: String) = whose?.let { kit in it } ?: true
+/** This one for [kit] too. */
+fun MediaServer.alsoFor(kit: String) = if (goesWith(kit)) this else copy(whose = (whose.orEmpty() + kit).sorted())
+/** These no longer for [kit]; what was every one's stays for [others], and one nobody has any more goes. */
+fun List<MediaServer>.without(kit: String, others: Set<String>): List<MediaServer> = mapNotNull { m ->
+    if (!m.goesWith(kit)) m else ((m.whose?.toSet() ?: others) - kit).takeIf { it.isNotEmpty() }?.let { m.copy(whose = it.sorted()) }
+}
 
 /** What a server gives the app: rows for home, a search, a title's page and its streams. */
 interface ServerShelf {
@@ -187,6 +198,8 @@ class SavedMarks(private val keys: Set<String>, private val names: Map<String, L
         fun kinds(t: Title): List<String> = when (val k = kind(t)) { "r" -> manga; "n" -> novels; "" -> unsaid; else -> listOf(k, "") }
         /** What a tracker's list has to read: its manga list holds novels too, and doesn't always say which. */
         const val TRACKED_READ = "rt"
+        /** A listed title's: MangaBaka tells novels from manga, the comic and the novel of one name being two there. */
+        fun kind(x: Listed) = if (x.manga && !x.title.ofBaka) TRACKED_READ else kind(x.title)
         private val manga = listOf("r", TRACKED_READ); private val novels = listOf("n", TRACKED_READ); private val unsaid = listOf("", "f", "t", "m", "l")
         fun named(plain: String, kind: String) = if (kind.isEmpty()) plain else "$kind:$plain"
         /** The same year, near enough (a year apart, where one source counts its release and another its first showing), or one not known. */
@@ -201,6 +214,37 @@ class SavedMarks(private val keys: Set<String>, private val names: Map<String, L
         fun same(name: String, year: Int?, savedYear: Int?, savedThe: Boolean) =
             if (year != null && savedYear != null) kotlin.math.abs(year - savedYear) <= 1 else articled(name) == savedThe
     }
+}
+
+/**
+ * What is watched, or read to its end, matched as [Store.savedMarks] are: [done] (the profile's Completed) and what the trackers' [lists]
+ * have as Completed. Not a show still coming out (caught up isn't finished), nor a show or manga a tracker has as Completed that is
+ * [going] on here or on another tracker: AniList and MyAnimeList count each season as a title of its own.
+ */
+internal fun watchedOf(done: List<Done>, going: List<Title>, lists: Collection<List<Listed>>): SavedMarks {
+    class Marks { val keys = HashSet<String>(); val names = HashMap<String, MutableList<SavedMarks.Seen>>()
+        fun add(t: Title, kind: String = SavedMarks.kind(t)) { keys += t.key; plainTitle(t.name).takeIf { it.isNotEmpty() }?.let { names.getOrPut(SavedMarks.named(it, kind)) { ArrayList(1) } += SavedMarks.Seen(t) } }
+        fun add(x: Listed) = add(x.title, SavedMarks.kind(x))
+        fun made() = SavedMarks(keys, names) }
+    val seen = Marks(); for (d in done) if (!d.airing) seen.add(d.title)
+    if (lists.all { it.isEmpty() }) return seen.made()
+    val on = Marks(); for (t in going) { on.add(t); if (SavedMarks.reads(t)) on.add(t, SavedMarks.TRACKED_READ) }
+    for (l in lists) for (x in l) if (x.shelf == OnList.Watching || x.shelf == OnList.Paused) on.add(x)
+    val now = on.made()
+    for (l in lists) for (x in l) if (x.shelf == OnList.Completed && (x.title.isFilm || !now.has(x.title))) seen.add(x)
+    return seen.made()
+}
+
+/**
+ * Where [t], watched, is Completed on the trackers' [lists], to be moved or taken off there from its poster: the same title as [watchedOf]
+ * matches, the nearest year where two have its name (a person's own account is changed by it), and only one whose number there is known.
+ */
+internal fun completedOn(t: Title, lists: Map<Tracker, List<Listed>>): List<Pair<Tracker, Listed>> {
+    val plain = plainTitle(t.name); val kinds = SavedMarks.kinds(t)
+    fun same(x: Listed) = x.title.key == t.key || plain.isNotEmpty() && SavedMarks.kind(x) in kinds &&
+        plainTitle(x.title.name) == plain && SavedMarks.same(t.name, t.year, x.title.year, SavedMarks.articled(x.title.name))
+    fun apart(x: Listed) = if (x.title.key == t.key) -1 else if (t.year == null || x.title.year == null) 2 else kotlin.math.abs(t.year - x.title.year)
+    return lists.entries.sortedBy { it.key.ordinal }.mapNotNull { (tk, l) -> l.filter { it.shelf == OnList.Completed && it.ref != null && same(it) }.minByOrNull(::apart)?.let { tk to it } }
 }
 
 /** Where a title is saved ([Store.savedWhere]): in My list ([mine], this title or the same from elsewhere), in collections, and on trackers' lists. */

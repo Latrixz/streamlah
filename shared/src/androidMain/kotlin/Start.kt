@@ -37,7 +37,7 @@ object Shared {
         SingletonImageLoader.setSafe {
             // Pictures wait for drawing, not the other way round: few at once, and below it in priority.
             val decoders = quiet(if (platform.lowMemory) (if (Probe.on(8)) 2 else 3) else 4); val fetchers = quiet(8)
-            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })); add(SvgPictures); add(SpacePictures); add(PassedPictures); add(PictureAgent)
+            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })); add(SvgPictures); add(SpacePictures); add(OwnPictures); add(PassedPictures); add(PictureAgent)
                 // AVIF (Kisskh's posters) where Android reads none.
                 if (Build.VERSION.SDK_INT < 31) add(AvifPicture.Factory()) }
                 .memoryCache { MemoryCache.Builder().maxSizeBytes((if (platform.lowMemory) 28L else 90L) * 1024 * 1024).build() }
@@ -53,6 +53,11 @@ object Shared {
             CoroutineScope(Dispatchers.IO).launch { platform.torrentAt(android.net.Uri.parse(link))?.let { (n, b) -> withContext(Dispatchers.Main) { magnetOfTorrent(b)?.let { s.offer(it, n) } ?: run { s.notice = tr("That isn't a torrent file") } } } }
             return
         }
+        // An EPUB book opened with the app: copied, as another app lets it be read only now, and put in Your books.
+        if ((link.startsWith("content:") || link.startsWith("file:")) && (type == "application/epub+zip" || platform.isBook(android.net.Uri.parse(link)))) {
+            CoroutineScope(Dispatchers.IO).launch { val f = platform.copied(android.net.Uri.parse(link)); withContext(Dispatchers.Main) { if (f != null) s.ownBooks.bring(listOf(f)) else s.notice = tr("That book couldn't be added") } }
+            return
+        }
         s.offer(link, if (link.startsWith("content:")) platform.nameOf(android.net.Uri.parse(link)) else null)
     }
     /** A notification of something new, tapped: its title's page ([Store.openKey]). */
@@ -64,6 +69,7 @@ object Shared {
     /** What the app is doing, for the beats of StreamLah Test's report (AndroidCrashes). */
     fun doing(): String? = store?.busyNow()?.takeIf { it.isNotEmpty() }
     fun settleBars() { if (store != null) platform.settleBars() }
+    fun typing(on: Boolean) { if (store != null) platform.typing(on) }
     /** A remote's or a keyboard's arrows show the focus; a touch puts it away again (see AndroidPlatform.keyed). */
     fun key(e: android.view.KeyEvent) {
         if (store == null || e.action != android.view.KeyEvent.ACTION_DOWN) return
@@ -100,7 +106,7 @@ fun ComponentActivity.showStreamLah() {
     // The opening animation, once for the app's start (not as the screen comes back while the app runs).
     Opening.arm()
     // On a TV, Compose's animations go as fast as StillMotion says: not at all with light graphics.
-    if (store.platform.isTv) setContent(stillOnTv(store)) { App(store) } else setContent { App(store) }
+    if (store.platform.isTv) setContent(stillOnTv(store)) { App(store) } else setContent { BarsWhileTyping(Shared::typing) { App(store) } }
     // A mouse pressed outside what has the focus takes it away. An older television then hands it to the first thing on
     // the page, which scrolls there under the mouse and loses the click. There, what is clicked takes it instead (pressable).
     if (store.platform.isTv) composeView(window.decorView)?.autoClearFocusBehavior = androidx.compose.ui.platform.AutoClearFocusBehavior.None
@@ -108,7 +114,7 @@ fun ComponentActivity.showStreamLah() {
     if (store.platform.isTv) QuietAccessibility.keep(this, window.decorView)
     // A TV: the app paints every pixel; the window's own ground would be painted beneath all of them. A phone keeps it, in the
     // app's own colour (AndroidPlatform.bars): its window is moved and resized as the keyboard comes and goes, and without a
-    // ground the strip not yet painted showed white on some phones (Discord, Settings' search with the status bar hidden).
+    // ground a strip not yet painted could show. (The white strip with the status bar hidden is the keyboard's own: AndroidPlatform.typing.)
     if (store.platform.isTv) window.setBackgroundDrawable(null)
 }
 

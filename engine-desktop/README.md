@@ -38,14 +38,25 @@ What Streamlah changed in SkyStream's (once patches, now in the code):
   53 to 72 s the first time on a Mac and 3 to 4 minutes of its processors; now 11 s and 42 s. The giants (invokeMovieBox,
   2 GB before) fit in any heap; one over a class file's 64 KB is stood in for, as with it its whole class was refused
   (StreamPlay 778). FasterStepsTest holds them to dex2jar's own: `CS3=<a .cs3 or a folder>` on others.
+- Dex2Jar.kt (`open`, `AsNeeded`), PluginClassLoader.kt: an extension that isn't converted yet loads at once, each class
+  converted as it is first needed, on threads of their own; the rest follows on one thread of the lowest priority once
+  nothing is waited for, and is kept as a whole conversion is. MovieFox brings 21 extensions of its own and opens them all
+  as it loads. AsNeededTest holds the classes to a whole conversion's (CS3=<a folder of .cs3> for others than the fixture).
 - Dex2Jar.kt, Engine.kt: `convertPlugin{path}` converts an extension ahead of its loadPlugin on one thread of the lowest
   priority, then rests as long (3 s at most): the app asks it for updates nobody waits for (Store.fetchPlugin), which took a Windows computer's processor to
   70% and more with 200 extensions. The first use, an install and an update by hand convert at full speed, as before.
 - Engine.kt (as engine-android's): Home's rows can be asked at once, but one by one for an extension that wants them so
   (`sequentialMainPage`), as CloudStream does; the app asks four at a time.
+- Engine.kt (as engine-android's): a Home has a minute, or as long as its extension says (getMainPageTimeoutMs, two minutes
+  at most), not 30 s: NetMirror looks its titles' names up for 30 s at most first, and all it had found was lost.
+- ActivityManager.java: the device's memory is the computer's, not this engine's heap, which made StreamPlay take a
+  computer for a weak phone and ask 8 sites at once rather than 40; OwnPicks.kt has it pick anew where it had kept that.
+  iPhone's Java can't tell its memory: the heap still, there.
 - Engine.kt (as engine-android's): a loadLinks that has found some goes on up to two minutes (LINKS_LIMIT_MS), not
   30 s, as sources that ask many sites give each its own time (MovieFox: 15 to 45 s a server); `stopLinks{tell}` ends
   one the app no longer waits on.
+- ExtensionUi.kt, Popups.kt, ExtensionUiHost.kt, JvmUiHost.kt, Engine.kt (as engine-android's): a site's check that an extension shows
+  a window for while Home loads (`mainPage` with `by: "home"`) is held for the person (`checkHeld`, `openCheck`, `leaveCheck`), not closed unseen.
 - RemoteWebViewHost.kt, ClearanceInterceptor.kt, Engine.kt (as engine-android's): a check or page the app is asked for is
   taken back (`webRequest` with `cancel`) once the extension's request is cancelled or out of time, and a page's own time
   begins as it opens (`webStarted`), after 60 s at most in the app's line for its few hidden pages (PageRoom.kt).
@@ -63,7 +74,7 @@ What Streamlah changed in SkyStream's (once patches, now in the code):
   that isn't on screen still loads nothing.
 - android.graphics (Bitmap, BitmapFactory, Canvas, Paint, Typeface, Shader and its gradients, Matrix, Path, Rect,
   RectF), Uri.fromFile: an extension draws its own pictures (Eclipsia's LiveSports its posters, saved as JPEG and
-  given as file:// addresses). Pixels are an int[] of the Bitmap's; Java2D.java, the only class naming java.awt,
+  given as file:// addresses, put together in memory). Pixels are an int[] of the Bitmap's; Java2D.java, the only class naming java.awt,
   draws, measures text (an extension's own font files), reads (WebP by TwelveMonkeys', as engine-manga-jvm) and
   saves them. An iPhone's Java has no java.awt: there drawing fails as a LinkageError the callers catch, measuring
   gives 0, and the rest loads.

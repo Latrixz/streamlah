@@ -12,10 +12,10 @@ class SettingsFoundTest {
     private val code = File("src/commonMain/kotlin")
     /** The files that draw a page's lines, and from where in them (what is before is another page's, or the player's own). */
     private val pages = mapOf(
-        "PlayerSettings.kt" to (Part.Player to ""), "SubFonts.kt" to (Part.Player to "fun OwnFontRow"), "NovelPanel.kt" to (Part.Novels to "fun LazyListScope.bookGap"), "AmbiencePanel.kt" to (Part.Novels to ""), "ReaderSettings.kt" to (Part.Manga to "fun LazyListScope.mangaLook"),
+        "PlayerSettings.kt" to (Part.Player to ""), "SubFonts.kt" to (Part.Player to "fun OwnFontRow"), "NovelPanel.kt" to (Part.Novels to "fun LazyListScope.bookGap"), "BookFonts.kt" to (Part.Novels to "fun LazyListScope.bookLetters"), "AmbiencePanel.kt" to (Part.Novels to ""), "ReaderSettings.kt" to (Part.Manga to "fun LazyListScope.mangaLook"),
         "ModelsPage.kt" to (Part.Models to ""), "SyncPage.kt" to (Part.Sync to ""), "RemoteSettings.kt" to (Part.Remote to ""), "TrackersPage.kt" to (Part.Trackers to ""), "ServersPage.kt" to (Part.Servers to ""), "PacksPage.kt" to (Part.Share to ""))
     /** Files that only have the lines' own makings, no page. */
-    private val makings = setOf("BackupPage.kt", "SettingLook.kt", "SettingPictures.kt", "ServicesPage.kt", "PlayerPanel.kt", "PlayerSettingsParts.kt", "FirstSources.kt")
+    private val makings = setOf("BackupPage.kt", "SettingLook.kt", "SettingPictures.kt", "ServicesPage.kt", "PlayerPanel.kt", "PlayerSettingsParts.kt", "FirstSources.kt", "AppearancePage.kt")
     /** What is called with words and makes no line: text, buttons, questions, what a held one's menu offers, what is said. A new kind of line isn't here, so it is asked for. */
     private val noLine = setOf("Txt", "aside", "Button", "Sheet", "Said", "good", "bad", "Chip", "Field", "Pill", "ValuePill", "to", "note", "if", "when", "listOf", "listOfNotNull", "told", "Told",
         "ChoosePanel", "StatusCard", "EmptyStart", "ServerError", "SettingHead", "PageHead", "PageName", "PlayerKey", "RoundKey", "PinPad", "Doing", "menuOf")

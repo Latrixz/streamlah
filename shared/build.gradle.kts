@@ -47,6 +47,7 @@ kotlin {
         val javaMain by creating { dependsOn(commonMain.get()) }
         // What plays with mpv: the desktop and the iPhone always, Android where the person chose it (its pack downloaded).
         val mpvMain by creating { dependsOn(commonMain.get()) }
+        javaMain.dependsOn(mpvMain)
         // What draws with Skia: the desktop and the iPhone.
         val skikoMain by creating { dependsOn(mpvMain) }
         androidMain.get().dependsOn(mpvMain)

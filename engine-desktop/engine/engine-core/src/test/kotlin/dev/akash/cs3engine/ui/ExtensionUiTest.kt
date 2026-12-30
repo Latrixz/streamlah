@@ -30,6 +30,14 @@ class ExtensionUiTest {
         val forgotten = mutableListOf<File>()
         lateinit var popups: Popups
 
+        /** Extensions with a check held, and those whose was closed for them. */
+        val held = mutableSetOf<String>()
+        val droppedChecks = mutableListOf<String>()
+
+        override suspend fun openHeld(session: UiSession, plugin: File) = held.remove(plugin.absolutePath)
+
+        override suspend fun dropHeld(plugin: File) = held.remove(plugin.absolutePath).also { droppedChecks += plugin.absolutePath }
+
         override fun attach(popups: Popups) {
             this.popups = popups
         }
@@ -423,5 +431,64 @@ class ExtensionUiTest {
         now = 5_100
         assertFalse(ui.fullScreenEndedWith(plugin, since = 500, withinMs = 2_000), "gone 2.1 s before: the extension went on")
         assertFalse(ui.fullScreenEndedWith(plugin, since = 3_500, withinMs = 10_000), "not during this call")
+    }
+
+    /** A check of [plugin]'s met by Home's call, held as a platform holds it. */
+    private fun FakeHost.hold(plugin: File) {
+        assertEquals(Sorting.Hold, popups.sortPage(plugin, check = true))
+        held += plugin.absolutePath
+        popups.held(plugin)
+    }
+
+    @Test
+    fun `a check Home's call meets is held until the person opens it, and only one at a time`() = runBlocking {
+        val host = FakeHost()
+        val ui = ui(host)
+        ui.call(plugin) {
+            assertEquals(Sorting.Drop, host.popups.sortPage(plugin, check = true), "a search's: closed, as before")
+            ui.homeCall(plugin) {
+                assertEquals(Sorting.Drop, host.popups.sortPage(plugin), "a page that says nothing of a check")
+                host.hold(plugin)
+                assertTrue(ui.checkHeld(plugin))
+                assertEquals(Sorting.Drop, host.popups.sortPage(plugin, check = true), "one waits already")
+                val session = ui.openCheck(plugin)["session"]
+                assertEquals("check", named("uiOpened").single()["why"])
+                assertEquals(session, named("uiOpened").single()["session"])
+                assertFalse(ui.checkHeld(plugin))
+                assertEquals(emptyMap(), ui.openCheck(plugin), "nothing waits any more")
+            }
+        }
+        assertEquals(1, named("checkHeld").size)
+        assertEquals(listOf("opened"), named("checkGone").map { it["reason"] })
+        assertEquals(Sorting.Keep, host.popups.sortPage(plugin, check = true), "no call waits on it")
+    }
+
+    @Test
+    fun `a held check nobody comes for is closed, one that passes by itself says so, and one left goes at once`() = runBlocking {
+        val host = FakeHost()
+        val ui = ExtensionUi(host, { type, fields -> synchronized(events) { events += type to fields } }, heldLimitMs = 150)
+        ui.call(plugin) {
+            ui.homeCall(plugin) {
+                host.hold(plugin)
+                host.held.clear()
+                host.popups.heldGone(plugin)
+                assertFalse(ui.checkHeld(plugin))
+                host.hold(plugin)
+                ui.leaveCheck(plugin)
+                ui.leaveCheck(plugin)
+                assertEquals(1, host.droppedChecks.size)
+                host.hold(plugin)
+                delay(600)
+                assertFalse(ui.checkHeld(plugin))
+            }
+        }
+        assertEquals(2, host.droppedChecks.size)
+        assertEquals(listOf("closed", "left", "left"), named("checkGone").map { it["reason"] })
+    }
+
+    @Test
+    fun `a check is told from a promotion by its words`() {
+        for (w in listOf("Verify you are human", "Tap the checkbox if one appears. This closes by itself once you're verified.", "Just a moment...", "Cloudflare")) assertTrue(looksLikeCheck(listOf(w)), w)
+        for (w in listOf("Support us", "Join our Telegram", "Buy me a coffee", "New version available")) assertFalse(looksLikeCheck(listOf(w)), w)
     }
 }

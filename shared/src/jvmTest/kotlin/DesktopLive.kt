@@ -95,6 +95,15 @@ class DesktopLive {
         for (s in got.getOrNull()?.links.orEmpty()) {
             val answer = runBlocking { runCatching { platform.send(s.url, s.headers, null, "GET") }.getOrNull() }
             println("SITEPLAY ${s.name} q${s.quality} ${s.type} ${s.url.take(160)} headers=${s.headers.keys} -> ${answer?.code} ${answer?.text?.take(80)?.replace('\n', ' ')}")
+            // A playlist followed to its first piece: the video itself comes, not only its list.
+            var at = s.url; var text = answer?.text.orEmpty()
+            for (n in 1..3) {
+                if (!text.startsWith("#EXTM3U")) break
+                at = resolveAddress(at, text.lines().firstOrNull { it.isNotBlank() && !it.startsWith("#") } ?: break) ?: break
+                val a = runBlocking { runCatching { platform.send(at, s.headers, null, "GET") }.getOrNull() }
+                val list = a?.bytes?.take(7)?.toByteArray()?.decodeToString() == "#EXTM3U"; text = if (list) a!!.text else ""
+                println("SITEPLAY   leads to ${a?.code} ${a?.bytes?.size} bytes ${if (list) "a list of ${text.lines().count { it.startsWith("#EXTINF") }} pieces" else "a piece, first bytes ${a?.bytes?.take(4)}"}")
+            }
         }
         scope.cancel()
     }
@@ -109,6 +118,43 @@ class DesktopLive {
         println("CATCHON ${got.size} caught")
         got.forEach { println("CATCHON q${it.quality} ${it.url.take(180)} headers=${it.headers.keys}") }
         scope.cancel()
+    }
+    /**
+     * Live TV's channels gone through as a television's, in the real player: SURF=<a folder with a saved.json that has a playlist> [SURFTO=<its .m3u's
+     * lines to go by, 8>]. Each change says how long until the picture, the longest the window's thread was held up, and what it cost.
+     */
+    @Test fun surfs() {
+        val dir = File(System.getenv("SURF") ?: return); val times = System.getenv("SURFTO")?.toInt() ?: 8
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val platform = DesktopPlatform(dir, File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        fun <T> main(f: suspend () -> T) = runBlocking(Dispatchers.Main) { f() }
+        main { store.start().join(); store.setPrefs { it.copy(lookAsked = true, orders = it.orders.copy(surfDesk = true)) }; store.languagesChosen(); store.live.start() }
+        for (i in 0 until 600) { if (!store.live.loading && store.live.channels.isNotEmpty()) break; Thread.sleep(100) }
+        println("SURF ${store.live.channels.size} channels")
+        val worst = java.util.concurrent.atomic.AtomicLong(); var on = true
+        Thread { while (on) { val t = System.nanoTime(); javax.swing.SwingUtilities.invokeLater { val l = (System.nanoTime() - t) / 1_000_000; worst.accumulateAndGet(l, ::maxOf) }; Thread.sleep(15) } }.apply { isDaemon = true }.start()
+        val os = java.lang.management.ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean
+        runComposeUiTest {
+            val nav = Nav(); val list = store.live.channels.take(40)
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides true) { Box(Modifier.size(1240.dp, 780.dp).background(Ink.base)) { PlayerLayer(nav, true) } } }
+            mainClock.autoAdvance = false
+            fun run(ms: Int, until: () -> Boolean = { false }): Boolean { val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { if (until()) return true; mainClock.advanceTimeByFrame(); Thread.sleep(16) }; return false }
+            fun shot(n: String) = runCatching { File(dir, "looks").mkdirs(); javax.imageio.ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(dir, "looks/$n.png")) }
+            runOnIdle { store.live.open(list[0], nav, list) }
+            run(150); shot("surf0-opening"); run(500); shot("surf0-0.6s")
+            run(8000) { platform.shownNow()?.showing == true }; run(3000)
+            for (i in 1..times) {
+                worst.set(0); val cpu = os.processCpuTime; val t = System.currentTimeMillis(); val old = platform.shownNow()
+                onAllNodes(isFocused()).onFirst().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionUp) }
+                run(250); shot("surf$i-opening"); run(350); shot("surf$i-0.6s")
+                val shown = run(9000) { platform.shownNow().let { it !== old && it?.showing == true } }; val took = System.currentTimeMillis() - t; val held = worst.get(); val spent = (os.processCpuTime - cpu) / 1_000_000
+                worst.set(0); val c2 = os.processCpuTime; run(2500); shot("surf$i-after")
+                println("SURF $i ${(nav.stack.last() as Screen.Play).episodes[0].data.substringAfterLast('/').take(16)}: ${if (shown) "picture after $took ms" else "no picture"}, held up $held ms, cpu $spent ms; then in 2.5 s held up ${worst.get()} ms, cpu ${(os.processCpuTime - c2) / 1_000_000} ms")
+            }
+            platform.shownNow()?.release()
+        }
+        on = false; scope.cancel()
     }
     @Test fun plays() {
         val plugin = System.getenv("DESK") ?: return

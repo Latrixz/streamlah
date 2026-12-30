@@ -65,7 +65,8 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
                 if (pager.failed != null) { Spacer(Modifier.height(14.dp)); Button(tr("Try again")) { reload() } }
             }
             // As many across as fit (three at least on a phone), each widened to fill the row: no gap beside them.
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, cardW, 14.dp, if (wide) 1 else 3)
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val across = Shapes.of(pager?.items?.firstOrNull()); val tall = cardTall(across)
+            val (cols, w) = filling(maxWidth - edge * 2, if (across) wideCard(cardW) else cardW, 14.dp, if (wide || across) 1 else 3)
             Margins(14.dp, 70.dp) { LazyVerticalGrid(
                 GridCells.Fixed(cols), Modifier.fillMaxSize().scrollBar(grid), grid, PaddingValues(edge, 10.dp, edge, 60.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -74,9 +75,9 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
                 items(items.size, key = { items[it].url }, contentType = { 0 }) { i ->
                     val t = items[i]
                     val m = if (s.opened == t.key) Modifier.focusRequester(back) else if (i == 0 && sort == null && c.filters.isEmpty()) Modifier.focusRequester(first) else Modifier
-                    PosterCard(t, w, m) { s.opened = t.key; nav.push(Screen.DetailsOf(t)) }
+                    PosterCard(t, w, m, tall = tall) { s.opened = t.key; nav.push(Screen.DetailsOf(t)) }
                 }
-                if (pager != null && pager.loading) items(if (items.isEmpty()) 14 else 7, contentType = { 1 }) { Bone(Modifier.size(w, w * 1.5f), 10.dp) }
+                if (pager != null && pager.loading) items(if (items.isEmpty()) 14 else 7, contentType = { 1 }) { Bone(Modifier.size(w, w * tall), 10.dp) }
             } } }
         }
         Slides(choosing) { f, slide -> key(f) { Choices(f, s.filters[f.key] ?: if (f.key == SORT) sort?.value else null, slide, { if (choosing == f) choosing = null }) { v -> if (choosing == f) { choosing = null; set(f.key, v) } } } }

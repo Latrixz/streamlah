@@ -7,7 +7,7 @@ import kotlinx.serialization.json.Json
  * A profile's music between StreamLah devices, in sealed entries of StreamLah's own, as its collections are: a liked
  * song, an artist followed (or an album or playlist saved), a playlist's name, each of its songs and where in it, and
  * what was played lately (one entry, the latest few), the lists kept downloaded (one entry each) and the choices of how songs
- * downloaded elsewhere come (one entry, sent only once they aren't as they begin). SkyStream Dev passes over them.
+ * downloaded elsewhere come (one entry, sent only once they aren't as they begin), the words of a song that the person chose or moved, and what they say a song is. SkyStream Dev passes over them.
  */
 
 private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
@@ -29,19 +29,24 @@ fun musicEntries(profile: String, m: MusicSaved): Map<String, String> {
     }
     if (m.recent.isNotEmpty()) out["SLmR|$profile"] = json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Song.serializer()), m.recent.take(SENT_RECENT))
     for (id in m.keptDown) out["SLmK|$profile|$id"] = "1"
+    for (w in m.words) out["SLmW|$profile|" + md5(w.key)] = json.encodeToString(SongWords.serializer(), w)
+    for (d in m.details) out["SLmD|$profile|" + md5(d.key)] = json.encodeToString(SongDetails.serializer(), d)
     if (m.choices != MusicChoices()) out["SLmC|$profile"] = json.encodeToString(MusicChoices.serializer(), m.choices)
     return out
 }
 
 /** What changed from [old] to [now]: new or changed entries with their text, gone ones with null. */
 fun musicChanges(profile: String, old: MusicSaved, now: MusicSaved): Map<String, String?> {
-    val was = musicEntries(profile, old); val is_ = musicEntries(profile, now)
+    // Those said of songs, with pictures in them, only where one changed: this is asked at every song's start.
+    val same = old.details === now.details
+    val was = musicEntries(profile, if (same) old.copy(details = emptyList()) else old); val is_ = musicEntries(profile, if (same) now.copy(details = emptyList()) else now)
     return is_.filter { (k, v) -> was[k] != v } + (was.keys - is_.keys).associateWith { null }
 }
 
 /** [m] with what came from other devices: entries by key, null for gone. */
 fun MusicSaved.taking(came: Map<String, String?>): MusicSaved {
-    var liked = liked; var following = following; var kept = kept; var recent = recent; var keptDown = keptDown; var choices = choices
+    var liked = liked; var following = following; var kept = kept; var recent = recent; var keptDown = keptDown; var choices = choices; var words = words
+    val said = ArrayList<Pair<String, SongDetails?>>()
     val lists = LinkedHashMap<String, OwnPlaylist>(); this.lists.forEach { lists[it.id] = it }
     val songs = LinkedHashMap<String, LinkedHashMap<String, Placed?>>()
     for ((key, v) in came) {
@@ -52,6 +57,9 @@ fun MusicSaved.taking(came: Map<String, String?>): MusicSaved {
                 following = following.filter { md5(it.key) != p.getOrNull(2) }; kept = kept.filter { md5(it.key) != p.getOrNull(2) }
                 if (v != null) runCatching { json.decodeFromString(MusicItem.serializer(), v) }.getOrNull()?.let { if (it.kind == MusicKind.Artist) following = listOf(it) + following else kept = listOf(it) + kept }
             }
+            "SLmW" -> { words = words.filter { md5(it.key) != p.getOrNull(2) }; if (v != null) runCatching { json.decodeFromString(SongWords.serializer(), v) }.getOrNull()?.let { words = words + it } }
+            "SLmD" -> p.getOrNull(2)?.let { k -> val d = v?.let { runCatching { json.decodeFromString(SongDetails.serializer(), it) }.getOrNull() }
+                if (d != null) said += d.key to d else if (v == null) details.firstOrNull { md5(it.key) == k }?.let { said += it.key to null } }
             "SLmP" -> { val id = p.getOrNull(2) ?: continue; if (v == null) lists.remove(id) else lists[id] = lists[id]?.copy(name = v) ?: OwnPlaylist(id, v) }
             "SLmS" -> { val id = p.getOrNull(2) ?: continue; val k = p.getOrNull(3) ?: continue; songs.getOrPut(id) { LinkedHashMap() }[k] = v?.let { runCatching { json.decodeFromString(Placed.serializer(), it) }.getOrNull() } }
             // Played lately as the device that changed it last has it (newest wins), so a song taken out, or all cleared, goes
@@ -73,5 +81,7 @@ fun MusicSaved.taking(came: Map<String, String?>): MusicSaved {
         for ((k, x) in changed) if (x == null) placed.remove(k) else placed[k] = x
         lists[id] = l.copy(songs = placed.values.sortedBy { it.at }.map { it.song })
     }
-    return copy(liked = liked.distinctBy { it.key }, following = following.distinctBy { it.key }, kept = kept.distinctBy { it.key }, lists = lists.values.toList(), recent = recent, keptDown = keptDown, choices = choices)
+    return copy(liked = liked.distinctBy { it.key }, following = following.distinctBy { it.key }, kept = kept.distinctBy { it.key }, lists = lists.values.toList(), recent = recent, keptDown = keptDown, choices = choices, words = words)
+        // Last, over what came of the songs themselves, which a device that hadn't heard of it yet may have sent as they were.
+        .let { m -> said.fold(m) { a, (k, d) -> a.saying(k, d) }.detailed() }
 }

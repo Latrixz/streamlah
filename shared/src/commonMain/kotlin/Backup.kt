@@ -16,7 +16,7 @@ data class Backup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_
     val shelves: Map<String, Shelf> = emptyMap(), val kits: Map<String, Kit> = emptyMap(),
     /** Live TV's playlists kept from a file, and profiles' own pictures ([photoFile]): their text, by file name. */
     val files: Map<String, String> = emptyMap(),
-    /** Only in one locked with a password (as are the subtitle sites' and debrid services' keys in [saved], [Keys.unlocked]): the sign-ins to trackers ("trackers-<profile>") and media servers ("server-<id>"), as kept apart here. */
+    /** Only in one locked with a password (as are the subtitle sites' and debrid services' keys in [saved], [Keys.unlocked]): the sign-ins to trackers ([trackerSecrets]) and media servers ("server-<id>"), as kept apart here. */
     val secrets: Map<String, String> = emptyMap(),
     /** Each profile's friends, requests sent and come, blocks, and what it says of itself, by profile; its key for friends goes in [secrets] ("friend-key-<profile>"), so only in a locked one. */
     val friends: Map<String, FriendBook> = emptyMap()) {

@@ -22,9 +22,12 @@ import kotlin.math.abs
  * FrameExtractor, which opens the stream a second time and gives the whole picture nearest a moment. Asked one at a time, all of it
  * from the window's thread. Decoded by the processor, so the chip's decoder stays the video's; by the chip where that can't.
  * A stream that gives none is let be: only the time is shown.
+ *
+ * On a television ([tv]) the chip is never asked: many have one decoder for large videos, and a second beside it can break up the picture
+ * of 1080p and 4K (likely GitHub issue 70, where 720p was fine). See [ExoVideo.aside] for what is small enough there.
  */
 @OptIn(UnstableApi::class)
-internal class ExoThumbs(private val context: Context, private val sources: MediaSource.Factory) {
+internal class ExoThumbs(private val context: Context, private val sources: MediaSource.Factory, private val tv: Boolean = false) {
     var item: MediaItem? = null; private set
     private val made = mutableStateMapOf<Long, ImageBitmap>()
     private var looking by mutableLongStateOf(-1L)
@@ -94,7 +97,7 @@ internal class ExoThumbs(private val context: Context, private val sources: Medi
         val got = runCatching {
             val x = from ?: FrameExtractor.Builder(context, i).setMediaSourceFactory(sources).setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 .setEffects(listOf(Presentation.createForHeight(tall)))
-                .setMediaCodecSelector(if (chip) MediaCodecSelector.DEFAULT else MediaCodecSelector.PREFER_SOFTWARE).build().also { from = it }
+                .setMediaCodecSelector(if (tv) PROCESSOR else if (chip) MediaCodecSelector.DEFAULT else MediaCodecSelector.PREFER_SOFTWARE).build().also { from = it }
             withTimeout(15_000) { x.at(ms) }
         }
         currentCoroutineContext().ensureActive()
@@ -108,7 +111,7 @@ internal class ExoThumbs(private val context: Context, private val sources: Medi
         }.onFailure {
             android.util.Log.w("StreamLah", "No preview at $ms (${if (chip) "chip" else "processor"}): ${generateSequence(it) { e -> e.cause }.last()}")
             close()
-            if (made.isEmpty() && !chip) chip = true
+            if (made.isEmpty() && !chip && !tv) chip = true
             else { failed += ms; if (made.isEmpty() || ++fails >= 3) broken = true }
         }
     }
@@ -120,5 +123,8 @@ internal class ExoThumbs(private val context: Context, private val sources: Medi
 
     fun end() { if (over) return; over = true; scope.cancel(); close(); made.clear() }
 
-    private companion object { const val MOST = 100; const val MOST_AHEAD = 10 }
+    private companion object { const val MOST = 100; const val MOST_AHEAD = 10
+        /** The processor's decoders and no other: PREFER_SOFTWARE still gives the chip's where those say a video is too much for them. */
+        val PROCESSOR = MediaCodecSelector { mime, secure, tunneling -> MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling).filter { !it.hardwareAccelerated } }
+    }
 }

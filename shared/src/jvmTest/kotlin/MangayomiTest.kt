@@ -14,7 +14,7 @@ class MangayomiTest {
     private val asks = ArrayList<String>()
     private val plugins = MangayomiPlugins(platform, { k, p -> kept[k] = p }) { what, payload ->
         asks += "$what ${payload.jsonObject["url"]?.jsonPrimitive?.content}"
-        """[{"url":"https://cdn/x.m3u8","quality":"720p","headers":{"Referer":"https://dood/"}}]"""
+        if (what == "epub") SourceBooks(platform).asked(payload.jsonObject) else """[{"url":"https://cdn/x.m3u8","quality":"720p","headers":{"Referer":"https://dood/"}}]"""
     }
 
     private val entry = """{"name":"Test","id":123,"baseUrl":"https://example.com","lang":"en","typeSource":"single","iconUrl":"","dateFormat":"","dateFormatLocale":"","isNsfw":false,"hasCloudflare":false,
@@ -106,6 +106,28 @@ class MangayomiTest {
 
         val html = call(p, "html", JsonPrimitive("Book"), JsonPrimitive("/c/1"))!!.jsonPrimitive.content
         assertEquals("<div><p>Book</p><p>Clean He</p></div>", html)
+    }
+
+    /** A source that gives its books as EPUB files: their chapters' names, and a chapter's words, read by the app. */
+    @Test fun books() = runBlocking {
+        val given = ArrayList<String?>()
+        val site = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { x -> given += x.requestHeaders.getFirst("Referer"); val b = smallBook(); x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.use { it.write(b) } }; start()
+        }
+        try {
+            val book = "http://127.0.0.1:${site.address.port}/book-${System.nanoTime()}.epub"
+            val p = write("books", ext.replace("""async getDetail(url) {""", """async getDetail(url) {
+                const book = await parseEpub("Name", url, { Referer: "https://books/" });
+                return { name: book.title, author: book.author, status: 1, chapters: book.chapters.map(c => ({ name: c, url: url + ";;" + c })) };
+              }
+              async getDetailBefore(url) {""").replace("""return "<div><p>" + name""", """if (url.includes(";;")) return await parseEpubChapter(name, url.split(";;")[0], { Referer: "https://books/" }, url.split(";;")[1]);
+                return "<div><p>" + name"""))
+            val d = call(p, "detail", JsonPrimitive(book), kind = 2).toString()
+            for (w in listOf("The Kopitiam & the Sea", "Rain", "The Ferry", "Home")) assertTrue(w in d, "$w: $d")
+            val c = call(p, "html", JsonPrimitive("Name"), JsonPrimitive("$book;;The Ferry"), kind = 2).toString()
+            assertTrue("She left at six." in c, c); assertFalse("rained" in c, "only that chapter: $c")
+            assertEquals(listOf<String?>("https://books/"), given, "fetched once, as the source asks")
+        } finally { site.stop(0) }
     }
 
     @Test fun videos() = runBlocking {

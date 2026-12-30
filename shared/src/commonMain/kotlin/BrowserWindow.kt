@@ -311,7 +311,7 @@ private fun Modifier.semanticsSaid(said: String) = semantics { contentDescriptio
 /** Pressed anywhere here: [f] (what is under it isn't). */
 private fun Modifier.pressableBare(f: () -> Unit) = pointerInput(Unit) { detectTapGestures { f() } }
 /** Dragged sideways by a finger or a mouse, it follows and fades; let go past a third of its width, or flung, it goes ([gone]). Up and down stay the page's. */
-private fun Modifier.swipeSideways(key: Any?, gone: () -> Unit): Modifier = composed {
+internal fun Modifier.swipeSideways(key: Any?, gone: () -> Unit): Modifier = composed {
     val x = remember(key) { androidx.compose.animation.core.Animatable(0f) }
     val scope = rememberCoroutineScope()
     val goneNow by rememberUpdatedState(gone)

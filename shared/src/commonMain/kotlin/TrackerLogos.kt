@@ -30,11 +30,13 @@ private val marks by lazy { mapOf(
 ) }
 
 /** Each tracker's own colour, as its brand has it (Simkl's is black). */
-val Tracker.hue get() = Color(when (this) { Tracker.Trakt -> 0xFF9F42C6; Tracker.Simkl -> 0xFF000000; Tracker.AniList -> 0xFF02A9FF; Tracker.Mal -> 0xFF2E51A2; Tracker.Tmdb -> 0xFF0D253F })
+val Tracker.hue get() = Color(when (this) { Tracker.Trakt -> 0xFF9F42C6; Tracker.Simkl -> 0xFF000000; Tracker.AniList -> 0xFF02A9FF; Tracker.Mal -> 0xFF2E51A2; Tracker.Tmdb -> 0xFF0D253F; Tracker.MangaBaka -> 0xFF1F6F68 })
 
 /** A tracker's mark on a tile of its colour; Simkl's mark is a tile itself, and TMDB's words are in its light blue. */
 @Composable
 fun TrackerLogo(t: Tracker, size: Dp, modifier: Modifier = Modifier) {
+    // Its own picture is a character of someone else's: its letter instead.
+    if (t == Tracker.MangaBaka) return LetterLogo(t.label, t.hue, size, modifier)
     val shape = RoundedCornerShape(size * .3f)
     if (t == Tracker.Simkl) Box(modifier.size(size).background(Color.Black, shape), Alignment.Center) { Icon(marks.getValue(t), size * .78f, Color.White) }
     else if (t == Tracker.Tmdb) Box(modifier.size(size).background(t.hue, shape), Alignment.Center) { Icon(marks.getValue(t), size * .7f, Color(0xFF01B4E4)) }

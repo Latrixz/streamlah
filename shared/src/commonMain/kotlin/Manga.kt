@@ -76,7 +76,8 @@ internal object MangaParts {
 
     private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
 
-    fun repo(url: String, o: JsonObject): Repo {
+    /** [exact]: what is read tells sites for adults from those that merely have some ([PluginInfo.adultOnly]). */
+    fun repo(url: String, o: JsonObject, exact: Boolean = false): Repo {
         val anime = (o["anime"] as? JsonPrimitive)?.booleanOrNull == true
         return Repo(
             url, o.s("name") ?: url, o.s("icon"),
@@ -89,6 +90,7 @@ internal object MangaParts {
                     (x["version"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 0, if ((x["broken"] as? JsonPrimitive)?.booleanOrNull == true) 0 else 1, x.s("versionName"), x.s("lang"), x.s("icon"), listOf(if (anime) ANIME else if (novel) NovelParts.KIND else KIND),
                     (x["nsfw"] as? JsonPrimitive)?.booleanOrNull == true, if (anime) null else x.s("jar"), anime = anime,
                     sites = (x["sites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null } },
+                    adultOnly = exact && (x["nsfw"] as? JsonPrimitive)?.booleanOrNull == true,
                 )
             },
             o.s("website"), manga = true, anime = anime,
@@ -123,7 +125,7 @@ internal object MangaParts {
                     putJsonArray("sites") { sources.mapNotNull { it.s("homeUrl") }.distinct().forEach { add(it) } }
                 }
             }
-        })
+        }, exact = true)
     }
 
     /** The sources of a loaded extension: those in the languages read here, else all of them; names told apart by language. */

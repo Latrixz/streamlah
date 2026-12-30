@@ -412,6 +412,42 @@ class WebsitesTest {
         assertEquals((1..12).toList(), details.episodes.map { it.number })
     }
 
+    /**
+     * animezid.org's pages: an episode's page leads to its player's (/play.php), says its show, whose seasons are each a page of
+     * their own, and has five pictures of the site's app in a banner, which are no chapter's pages.
+     */
+    @Test fun playerOnAPageOfItsOwn() = runBlocking<Unit> {
+        val at = "https://zid.example"
+        val banner = """<div class="appban">${(1..5).joinToString("") { """<img src="/app/poster-$it.jpg">""" }}</div>"""
+        fun episode(s: Int, e: Int) = """<html><head><title>x</title><meta property="og:title" content="انمي جاسوس الحلقة $e مدبلجة | زد"><script type="application/ld+json">{"@graph":[{"@type":"TVEpisode","partOfSeries":{"@type":"TVSeries","name":"جاسوس","url":"$at/series/spy/"},"episodeNumber":$e}]}</script></head>
+            <body><a href="$at/play.php?vid=s${s}e$e"><svg></svg>شاهد وحمّل الآن</a><a href="$at/play.php?vid=other">Next</a>$banner<div class="episode-grid">${(1..3).joinToString("") { """<a href="$at/watch.php?vid=s${s}e$it">الحلقة $it</a>""" }}</div></body></html>"""
+        fun season(s: Int) = """<html><body><h1>جاسوس</h1><div class="grid">${(1..3).joinToString("") { """<article><a href="$at/watch.php?vid=s${s}e$it"><span>الحلقة $it</span> 25:00 <h3 class="title">انمي Spy الموسم الثاني الحلقة $it مدبلجة</h3></a></article>""" }}</div>$banner</body></html>"""
+        val show = """<html><head><meta property="og:type" content="video.tv_show"><meta property="og:title" content="انمي جاسوس مدبلج | زد"></head><body>$banner<a href="$at/series/spy/season/2/">الموسم 2</a><a href="$at/series/spy/season/1/">الموسم 1</a><a href="$at/series/other/season/3/">الموسم 3</a>
+            <div class="latest">${(2..3).joinToString("") { """<a href="$at/watch.php?vid=s2e$it">الحلقة $it</a>""" }}</div></body></html>"""
+        val home = """<html><head><title>انمي زد Anime</title></head><body><h2>أحدث الحلقات</h2><div class="grid">${(1..2).flatMap { s -> (1..3).map { s to it } }.joinToString("") { (s, e) -> """<div class="item"><a href="$at/watch.php?vid=s${s}e$e"><img src="/c/$s$e.jpg"><h3>انمي جاسوس $s الحلقة $e</h3></a></div>""" }}</div></body></html>"""
+        val pages = mapOf("$at/" to home, "$at/series/spy/" to show, "$at/series/spy/season/1/" to season(1), "$at/series/spy/season/2/" to season(2)) +
+            (1..2).flatMap { s -> (1..3).flatMap { e -> listOf("$at/watch.php?vid=s${s}e$e" to episode(s, e), "$at/play.php?vid=s${s}e$e" to """<html><body><a href="$at/watch.php?vid=s${s}e$e">Back</a>$banner<iframe data-player></iframe></body></html>""") } }
+        val net = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = pages[url]?.let { Answer(200, it.encodeToByteArray()) } ?: Answer(404, ByteArray(0))
+            override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = null
+        }
+        // Looked at: something to watch, and its player's page is where the video is caught.
+        val asked = ArrayList<String>()
+        val map = lookAtSite(net, JsoupDom, "$at/", { asked += it; emptyList() }) { _, _ -> }
+        assertNotEquals(MangaParts.KIND, map.kind); assertTrue(asked.single().startsWith("$at/play.php?vid="), "$asked")
+        // The player's page: this title's own, and none from there on.
+        assertEquals("$at/play.php?vid=s1e2", SiteReader.playPage(JsoupDom, episode(1, 2), "$at/watch.php?vid=s1e2"))
+        assertNull(SiteReader.playPage(JsoupDom, pages.getValue("$at/play.php?vid=s1e2"), "$at/play.php?vid=s1e2"))
+        assertNull(SiteReader.playPage(JsoupDom, episode(1, 2), "$at/watch.php?vid=s9e9"))
+        // An episode's card opens its show, with every season.
+        val d = WebsiteShelf(net, MediaServer("z", ServerKind.Website, "Zid", at, site = map), JsoupDom) { Streams(emptyList(), emptyList()) }.details(Title("انمي جاسوس الحلقة 2 مدبلجة", "$at/watch.php?vid=s1e2", "server/z"))
+        assertEquals("جاسوس", d.title.name)
+        assertEquals(listOf(1 to 1, 1 to 2, 1 to 3, 2 to 1, 2 to 2, 2 to 3), d.episodes.map { it.season to it.number })
+        assertTrue(d.episodes.all { it.label == null || "الحلقة" !in it.label!! }, "${d.episodes.map { it.label }}")
+        assertNull(SiteReader.episodeName("ابدأ الموسم الحلقة 1", "جاسوس"))
+        assertEquals("Ebenezer 2026", SiteReader.cleanName("فيلم Ebenezer 2026 مترجم | أنمي زد", at))
+    }
+
     /** An app's page: episodes as buttons that say which, or only in the data its scripts start with; each the page with the one to press. */
     @Test fun episodesThatArePressed() {
         val buttons = """<html><body><h1>Frieren</h1><div class="eps"><button data-ep="1">EP 1 · The Journey's End</button><button data-ep="2">EP 2</button><button data-ep="3">EP 3</button></div></body></html>"""

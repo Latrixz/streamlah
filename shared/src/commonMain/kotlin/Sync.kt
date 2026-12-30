@@ -80,7 +80,7 @@ enum class SyncPart(val word: String, val about: String) {
     val label get() = tr(word)
 }
 private val SOURCE_KINDS = setOf("SLr", "SLe", "SLa", "SLn", "SLg", "SLs", "SLx", "SLl", "SLu", "SLo", "SLM", "SLk", "SLR")
-private val WATCH_KINDS = setOf("SLh", "SLb", "SLm", "SLc", "SLi", "SLN", "SLB", "SLS", "SLw", "SLt", "SLO", "SLL")
+private val WATCH_KINDS = setOf("SLh", "SLb", "SLm", "SLc", "SLi", "SLN", "SLB", "SLS", "SLw", "SLt", "SLO", "SLL", "SLBook", "SLHold", "SLSong", "SLWrong")
 private val OLD_KEYS = setOf("tmdb_api_key", "player_os_key", "player_subdl_key", "player_ss_key")
 /** Which part an entry ("kind|key", as sent) is of; null: one that always goes. [friendKeys]: the profiles' keys for friends ([friendSecret]), which always go. */
 fun partOf(id: String, friendKeys: Set<String> = emptySet()): SyncPart? {
@@ -178,7 +178,7 @@ private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
  */
 fun kitId(p: Profile) = if (p.ownExtensions) p.id else "s"
 fun Saved.kitId() = kitId(ordered(profiles).firstOrNull { it.id == profile } ?: Profile(MAIN))
-private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLK", "SLR", "SLL", "SLTabs")
+private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLK", "SLR", "SLL", "SLTabs", "SLBook", "SLHold", "SLSong", "SLRate", "SLWrong")
 fun repoKey(kit: String, url: String) = "SLr|$kit|" + md5(url.trimEnd('/'))
 fun extKey(kit: String, repo: String, name: String) = "SLe|$kit|" + md5(repo.trimEnd('/') + "|" + name)
 fun addonKey(kit: String, base: String) = "SLa|$kit|" + md5(base.trimEnd('/'))
@@ -290,10 +290,10 @@ fun serverKey(id: String) = "SLs|" + md5(id)
 private val whole = Json { encodeDefaults = true; ignoreUnknownKeys = true; explicitNulls = false }
 fun serverEntries(all: List<MediaServer>) = all.associate { serverKey(it.id) to whole.encodeToString(MediaServer.serializer(), it) }
 fun serverOf(plain: String) = runCatching { whole.decodeFromString(MediaServer.serializer(), plain) }.getOrNull()
-/** A secret of this device's: a profile's sign-ins to trackers ("trackers-<profile>"), a server's password ("server-<id>"), a profile's key for friends ([friendSecret]). */
+/** A secret of this device's: a profile's sign-ins to trackers ([trackerSecrets]), a server's password ("server-<id>"), a profile's key for friends ([friendSecret]). */
 fun secretKey(name: String) = "SLx|" + md5(name)
 fun secretEntry(name: String, v: String) = plain("name" to JsonPrimitive(name), "v" to JsonPrimitive(v))
-fun secretNames(profiles: List<Profile>, servers: List<MediaServer>) = profiles.map { "trackers-${it.id}" } + servers.map { "server-${it.id}" } + profiles.map { friendSecret(it.id) }
+fun secretNames(profiles: List<Profile>, servers: List<MediaServer>) = profiles.flatMap { trackerSecrets(it.id) } + servers.map { "server-${it.id}" } + profiles.map { friendSecret(it.id) }
 /**
  * Settings each profile has of its own, the same on all its devices ([profilePrefsKey], [Saved.ownPrefs]): how it watches, listens and reads (sound, subtitles
  * and their look, what plays next, speed, streams, the readers), its Home, its library's order, its language and whether it sees NSFW.
@@ -466,6 +466,10 @@ fun forYouKey(profile: String) = "SLY|$profile"
 fun forYouEntries(profiles: List<Profile>, off: Set<String>) = ordered(profiles).associate { forYouKey(it.id) to if (it.id in off) "1" else "0" }
 /** [off] with what [came] says of each of [profiles]; what it doesn't say stays. */
 fun forYouWith(off: Set<String>, profiles: List<Profile>, came: Map<String, String>) = ordered(profiles).mapNotNullTo(HashSet()) { p -> when (came[forYouKey(p.id)]) { "1" -> p.id; "0" -> null; else -> p.id.takeIf { it in off } } }
+/** Home's card to rate what was watched, closed by a profile ([Saved.rateAway]): once closed it stays so, on every device. */
+fun rateKey(profile: String) = "SLRate|$profile"
+fun rateEntries(away: Set<String>) = away.associate { rateKey(it) to "1" }
+fun rateWith(away: Set<String>, profiles: List<Profile>, came: Map<String, String>) = away + ordered(profiles).map { it.id }.filter { came[rateKey(it)] == "1" }
 fun tasteEntries(all: Map<String, Taste>) = all.entries.associate { (k, t) -> tasteKey(k) to plain("key" to JsonPrimitive(k), "taste" to whole.encodeToJsonElement(Taste.serializer(), t)) }
 /** [here]'s with those of [came] (sync's entries, or a backup's): the newer of each; one taken away elsewhere ("") goes. The newest [TASTE_MOST]. */
 fun tasteWith(here: Map<String, Taste>, came: Map<String, String>): Map<String, Taste> {
@@ -478,12 +482,32 @@ fun tasteWith(here: Map<String, Taste>, came: Map<String, String>): Map<String, 
         if (t.at > (out[key]?.at ?: -1)) out[key] = t }
     return if (out.size <= TASTE_MOST) out else out.entries.sortedByDescending { it.value.at }.take(TASTE_MOST).associate { it.key to it.value }
 }
+/** What a profile said of a source's title ([Saved.placeMarks]): newest wins, one taken back goes. */
+fun placeMarkKey(key: String) = "SLWrong|" + md5(key)
+fun placeMarkEntries(all: Map<String, PlaceMark>) = all.entries.associate { (k, m) -> placeMarkKey(k) to plain("key" to JsonPrimitive(k), "mark" to whole.encodeToJsonElement(PlaceMark.serializer(), m)) }
+/** [here]'s with those of [came] (sync's entries, or a backup's): the newer of each; one taken back elsewhere ("") goes. The newest [PLACE_MARKS_MOST]. */
+fun placeMarksWith(here: Map<String, PlaceMark>, came: Map<String, String>): Map<String, PlaceMark> {
+    val out = LinkedHashMap(here)
+    val gone = here.keys.associateBy(::placeMarkKey)
+    for ((k, v) in came) { if (!k.startsWith("SLWrong|")) continue
+        if (v.isEmpty()) { gone[k]?.let(out::remove); continue }
+        val o = runCatching { Json.parseToJsonElement(v).jsonObject }.getOrNull() ?: continue
+        val key = o.text("key") ?: continue; val m = runCatching { whole.decodeFromJsonElement(PlaceMark.serializer(), o["mark"]!!) }.getOrNull() ?: continue
+        if (m.at > (out[key]?.at ?: -1)) out[key] = m }
+    return if (out.size <= PLACE_MARKS_MOST) out else out.entries.sortedByDescending { it.value.at }.take(PLACE_MARKS_MOST).associate { it.key to it.value }
+}
 /**
  * A piece of a playlist file's text; what a device keeps of it while the rest comes. Named for the way they are cut ([PIECES]):
  * the server keeps an entry only for a newer one, and pieces go as the oldest, so pieces cut another way are other entries.
  */
 fun partKey(url: String, i: Int) = "SLf|" + md5(url) + "p$PIECES|" + i
 fun partFile(url: String, i: Int) = "syncpart-" + md5(url) + "p$PIECES-" + i + ".txt"
+internal fun isPart(name: String) = name.startsWith("syncpart-") && name.endsWith(".txt")
+/** A piece that is no longer needed. Emptied first: where its file can't be deleted (held by something on Windows) it still isn't taken for a piece. */
+internal suspend fun Platform.dropPart(name: String) {
+    if (!read(name).isNullOrEmpty()) write(name, "")
+    dataPath(name)?.let { runCatching { delete(it) } }
+}
 /** Bigger files stay on their device. */
 const val FILE_MOST = 400_000
 /**
@@ -532,8 +556,17 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     /**
      * What the other devices sent while a private space was open here (sync doesn't run meanwhile), taken in as a space locks,
      * before it is sealed and sent: else its copy sent first, newer, would leave the other's changes behind ([Store.lockSpace]).
+     * False where it was left, as the space is asked for again ([SpaceFirst]).
      */
-    suspend fun caughtUp() { if (on) withTimeoutOrNull(10_000) { one.withLock { runCatching { pull() } } } }
+    suspend fun caughtUp(): Boolean {
+        var whole = true
+        if (on) withTimeoutOrNull(10_000) { one.withLock { runCatching { pull() }.onFailure { if (it is SpaceFirst) whole = false } } }
+        // Asked for again meanwhile: what came may not be all.
+        if (store.spaceComing) whole = false
+        return whole
+    }
+    /** What was to be taken from the others was left for a private space: taken at the next turn, not a while after. */
+    fun takeAgain() { takenKits = null }
     private val saving = Mutex()
 
     /** [again]: what was saved here is lost, or older than it was. All the others know is asked for once more, but for what waits here to go. */
@@ -617,6 +650,8 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         if (old.remotes !== now.remotes) kitChanged(remoteEntries(old.remotes), remoteEntries(now.remotes))
         if (old.bookmarks !== now.bookmarks) kitChanged(bookmarkEntries(old.bookmarks), bookmarkEntries(now.bookmarks))
         if (old.taste !== now.taste) kitChanged(tasteEntries(old.taste), tasteEntries(now.taste))
+        if (old.rateAway != now.rateAway) kitChanged(rateEntries(old.rateAway), rateEntries(now.rateAway))
+        if (old.placeMarks !== now.placeMarks) kitChanged(placeMarkEntries(old.placeMarks), placeMarkEntries(now.placeMarks))
         if (old.forYouOff != now.forYouOff || old.profiles !== now.profiles) kitChanged(forYouEntries(old.profiles, old.forYouOff), forYouEntries(now.profiles, now.forYouOff))
         if (old.tallies !== now.tallies) kitChanged(tallyEntries(old.tallies), tallyEntries(now.tallies))
         if (old.looks !== now.looks) kitChanged(lookEntries(old.looks), lookEntries(now.looks))
@@ -685,10 +720,10 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         val v = platform.secret(name); val id = secretKey(name)
         if (state.kits[id].orEmpty() != (v?.let { secretEntry(name, it) }).orEmpty()) sendKit(mapOf(id to v?.let { secretEntry(name, it) }), platform.now())
     } }
-    /** Playlists kept from a file, profiles' own pictures and the own subtitle font: their text goes up once, in pieces; those taken away, their pieces with them. */
+    /** Playlists kept from a file, profiles' own pictures and the own fonts of subtitles and novels: their text goes up once, in pieces; those taken away, their pieces with them. */
     private suspend fun sendFiles() {
         val kept = store.saved.playlists.filter { it.kept }.associate { it.url to it.url.removePrefix(KEPT) } +
-            store.profiles.mapNotNull { it.photo }.associate { photoUrl(it) to photoFile(it) } + store.spaceFiles() + store.nuvioFiles() + store.subFontFiles()
+            store.profiles.mapNotNull { it.photo }.associate { photoUrl(it) to photoFile(it) } + store.spaceFiles() + store.nuvioFiles() + store.subtitleFont.files() + store.bookFont.files()
         for ((url, file) in kept) {
             if (url in state.files) continue
             val text = platform.read(file)?.takeIf { it.isNotEmpty() } ?: continue
@@ -707,8 +742,8 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     fun spaceChanged(id: String, url: String?) { if (on) { val v = url ?: ""; if (state.kits[spaceKey(id)] != v) sendKit(mapOf(spaceKey(id) to url), platform.now()) } }
     /** A profile's Nuvio collection imported here ([url] the address of its text, which goes in pieces), or taken away (null). */
     fun nuvioChanged(profile: String, url: String?) { if (on) { val v = url ?: ""; if (state.kits[nuvioRowsKey(profile)] != v) sendKit(mapOf(nuvioRowsKey(profile) to url), platform.now()) } }
-    /** The person's own subtitle font chosen here ([url] the address of its text, which goes in pieces where it isn't too big). */
-    fun subFontChanged(url: String) { if (on && state.kits[SUB_FONT_ENTRY] != url) sendKit(mapOf(SUB_FONT_ENTRY to url), platform.now()) }
+    /** The person's own font for subtitles or for novels ([entry]) chosen here ([url] the address of its text, which goes in pieces where it isn't too big). */
+    fun ownFontChanged(entry: String, url: String) { if (on && state.kits[entry] != url) sendKit(mapOf(entry to url), platform.now()) }
     /** A playlist file put together here from its pieces: they don't go up again. */
     fun fileTaken(url: String, pieces: Int) = set(state.copy(files = state.files + (url to pieces)))
     private fun sendKit(out: Map<String, String?>, at: Long) {
@@ -752,6 +787,19 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         val theirs = "$kind|${prefix(store.saved.profile)}${syncKey(t.url)}"
         put(listOfNotNull(mine.takeIf { it in state.at || own(t, names()) }, theirs.takeIf { it in state.at || !own(t, names()) }).associateWith { Out(platform.now()) })
     }
+    /** Many gone at once: out of My list ([library]) and out of Keep watching ([history]). */
+    fun goneAll(library: List<Title>, history: List<Title>) {
+        if (!on || store.space != null || library.isEmpty() && history.isEmpty()) return
+        val n = names(); val at = platform.now(); val who = store.saved.profile; val pre = prefix(who)
+        fun ids(t: Title, mine: String, theirs: String) = listOfNotNull(mine.takeIf { it in state.at || own(t, n) }, theirs.takeIf { it in state.at || !own(t, n) })
+        put((library.flatMap { ids(it, "k|" + bookKey(who, it), "b|$pre${syncKey(it.url)}") } + history.flatMap { ids(it, "k|" + readKey(who, it), "h|$pre${syncKey(it.url)}") }).associateWith { Out(at) })
+    }
+    /** Places that came with their titles from another source, or back: sent as of now, as one taken away since they were last at would win over them. */
+    fun placed(these: List<Progress>) {
+        if (!on || store.space != null) return
+        val n = names(); val at = platform.now()
+        put(these.filter { own(it.title, n) }.associate { "k|" + readKey(store.saved.profile, it.title) to Out(at, sealed(json.encodeToString(Progress.serializer(), it))) })
+    }
     /**
      * Kept whole in StreamLah's own sealed entries: manga and novels, and titles of what SkyStream Dev has no name for
      * (Stremio add-ons, Explore's through them, media servers, links). Only CloudStream's sources go in its form.
@@ -766,7 +814,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     private fun headers(code: String) = mapOf("x-app" to "streamlah", "authorization" to "Bearer $code", "x-device-id" to state.device, "x-device-name" to enc(nameOf(state.device, platform.deviceName)))
     private fun enc(x: String) = x.encodeToByteArray().joinToString("") { b -> val c = b.toInt() and 0xff; if (c < 128 && (c.toChar().isLetterOrDigit() || c.toChar() in "-_.~")) c.toChar().toString() else "%" + c.toString(16).uppercase().padStart(2, '0') }
     private fun dec(x: String): String { val out = ArrayList<Byte>(); var i = 0; while (i < x.length) { val h = if (x[i] == '%' && i + 2 < x.length) x.substring(i + 1, i + 3).toIntOrNull(16) else null; if (h != null) { out += h.toByte(); i += 3 } else { out += x[i].toString().encodeToByteArray().toList(); i++ } }; return out.toByteArray().decodeToString() }
-    private suspend fun ask(path: String, code: String, body: String? = null) = withTimeout(20_000) { platform.send(server + path, headers(code), body) }
+    private suspend fun ask(path: String, code: String, body: String? = null) = withTimeout(20_000) { store.untilSpace { platform.send(server + path, headers(code), body) } }
 
     private var lastTurn = 0L
     private var lastSent = 0L
@@ -840,6 +888,8 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
                 pull(); set(state.copy(lastAt = platform.now())); error = null }
             catch (e: TimeoutCancellationException) { error = tr("The server didn't answer") }
             catch (e: CancellationException) { throw e }
+            // What was on its way is sent, and asked for, again at the next turn.
+            catch (_: SpaceFirst) { return }
             catch (e: Throwable) { error = if (e is EngineError) e.message else if (e.message?.contains("resolve host") == true) tr("There is no connection") else tr("The server can't be reached") }
             finally { busy = false }
         }
@@ -847,6 +897,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         // tried again): every entry is read and weighed against what is here, on the main thread, and a TV's remote waited on it
         // each turn (a fifth of a projector's main thread as Home was moved along).
         val kits = state.kits; val now = platform.now()
+        if (store.spaceComing || store.space != null) return
         if (!on || kits.isEmpty() || (kits == takenKits && now - takenAt < TAKE_AGAIN)) return
         takenKits = kits; takenAt = now
         // What needs nothing installed (friends, handles, frames, sign-ins, settings): taken in this turn, as each turn ends.
@@ -858,6 +909,8 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     private suspend fun push() {
         while (true) {
             val code = state.code ?: return
+            // A private space is being opened, and waits for this turn: the rest goes in a later one.
+            if (store.spaceComing) return
             // Pieces of files go one at a time, after the rest: one the server won't take is let go, and sync goes on.
             val small = state.pending.entries.filter { !it.key.startsWith("k|SLf|") }
             val batch = (small.ifEmpty { state.pending.entries.take(1) }).take(300).associate { it.key to it.value }
@@ -878,7 +931,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     /** What an entry ("k|SLN…|…") is, for the log: its kind and the start of its key, never what is in it ("k|SLN"). */
     private fun kindOfEntry(id: String) = id.substringBefore('|') + "|" + id.substringAfter('|').takeWhile { it != '|' && it != ':' }.take(5)
     /** Each page of what changed: the server gives so many at a time ([PAGE]). */
-    private suspend fun pull() { var pages = 0; while (pullPage() && ++pages < 40) Unit }
+    private suspend fun pull() { var pages = 0; while (!store.spaceComing && pullPage() && ++pages < 40) Unit }
     private suspend fun pullPage(): Boolean {
         val code = state.code ?: return false
         val a = ask("/v1/changes?since=${state.cursor}", code)
@@ -923,7 +976,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
                 "k" -> { val v = if (data == null) "" else unseal(code, data.text("v").orEmpty()) ?: continue
                     if (key.substringBefore('|') in kitKinds) { kits[key] = v; continue }
                     // A piece of a playlist file: kept in a file of its own until the rest is here.
-                    if (key.startsWith("SLf|")) { val p = key.split('|'); if (p.size == 3) platform.write("syncpart-${p[1]}-${p[2]}.txt", v); continue }
+                    if (key.startsWith("SLf|")) { val p = key.split('|'); if (p.size == 3) { val f = "syncpart-${p[1]}-${p[2]}.txt"; if (v.isEmpty()) platform.dropPart(f) else platform.write(f, v) }; continue }
                     if (key.startsWith("SLh|") || key.startsWith("SLb|") || key.startsWith("SLm|")) {
                         val p = key.split('|'); if (p.size < 3) continue
                         val to = by.getOrPut(p[1]) { Arrived() }

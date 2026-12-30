@@ -307,7 +307,8 @@ static void open(long n, wstring watch = L"", std::vector<wstring> block = {}, b
       p->view->add_PermissionRequested(call<ICoreWebView2PermissionRequestedEventHandler>([](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *a) -> HRESULT { return a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY); }), &t);
       p->view->add_ProcessFailed(call<ICoreWebView2ProcessFailedEventHandler>([p](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *a) -> HRESULT {
         COREWEBVIEW2_PROCESS_FAILED_KIND k; a->get_ProcessFailedKind(&k); if (k == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED || k == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) say("{\"p\":" + std::to_string(p->n) + ",\"shut\":true}"); return S_OK; }), &t);
-      ICoreWebView2_8 *v8 = as<ICoreWebView2_8>(p->view, IID_ICoreWebView2_8); if (v8) { v8->put_IsMuted(TRUE); v8->Release(); }
+      // Pages the app opens unseen are silent; a website's in the Browser, and one shown to the person ("show"), are heard, as on Linux.
+      ICoreWebView2_8 *v8 = as<ICoreWebView2_8>(p->view, IID_ICoreWebView2_8); if (v8) { v8->put_IsMuted(p->site || p->shown ? FALSE : TRUE); v8->Release(); }
       // What the shield tells from the page ("slshield:…"), as a Mac's message handler hears it.
       p->view->add_WebMessageReceived(call<ICoreWebView2WebMessageReceivedEventHandler>([p](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
         LPWSTR m = nullptr; if (FAILED(a->TryGetWebMessageAsString(&m))) return S_OK; wstring w = take(m);
@@ -407,7 +408,10 @@ static void heard(const Line &l) {
     // Windows lets it come to the front as the one typed into last.
     INPUT k[2] = {}; k[0].type = k[1].type = INPUT_KEYBOARD; k[0].ki.wVk = k[1].ki.wVk = VK_F24; k[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, k, sizeof(INPUT));
     SetForegroundWindow(p->window);
-    p->when([=] { if (p->control) { p->fit(); p->control->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } });
+    p->when([=] {
+      if (p->control) { p->fit(); p->control->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); }
+      if (p->view) { ICoreWebView2_8 *v8 = as<ICoreWebView2_8>(p->view, IID_ICoreWebView2_8); if (v8) { v8->put_IsMuted(FALSE); v8->Release(); } }
+    });
   } else if (op == L"hidden") { bool on = num("on") != 0; if (p->shown) ShowWindow(p->window, on ? SW_HIDE : SW_SHOWNA); }
   else if (op == L"mirror") { auto w = l.d.find("w"), h = l.d.find("h"); double pw = w == l.d.end() ? 980 : w->second, ph = h == l.d.end() ? 720 : h->second; p->when([=] { mirror(p, pw, ph); }); }
   else if (op == L"pointer") { wstring kind = str("kind"); double x = l.d.count("x") ? l.d.at("x") : 0, y = l.d.count("y") ? l.d.at("y") : 0; p->when([=] { pointer(*p, kind, x, y); }); }

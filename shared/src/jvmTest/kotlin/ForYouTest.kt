@@ -64,6 +64,47 @@ class ForYouTest {
         s.setTaste(contact, false); s.forgetTaste(); assertTrue(s.notInterested().isEmpty())
     }
 
+    /**
+     * Discord "Better recommendations system": one watched and not liked no longer points to anything, whatever source it was watched on;
+     * what is like it goes down, or away where nothing liked points to it more. Liked, it counts as much as one finished.
+     */
+    @Test fun dislikedPointsToNothing() = runBlocking<Unit> {
+        val s = Store(platform(ArrayList()), scope); s.start().join(); s.forYou.wait = 0; s.setKeys { it.copy(tmdb = "k") }
+        val arrival = Title("Arrival", "movie/329865", TMDB, "p", type = "Movie", year = 2016)
+        val interstellar = Title("Interstellar", "movie/157336", TMDB, "p", type = "Movie", year = 2014)
+        s.setFilmWatched(arrival, "movie/329865", true); s.setFilmWatched(interstellar, "movie/157336", true); s.settle()
+        assertTrue(s.forYou.films.all.any { it.title.name == "Gravity" })
+        s.dislikeIt(interstellar, seen = true); s.settle()
+        val f = s.forYou.films
+        assertEquals(tr("For you will suggest less like it"), s.notice)
+        // Only Interstellar pointed to Gravity and the rest; Contact stays for Arrival's sake, after Annihilation now, and says so.
+        assertEquals(listOf("Annihilation", "Contact"), f.all.map { it.title.name }); assertEquals(listOf("Arrival"), f.all.last().because)
+        assertTrue(f.rows.none { it.first == "Interstellar" })
+        assertEquals(listOf("Interstellar"), s.notInterested().map { it.name })
+        // Liked instead: back, and among what is liked.
+        s.likeIt(interstellar); s.settle()
+        assertEquals("Contact", s.forYou.films.all.first().title.name); assertTrue(s.forYou.films.all.any { it.title.name == "Gravity" })
+        assertEquals(listOf("Interstellar"), s.notInterested(like = true).map { it.name }); assertTrue(s.notInterested().isEmpty())
+        s.likeIt(interstellar); assertNull(s.taste(interstellar))
+    }
+
+    /** What a tracker has watched counts as watched here, its low ratings as not liked; what was said here goes before its rating, and what is read there is left alone. */
+    @Test fun trackersCount() = runBlocking<Unit> {
+        val s = Store(platform(ArrayList()), scope); s.start().join(); s.forYou.wait = 0; s.setKeys { it.copy(tmdb = "k") }
+        val arrival = Title("Arrival", "movie/329865", TMDB, "p", type = "Movie", year = 2016)
+        val interstellar = Title("Interstellar", "movie/157336", TMDB, "p", type = "Movie", year = 2014)
+        fun has(vararg l: Listed) { s.trackers.lists.all = mapOf(Tracker.Trakt to l.toList()); s.settle() }
+        has(Listed(arrival, OnList.Completed), Listed(interstellar, OnList.Completed), Listed(Title("Moon", "simkl/1", TRACKED, type = MangaParts.KIND), OnList.Completed, manga = true))
+        val names = s.forYou.films.all.map { it.title.name }
+        assertEquals("Contact", names.first()); assertTrue("Interstellar" !in names && "Gravity" in names && "Moon" in names)
+        has(Listed(arrival, OnList.Completed), Listed(interstellar, OnList.Completed, rating = 3))
+        assertEquals(listOf("Annihilation", "Contact"), s.forYou.films.all.map { it.title.name })
+        s.setTaste(interstellar, true); s.settle(); assertTrue(s.forYou.films.all.any { it.title.name == "Gravity" })
+        // Dropped there: seen, but it points to nothing.
+        s.setTaste(interstellar, null); has(Listed(arrival, OnList.Completed), Listed(interstellar, OnList.Dropped))
+        assertEquals(setOf("Annihilation", "Contact"), s.forYou.films.all.map { it.title.name }.toSet())
+    }
+
     /** A source's title is TMDB's where its name and year are surely the same; a private space shows nothing and counts nothing. */
     @Test fun scores() {
         val seed = Seed(Title("A", "a", "S/x"), 3.0, 10, true)
@@ -75,5 +116,21 @@ class ForYouTest {
         // Fewer than four: no Because you watched row.
         assertTrue(p.rows.isEmpty())
         assertEquals(listOf("Adult", "Other", "Same genre, same language"), rankForYou(listOf(seed to info), emptySet(), mapOf("seen" to listOf(null)), emptySet(), emptyMap(), true, 0).all.map { it.title.name }.sorted())
+    }
+
+    /** What waits to be rated: finished, last first, each title once; not what was said something of, skipped, or rated on a tracker, nor with For you off. */
+    @Test fun toRate() = runBlocking<Unit> {
+        val s = Store(platform(ArrayList()), scope); s.start().join()
+        val films = listOf("Arrival", "Interstellar", "Moon", "Gravity").mapIndexed { i, n -> Title(n, "movie/${i + 1}", TMDB, "p", type = "Movie", year = 2010 + i) }
+        for (f in films) { s.setFilmWatched(f, f.url, true); delay(5) }
+        fun names() = s.toRate().map { it.title.name }
+        assertEquals(listOf("Gravity", "Moon", "Interstellar", "Arrival"), names())
+        s.rate(films[3], true); s.rate(films[2], false); s.rate(films[1], null)
+        assertEquals(listOf("Arrival"), names()); assertEquals(listOf(true, false, null, null), listOf(3, 2, 1, 0).map { s.saidOf(films[it]) })
+        assertEquals(listOf("Gravity"), s.notInterested(true).map { it.name }); assertEquals(listOf("Moon"), s.notInterested().map { it.name })
+        // The same film of another source is the same title.
+        s.rate(Title("Arrival", "x/9", "Other", "p", type = "Movie", year = 2010), true); assertTrue(names().isEmpty())
+        s.forgetTaste(); assertEquals(4, names().size)
+        s.setForYou(false); assertTrue(names().isEmpty())
     }
 }

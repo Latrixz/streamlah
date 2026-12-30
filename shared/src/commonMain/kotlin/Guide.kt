@@ -203,6 +203,29 @@ fun m3uGuides(text: String): List<String> {
     val channels: List<GuideChannel> = emptyList(), val said: Map<String, GuideSaid> = emptyMap())
 private val guideJson = Json { ignoreUnknownKeys = true }
 
+private const val GUIDE_FILE = "guide.json"
+/** How many channels' programmes, or a guide's channels, are on one line of [guideLines]. */
+private const val GUIDE_LINE = 100
+/** [k] in parts, a line each and each a [GuideKept] of its own: any number of programmes without a text of them all. */
+private fun guideLines(k: GuideKept): Sequence<String> = sequence {
+    yield(GuideKept(k.at, k.sig, said = k.said))
+    for (l in k.xml.entries.asSequence().chunked(GUIDE_LINE)) yield(GuideKept(xml = l.associate { it.key to it.value }))
+    for (l in k.own.entries.asSequence().chunked(GUIDE_LINE)) yield(GuideKept(own = l.associate { it.key to it.value }))
+    for (l in k.channels.asSequence().chunked(GUIDE_LINE)) yield(GuideKept(channels = l))
+}.map { guideJson.encodeToString(GuideKept.serializer(), it) }
+/** The parts of [guideLines] together again, or the whole in one line, as it was until 1.5.1; null where there is nothing. */
+private fun guideIn(lines: Sequence<String>): GuideKept? {
+    var first: GuideKept? = null
+    val xml = HashMap<String, List<Programme>>(); val own = HashMap<String, List<Programme>>(); val channels = ArrayList<GuideChannel>()
+    for (l in lines) {
+        if (l.isBlank()) continue
+        val k = guideJson.decodeFromString(GuideKept.serializer(), l)
+        if (first == null) first = k
+        xml += k.xml; own += k.own; channels += k.channels
+    }
+    return first?.let { GuideKept(it.at, it.sig, xml, own, channels, it.said) }
+}
+
 /**
  * Live TV's programme guide: Jellyfin's and Emby's own for their channels, and for the rest the XMLTV guides the playlists name
  * and the person added (Settings, Live TV). Kept for the next start; the addresses read again after [GUIDE_FRESH].
@@ -237,7 +260,7 @@ class LiveGuide(private val store: Store, private val live: LiveTv) {
 
     private suspend fun readKept() {
         if (kept != null) return
-        val k = withContext(Dispatchers.Default) { store.platform.read("guide.json")?.takeIf { it.isNotEmpty() }?.let { runCatching { guideJson.decodeFromString(GuideKept.serializer(), it) }.getOrNull() } } ?: GuideKept()
+        val k = withContext(Dispatchers.Default) { try { store.platform.readLines(GUIDE_FILE, ::guideIn) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } } ?: GuideKept()
         kept = k; xml = k.xml
         if (shows.isEmpty() || ofRow) { shows = k.xml + k.own; ofRow = false }
         if (channels.isEmpty()) channels = k.channels
@@ -289,7 +312,10 @@ class LiveGuide(private val store: Store, private val live: LiveTv) {
                 fun cut(m: Map<String, List<Programme>>) = m.mapValues { (_, l) -> l.filter { it.end > from && it.start < to } }.filterValues { it.isNotEmpty() }
                 shows = cut(xml) + cut(own)
                 val keep = kept!!
-                withContext(Dispatchers.Default) { store.platform.write("guide.json", guideJson.encodeToString(GuideKept.serializer(), keep)) }
+                // Not kept (the disk is full), it is asked for again: no reason to close the app.
+                withContext(Dispatchers.Default) {
+                    try { store.platform.writeLines(GUIDE_FILE, guideLines(keep).onEach { ensureActive() }) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                }
             } finally { loading = false }
         }
     }

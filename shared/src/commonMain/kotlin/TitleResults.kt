@@ -60,7 +60,7 @@ fun rememberTitles(run: TitleRun?, xf: Screen.ExploreFind?, media: Media, everyw
             val place: ((Title, Source?) -> Media)? = if (everywhere && prefs.categories) ({ t, s -> prefs.mediaOfTitle(t, s) }) else null
             fun join(keeps: (Title, Source?) -> Boolean) = joinTitles(arrivals, run.query, english, { called[it.key].orEmpty() }, keeps, place, { it.audiobooks })
             // Explore's own are sifted by its filters already; a source's by what it says of them.
-            val kept = join { t, s -> s == null || !(!everywhere && prefs.aside(t, s, media)) && searchFits(t, kind, year, named) }
+            val kept = join { t, s -> s == null || !(!everywhere && prefs.aside(t, s, media)) && searchFits(t, kind, year, named) && (kind == null || !channelOf(t, run.query)) }
             if (kept.aside == 0) kept else sifted(kept, join { _, _ -> true }, aside)
         }
     }
@@ -87,16 +87,25 @@ fun shelvesBeside(shelves: List<NamedShelf>, series: SeriesSought?): List<NamedS
     return shelves.filter { s -> s.row != null && exploredAs(s.row.catalog.type) != "movie" || cards.none { sameSeries(it, s.name) } }
 }
 
-/** The new Search's results: the person's shelves so named, then a poster a title, [columns] across and [eachW] wide; what sources sent besides at the end. */
-fun LazyListScope.titleResults(v: TitleView, series: SeriesSought?, store: Store, nav: Nav, columns: Int, eachW: Dp, edge: Dp, found: FocusRequester, back: FocusRequester) {
+/** Which of [v]'s parts (each category's by its name, "" where they aren't apart, "besides") are laid out for wide pictures ([Shapes.most]). */
+@Composable
+fun acrossIn(v: TitleView): Set<String> {
+    val parts = remember(v) { (if (v.grouped) v.joined.titles.groupBy { it.media?.name ?: "" } else mapOf("" to v.joined.titles)) + if (v.empty) mapOf("besides" to v.joined.besides) else emptyMap() }
+    val out = HashSet<String>()
+    for ((at, l) in parts) key(at) { if (Shapes.most(remember(l) { l.take(12).map { it.title } })) out += at }
+    return out
+}
+
+/** The new Search's results: the person's shelves so named, then a poster a title; what sources sent besides at the end. [fill]: how many go across and how wide each is, for wide pictures ([across], of [acrossIn]) or posters. */
+fun LazyListScope.titleResults(v: TitleView, series: SeriesSought?, store: Store, nav: Nav, across: Set<String>, fill: (Boolean) -> Pair<Int, Dp>, edge: Dp, found: FocusRequester, back: FocusRequester) {
     val run = v.run ?: return
     val shelves = shelvesBeside(v.shelves, series)
     if (shelves.isNotEmpty()) item(key = " shelves", contentType = 2) { ShelfRow(shelves, store, nav, edge, back) }
-    fun lines(at: String, titles: List<OneTitle>, lead: Boolean) = titles.chunked(columns).let { rows -> items(rows.size, key = { "$at|" + rows[it][0].key }, contentType = { 1 }) { i ->
+    fun lines(at: String, titles: List<OneTitle>, lead: Boolean) { val lying = at in across; val (columns, eachW) = fill(lying); val rows = titles.chunked(columns); items(rows.size, key = { "$at|" + rows[it][0].key }, contentType = { 1 }) { i ->
         Row(Modifier.padding(start = edge, end = edge, bottom = 20.dp), Arrangement.spacedBy(14.dp)) {
             for (f in rows[i]) key(f.key) {
                 val t = f.title; val id = "t:" + f.key
-                PosterCard(t, eachW, (if (nav.foundOpened == id) Modifier.focusRequester(back) else if (lead && f === titles[0]) Modifier.focusRequester(found) else Modifier).testTag("foundTitle"), note = listOfNotNull(t.year?.toString(), f.sources.size.takeIf { it > 1 }?.let { counted(it, "source") }).joinToString("  ·  ").ifEmpty { null }, called = tmdbLanguage(Lang.code)?.let { store.explore.nameIn(t, it) }) { store.searched(run.query); nav.foundOpened = id; nav.openFound(store, f, run) }
+                PosterCard(t, eachW, (if (nav.foundOpened == id) Modifier.focusRequester(back) else if (lead && f === titles[0]) Modifier.focusRequester(found) else Modifier).testTag("foundTitle"), note = listOfNotNull(t.year?.toString(), f.sources.size.takeIf { it > 1 }?.let { counted(it, "source") }).joinToString("  ·  ").ifEmpty { null }, called = tmdbLanguage(Lang.code)?.let { store.explore.nameIn(t, it) }, tall = cardTall(lying), whole = true) { store.searched(run.query); nav.foundOpened = id; nav.openFound(store, f, run) }
             }
         }
     } }
@@ -105,7 +114,7 @@ fun LazyListScope.titleResults(v: TitleView, series: SeriesSought?, store: Store
     else lines("", v.joined.titles, true)
     // Many sources send what is popular with them to any words: not shown beside what was looked for.
     if (!run.busy && v.empty && v.joined.besides.isNotEmpty()) { heading("besides", tr("Also from your sources")); lines("besides", v.joined.besides, v.empty) }
-    if (run.busy && v.empty) item(key = " bones", contentType = 4) { Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(14.dp)) { repeat(columns) { Bone(Modifier.size(eachW, eachW * 1.5f), 10.dp) } } }
+    if (run.busy && v.empty) item(key = " bones", contentType = 4) { Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(14.dp)) { val (columns, eachW) = fill(false); repeat(columns) { Bone(Modifier.size(eachW, eachW * 1.5f), 10.dp) } } }
     item(key = " foot", contentType = 5) { Foot(run, v, store, nav, edge) }
 }
 
@@ -122,6 +131,8 @@ private fun Foot(run: TitleRun, v: TitleView, store: Store, nav: Nav, edge: Dp) 
             Txt(if (run.total > 0 && run.failed == run.total) tr("{1} didn't answer. Try again in a moment.", tr("The sources")) else tr("Nothing found for “{1}”.", run.query), type.label, maxLines = 3)
             Txt(tr("Check the spelling, or try its English name."), type.small, maxLines = 3)
         }
+        // One line, for the first of them: a search goes on without stopping at a site's check.
+        store.sources.firstOrNull { store.checkOf(it) != null && (store.prefs.mediaNow in store.prefs.mediaOf(it) || nav.searchAll) }?.let { s -> CheckBar(s, Modifier.widthIn(max = 620.dp)) { store.titles.askAgain(s) } }
         if (!run.busy && run.skipped.isNotEmpty()) {
             Txt(tr("Not asked, as they haven't answered lately: {1}", counted(run.skipped.size, "source")), type.small, maxLines = 3)
             Chip(tr("Ask them too"), false) { store.titles.askSkipped() }
@@ -148,21 +159,6 @@ private fun ShelfRow(shelves: List<NamedShelf>, store: Store, nav: Nav, edge: Dp
     }
 }
 
-/** Where a title opened from Search is ([at], the best first), and who was asked for it: the choice on its page. */
-@Stable
-class TitlePlaces(val title: Title, val at: List<TitleAt>, val names: List<String>, asked: Set<String>, store: Store) {
-    private val seeker = Seeker(store, title, asked)
-    /** [t], a source's of it, with the poster pressed in Search, whichever source it opens at: a site has its own of a film, in its language. */
-    fun postered(t: Title) = if (title.explored && title.poster != null) t.copy(poster = title.poster, posterHeaders = title.posterHeaders) else t
-    private var looking: Job? = null
-    /** Those that had it, then those that turned out to as the list was open. */
-    val all: List<TitleAt> get() = at + seeker.found.filter { (s, _) -> at.none { it.source?.id == s.id } }.map { TitleAt(it.first, it.second) }
-    val count get() = all.mapNotNullTo(HashSet()) { it.source?.id }.size
-    val left get() = seeker.left
-    fun look(store: Store) { if (looking?.isActive == true || seeker.done) return; looking = store.scope.launch { seeker.run(names, title.year) } }
-    fun stop() { looking?.cancel() }
-}
-
 /** Opens a title found where it is best watched or read from, with the others to choose from there. */
 fun Nav.openFound(store: Store, f: OneTitle, run: TitleRun) {
     val at = store.placesOf(f); val first = at.first()
@@ -173,12 +169,14 @@ fun Nav.openFound(store: Store, f: OneTitle, run: TitleRun) {
 
 /** The sources that have the title on [screen], the one in use ticked: one chosen takes its page's place. The others are asked while it is open. */
 fun choosePlace(screen: Screen.DetailsOf, places: TitlePlaces, store: Store, nav: Nav) {
+    // What is watched: each with what tells it from another of its name.
+    if (!places.title.read) { nav.placesFor = PlacesView(places, screen, null); return }
     val lines = mutableStateListOf<Pair<String, () -> Unit>>(); val ats = ArrayList<TitleAt>()
     fun add(a: TitleAt) {
         ats += a
         lines += (a.source?.name ?: tr("Explore")) to { places.stop(); if (a.season == null) store.tellFound(a.title, places.title); if (a.title.key != screen.title.key) nav.replace(screen, Screen.DetailsOf(a.title).also { it.places = places }) }
     }
-    places.all.sortedBy { it.source == null }.forEach(::add); places.look(store)
+    places.all.sortedBy { it.source == null }.forEach(::add); places.look()
     val sheet = Sheet(tr("Sources"), if (places.left != 0) tr("Still looking…") else null, lines, ats.indexOfFirst { it.title.key == screen.title.key }, coming = { places.left != 0 },
         aside = { i -> ats.getOrNull(i)?.let { a -> listOfNotNull(a.season?.let { tr("Season {1}", it) }, a.title.dub?.joinToString(" · ") { tr(it) } ?: a.title.quality).joinToString(" · ").ifEmpty { null } } },
         leads = { i -> ats.getOrNull(i)?.source?.let { s -> SheetLead(s.name, s.iconUrl) } ?: SheetLead("", icon = Icons.compass) })

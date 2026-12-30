@@ -3,17 +3,39 @@ package com.streamlah
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 
+/** One at a time, on whatever thread. */
+expect class Guard() { fun lock(); fun unlock() }
+internal inline fun <T> Guard.hold(f: () -> T): T { lock(); try { return f() } finally { unlock() } }
+
+/** A [VideoShelf] the relay reads and fills: files of its own (VideoFiles), or on Android the cache ExoPlayer has (KeptVideo). Asked on whatever thread. */
+interface VideoPieces : VideoShelf {
+    /** How long the file kept as [name] is; null where that isn't known. */
+    fun whole(name: String): Long?
+    /** What is kept of it from [at] into [into]: how many bytes, 0 where none are kept from there. */
+    fun read(name: String, at: Long, into: ByteArray, most: Int): Int
+    /** Where what is kept of it goes on after [at]; null where nothing more is. */
+    fun next(name: String, at: Long): Long?
+    /** Keeps [n] of [bytes] as [name]'s from [from], but for what is kept already (two asked for the same); nothing where it is kept of a file of another length. */
+    fun put(name: String, whole: Long, from: Long, bytes: ByteArray, n: Int)
+    /** Another file is at its address now. */
+    fun dropPiece(name: String)
+    companion object {
+        /** A stretch is no longer than this: it is put together in memory, and goes whole when room is made. */
+        const val MOST = 2 * 1024 * 1024
+    }
+}
+
 /** A server's answer as it comes: [onHead] with its code and headers (their names small), then [onData] (the bytes, how many); either stops it with false. Throws where it broke off. */
 typealias AsItComes = suspend (url: String, headers: Map<String, String>, onHead: (Int, Map<String, String>) -> Boolean, onData: (ByteArray, Int) -> Boolean) -> Unit
 
 /**
- * Between mpv and a video's server, on this device alone (127.0.0.1): what is kept of it ([VideoFiles]) comes from the disk, the rest
+ * Between mpv and a video's server, on this device alone (127.0.0.1): what is kept of it ([VideoPieces]) comes from the disk, the rest
  * from the server, kept as it goes by. mpv's own cache on disk only grows and goes with the player. Of an HLS list the pieces come this way
  * too; the lists and their keys are asked for anew each time and never kept. Asked with the headers mpv asks with.
- * The sockets are each system's ([VideoDoor]).
+ * The sockets are each system's (VideoDoor; Java's, SocketKeep).
  */
 class VideoRelay(
-    private val shelf: VideoFiles, private val run: Long,
+    private val shelf: VideoPieces, private val run: Long,
     /** Something may be kept now ([VideoCache.on]). */ private val keeps: () -> Boolean,
     private val host: MpvHost, private val fetch: AsItComes,
     /** The most asked of a server at a time, where what isn't taken yet would fill the memory (iPhone); 0: all there is. */ private val atOnce: Long = 0,
@@ -135,13 +157,13 @@ class VideoRelay(
 
     /** Puts what goes by together into stretches, and has them kept. Of a file of no known length, nothing until it has come to its end. */
     private inner class Taker(val name: String, val whole: Long, var from: Long) {
-        private var room = ByteArray(if (whole >= 0) minOf(VideoFiles.MOST.toLong(), (whole - from).coerceAtLeast(1)).toInt() else 256 * 1024); private var n = 0
+        private var room = ByteArray(if (whole >= 0) minOf(VideoPieces.MOST.toLong(), (whole - from).coerceAtLeast(1)).toInt() else 256 * 1024); private var n = 0
         private var waiting: ArrayList<ByteArray>? = if (whole < 0 && from == 0L) ArrayList() else null
         fun take(b: ByteArray, count: Int) {
             if (whole < 0 && waiting == null) return
             var done = 0
             while (done < count) {
-                if (n == room.size) { if (whole < 0 && room.size < VideoFiles.MOST) room = room.copyOf(minOf(room.size * 2, VideoFiles.MOST)) else { full(); if (whole < 0 && waiting == null) return } }
+                if (n == room.size) { if (whole < 0 && room.size < VideoPieces.MOST) room = room.copyOf(minOf(room.size * 2, VideoPieces.MOST)) else { full(); if (whole < 0 && waiting == null) return } }
                 val some = minOf(count - done, room.size - n)
                 b.copyInto(room, n, done, done + some); n += some; done += some
             }

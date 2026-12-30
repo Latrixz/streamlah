@@ -79,7 +79,9 @@ object NovelParts {
         val chapters = (o["chapters"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapIndexedNotNull { i, c ->
             val path = c.s("path") ?: return@mapIndexedNotNull null
             val n = c.n("chapterNumber")
-            Episode(c.s("name")?.let(::plainLabel), null, n?.takeIf { it > 0 && it == kotlin.math.floor(it) }?.toInt() ?: (i + 1).takeIf { n == null }, path, null, c.s("releaseTime"), c.s("scanlator"))
+            // When it was put up, as a date where it can be read; else in the site's own words ("3 days ago"). 1970 is a plugin's none.
+            val put = c.s("releaseTime")?.trim()?.takeIf { it.isNotEmpty() && !it.equals("Invalid Date", ignoreCase = true) }; val at = put?.let(::releasedAt)
+            Episode(c.s("name")?.let(::plainLabel), null, n?.takeIf { it > 0 && it == kotlin.math.floor(it) }?.toInt() ?: (i + 1).takeIf { n == null }, path, null, put.takeIf { at == null }, c.s("scanlator"), at?.takeIf { it > DAY_MS })
         }.distinctBy { it.data }
         // Numbered in the order given where the source numbers none, and only if that makes them all different.
         val episodes = if (chapters.map { it.number }.distinct().size == chapters.size) chapters else chapters.map { it.copy(number = null) }
@@ -93,6 +95,37 @@ object NovelParts {
             ids = listOfNotNull(o.s("url")?.let { "web" to it }).toMap(),
         )
     }
+}
+
+private val isoTime = Regex("^(\\d{4})-(\\d{1,2})-(\\d{1,2})(?:[T ](\\d{1,2}):(\\d{2})(?::(\\d{2})(?:[.,]\\d+)?)?\\s*(Z|[+-]\\d{2}:?\\d{2})?)?$", RegexOption.IGNORE_CASE)
+private val wordedTime = Regex("^([A-Za-z]{3,9})\\.? (\\d{1,2}),? (\\d{4})(?:,? (\\d{1,2}):(\\d{2}) ?([AP]M))?$", RegexOption.IGNORE_CASE)
+private val monthsSaid = listOf("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
+
+/**
+ * When a novel's chapter was put up (ms), as LNReader's plugins write it: "2026-12-28T02:03:57.000Z", with a zone's hours or
+ * none, a day alone, "December 28, 2026 2:03 AM" (dayjs's LL and LLL), or a number. One without a zone is by this device's
+ * clock, so its day stays the one written. Null where it is anything else, a day that could be read two ways (03/04/2026) too.
+ */
+fun releasedAt(s: String): Long? {
+    val t = s.trim()
+    // A number: ms or seconds, never a year alone.
+    if (t.length >= 9) uploadedAt(t)?.let { return it }
+    fun at(y: Int, m: Int, d: Int, h: Int, min: Int, sec: Int, zone: String?): Long? {
+        if (m !in 1..12 || d !in 1..31 || h !in 0..23 || min !in 0..59) return null
+        val clock = epochDay(y, m, d) * DAY_MS + ((h * 60L + min) * 60 + sec) * 1000
+        if (zone.isNullOrEmpty()) return clock - zoneOffsetMs(clock)
+        if (zone.equals("Z", ignoreCase = true)) return clock
+        val digits = zone.filter { it.isDigit() }
+        val away = (digits.take(2).toInt() * 60L + digits.drop(2).toInt()) * 60_000
+        return if (zone[0] == '-') clock + away else clock - away
+    }
+    isoTime.find(t)?.groupValues?.let { g -> return at(g[1].toInt(), g[2].toInt(), g[3].toInt(), g[4].toIntOrNull() ?: 0, g[5].toIntOrNull() ?: 0, g[6].toIntOrNull() ?: 0, g[7]) }
+    wordedTime.find(t)?.groupValues?.let { g ->
+        val month = monthsSaid.indexOfFirst { it == g[1].lowercase() || it.take(3) == g[1].lowercase() } + 1
+        val hour = g[4].toIntOrNull()?.let { it % 12 + (if (g[6].equals("PM", ignoreCase = true)) 12 else 0) } ?: 0
+        return at(g[3].toInt(), month, g[2].toInt(), hour, g[5].toIntOrNull() ?: 0, 0, null)
+    }
+    return null
 }
 
 /** Read, not played: a manga or a novel. */

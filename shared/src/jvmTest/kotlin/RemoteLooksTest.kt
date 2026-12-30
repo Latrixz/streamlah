@@ -4,8 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -25,6 +29,7 @@ class RemoteLooksTest {
             override val isTv = tv; override val hasTouch = where == "phone"; override val hasWindow = where == "wide"; override val keyed get() = tv
             // An iPhone's notch: a page begins under it.
             override val topBar = if (where == "phone") 59.dp else 0.dp
+            override val volumeKeys get() = where == "phone"
             override val deviceName = if (tv) "Android TV · Bravia" else "Pixel 9"
             override suspend fun read(name: String): String? = null
             override suspend fun write(name: String, text: String) {}
@@ -75,6 +80,48 @@ class RemoteLooksTest {
     }
         shot("gone", state = null) { _, nav -> Box(Modifier.fillMaxSize()) { RemoteDrawer(nav, RemoteView.Page, Modifier) } }
     }
+    /** The touchpad: a flick is one step, a longer swipe more, a tap OK, held Menu; it opens again with it. A screen of 1.5.1 has no Menu key. */
+    @Test fun touchpad() {
+        for (l in langs) shot("pad", lang = l, state = live { plays(); put("menu", true); put("typing", "frie") }, more = { s, _ ->
+            onNodeWithText(tr("Touchpad")).performClick(); waitForIdle(); mainClock.advanceTimeBy(600); assertTrue(s.prefs.orders.remote.pad)
+            onNodeWithText(tr("Swipe to move, tap for OK")).assertIsDisplayed(); onNodeWithContentDescription(tr("Menu")).assertIsDisplayed()
+            val pad = onNodeWithTag("remote-pad"); val said = ArrayList<RemoteKey>(); s.remote.onPress = { said += it }
+            fun did(vararg k: RemoteKey) { waitForIdle(); assertEquals(k.toList(), said.toList(), l); said.clear() }
+            pad.performTouchInput { swipe(center, center + Offset(30.dp.toPx(), 0f), 80) }; did(RemoteKey.Right)
+            pad.performTouchInput { swipe(center, center - Offset(0f, 30.dp.toPx()), 80) }; did(RemoteKey.Up)
+            pad.performTouchInput { swipe(center, center - Offset(130.dp.toPx(), 0f), 200) }; did(RemoteKey.Left, RemoteKey.Left, RemoteKey.Left)
+            pad.performTouchInput { swipe(center, center + Offset(4f, 80.dp.toPx()), 200) }; did(RemoteKey.Down, RemoteKey.Down)
+            pad.performTouchInput { click() }; did(RemoteKey.Ok)
+            pad.performTouchInput { longClick() }; did(RemoteKey.Menu)
+        }) { _, nav -> Box(Modifier.fillMaxSize()) { RemoteDrawer(nav, RemoteView.Page, Modifier) } }
+        shot("pad-old", state = live(), more = { s, _ -> onNodeWithTag("remote-pad").assertDoesNotExist(); onNodeWithContentDescription("Menu").assertDoesNotExist()
+            onNodeWithText("Touchpad").performClick(); waitForIdle(); val said = ArrayList<RemoteKey>(); s.remote.onPress = { said += it }
+            onNodeWithTag("remote-pad").performTouchInput { longClick() }; waitForIdle(); assertTrue(said.isEmpty()) }) { _, nav -> Box(Modifier.fillMaxSize()) { RemoteDrawer(nav, RemoteView.Page, Modifier) } }
+        shot("pad-kept", state = live(), more = { _, _ -> onNodeWithTag("remote-pad").assertIsDisplayed() }) { s, nav -> remember { s.setPrefs { it.copy(orders = it.orders.copy(remote = RemoteFeel(pad = true))) } }; Box(Modifier.fillMaxSize()) { RemoteDrawer(nav, RemoteView.Page, Modifier) } }
+    }
+    /** The phone's volume keys are the screen's while its remote is open: not where turned off, nor for a screen whose volume can't be set. */
+    @Test fun volumeKeys() {
+        fun ComposeUiTest.press(k: Key) { onNodeWithTag("remote-page").performKeyInput { pressKey(k) }; waitForIdle() }
+        fun page(name: String, state: RemoteLive?, feel: RemoteFeel = RemoteFeel(), more: ComposeUiTest.(Store) -> Unit) = shot(name, state = state, more = { s, _ -> mainClock.advanceTimeBy(1500); waitForIdle(); more(s) }) { s, nav ->
+            remember { s.setPrefs { it.copy(orders = it.orders.copy(remote = feel)) } }; Box(Modifier.fillMaxSize()) { RemoteDrawer(nav, RemoteView.Page, Modifier) } }
+        page("volume", live { plays() }) { s -> waitUntil(timeoutMillis = 5000) { press(Key.VolumeUp); s.remote.loud != null }; val v = s.remote.loud!!; assertTrue(v > .4f); press(Key.VolumeDown); assertEquals(v - .05f, s.remote.loud!!, .001f)
+            onNodeWithContentDescription("Mute").performClick(); waitForIdle(); assertEquals(0f, s.remote.loud); onNodeWithContentDescription("Unmute").performClick(); waitForIdle(); assertEquals(v - .05f, s.remote.loud!!, .001f) }
+        page("volume-off", live { plays() }, RemoteFeel(volumeKeys = false)) { s -> press(Key.VolumeUp); assertNull(s.remote.loud) }
+        page("volume-fixed", RemoteLive(key, true, buildJsonObject { put("t", "state"); put("s", "x"); put("name", "Box"); put("tv", true) }, System.currentTimeMillis())) { s -> press(Key.VolumeUp); assertNull(s.remote.loud) }
+    }
+    /** What a phone's keys are sent as on a computer are the keys the app asks for, by Compose's own reading of the window's events. */
+    @Test fun keysOfComputers() {
+        val read = Class.forName("androidx.compose.ui.input.key.KeyEvent_desktopKt").getMethod("toComposeEvent", java.awt.event.KeyEvent::class.java); val d = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
+        for ((k, want) in listOf(RemoteKey.Up to Key.DirectionUp, RemoteKey.Down to Key.DirectionDown, RemoteKey.Left to Key.DirectionLeft, RemoteKey.Right to Key.DirectionRight, RemoteKey.Ok to Key.Enter, RemoteKey.Menu to Key.Menu)) {
+            val e = java.awt.event.KeyEvent(java.awt.Label(), java.awt.event.KeyEvent.KEY_PRESSED, 1, 0, d.keyCodeOf(k)!!, java.awt.event.KeyEvent.CHAR_UNDEFINED)
+            assertEquals(want, KeyEvent(read.invoke(null, e)).key, "$k")
+        }
+    }
+    /** How the remote's keys feel, chosen on the phone; not on a TV or computer. */
+    @Test fun feel() { for (l in langs) shot("feel", lang = l, more = { s, nav ->
+        val list = onNode(hasScrollToNodeAction()); list.performScrollToNode(hasText(tr("Click as a key is pressed"))); onNodeWithText(tr("Click as a key is pressed")).performClick(); waitForIdle(); assertTrue(s.prefs.orders.remote.click)
+        onNodeWithText(tr("Buzz as a key is pressed")).performClick(); waitForIdle(); nav.sheet!!.actions.first { it.first == tr("Firm") }.second(); nav.sheet = null; waitForIdle(); assertEquals(Buzz.Firm, s.prefs.orders.remote.buzz); onNodeWithText(tr("Firm")).assertExists()
+        onNodeWithText(tr("Volume keys set the screen's volume")).performClick(); waitForIdle(); assertFalse(s.prefs.orders.remote.volumeKeys) }) { _, nav -> RemoteSettings(nav) } }
     /** The player's button: which device what plays goes to. On a phone its screens and casting; on a TV the phones, a remote's focus on the first that is open. */
     @Test fun moveOn() { for (l in langs) {
         var cast = 0

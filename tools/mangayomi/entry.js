@@ -235,8 +235,9 @@ G.parseDates = function (values) {
 };
 G.evaluateJavascriptViaWebview = async function () { throw new Error('streamlah:webview'); };
 G.createHlsProxyUrl = async function (url) { return String(url); };
-G.parseEpub = async function () { throw new Error('streamlah:epub'); };
-G.parseEpubChapter = G.parseEpub;
+// A book its source gives as an EPUB file, read by the app: its chapters' names; a chapter's words, as a page.
+G.parseEpub = async function (bookName, url, headers) { return JSON.parse(await ask('epub', { url: String(url || ''), headers: headersOf(headers) })); };
+G.parseEpubChapter = async function (bookName, url, headers, chapterTitle) { return JSON.parse(await ask('epub', { url: String(url || ''), headers: headersOf(headers), chapter: String(chapterTitle || '') })).html; };
 
 // ---------------------------------------------------------------- extractors: CloudStream's, through the app
 // Each as Mangayomi's is called; its links named as Mangayomi's are ("<prefix>Dood - 720p").

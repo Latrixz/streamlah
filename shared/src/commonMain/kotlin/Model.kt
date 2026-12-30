@@ -38,10 +38,16 @@ data class PluginInfo(
     /** A Mangayomi extension written in Dart: listed, but it can't be run here. */ val dart: Boolean = false,
     /** One of Yorin's: run as a Mangayomi extension is ([myo] says which kind, and its file's SHA-256). */ val yorin: Boolean = false,
     /** One of Aidoku's: its .aix, run on WebAssembly; its source shown as a Yorin manga source is. */ val aidoku: Boolean = false,
+    /** Its list tells sites for adults from those that have some, and says this is the first ([onlyAdults]). */ val adultOnly: Boolean = false,
     /** One of Sora's modules: run as a Mangayomi extension is, over sora.js ([myo] says which kind and where its manifest is). */ val sora: Boolean = false,
 ) {
     /** For adults: marked so by a manga or anime list, or a CloudStream or SkyStream extension of the kind NSFW. */
     val forAdults get() = nsfw || tvTypes.orEmpty().any { it.equals("NSFW", true) }
+    /**
+     * For adults and nothing else, as far as its list can say: Mihon's older lists (index.min.json) and others have one mark for
+     * that and for a site that merely has some too (AnimePahe, KissKH), so theirs isn't proof.
+     */
+    val onlyAdults get() = adultOnly || !tvTypes.isNullOrEmpty() && tvTypes.all { it.equals("NSFW", true) }
 }
 
 /** A provider of an installed plugin, as last seen: shown before the engine runs. */
@@ -107,6 +113,8 @@ fun listAddresses(input: String, sky: Boolean = false): List<String> {
     }
     // The old list of manga extensions, beside which the new one is.
     if (t.endsWith("/index.min.json")) return listOf(safe(t.removeSuffix("index.min.json") + "index.pb"), safe(t))
+    // A list of a Kotatsu plugin's sites, or where its sources are written: the plugin.
+    KotatsuParts.plugin(t)?.let { return listOf(it) }
     return listOf(safe(t))
 }
 
@@ -375,8 +383,12 @@ data class Saved(
     val bookmarks: Map<String, Bookmark> = emptyMap(),
     /** What each profile said of a title For you suggested ([ForYou]), by "profile|title key": not interested, or more like it. */
     val taste: Map<String, Taste> = emptyMap(),
+    /** What each profile said of a source's title for one looked for ([PlaceMark]), by "profile|the title ([filmKey])|the source's title": another film, the right one. */
+    val placeMarks: Map<String, PlaceMark> = emptyMap(),
     /** The profiles that turned For you off (Settings, Home rows): nothing is suggested to them, nor TMDB and AniList asked. On by default. */
     val forYouOff: Set<String> = emptySet(),
+    /** The profiles that closed Home's card to rate what they watched (Rate.kt): it stays closed. */
+    val rateAway: Set<String> = emptySet(),
     /** How long each profile has watched, in milliseconds, by "profile|device": each device counts its own, so none overwrites another's. */
     val watched: Map<String, Long> = emptyMap(),
     /** What each profile has done that frames count, by "profile|device", as [watched] (Frames.kt). */
@@ -412,8 +424,9 @@ data class Saved(
 @Serializable data class Done(val title: Title, val at: Long, val times: Int = 1, val episodes: Int = 0, val airing: Boolean = false) {
     val film get() = episodes == 0
 }
-/** A title For you suggested and what the profile said of it ([Saved.taste]): [like] more like it, else not interested; when. */
-@Serializable data class Taste(val title: Title, val at: Long, val like: Boolean = false)
+/** A title and what the profile said of it ([Saved.taste]): [like] it likes it, else it didn't or isn't interested; when. */
+@Serializable data class Taste(val title: Title, val at: Long, val like: Boolean = false,
+    /** Neither liked nor not (Skip, in [Screen.Rate]): only not asked about again. Kept with [like], so an app from before this doesn't take it for not liked. */ val skip: Boolean = false)
 /** The most [Saved.taste] kept: the newest. */
 const val TASTE_MOST = 2000
 /**
@@ -425,6 +438,7 @@ const val TASTE_MOST = 2000
     val title: Title, val data: String, val name: String? = null, val season: Int? = null, val number: Int? = null,
     val page: Int = 0, val within: Float = 0f, val ms: Long = 0, val words: String? = null,
     val note: String = "", val at: Long = 0, val changed: Long = 0,
+    /** A novel's words highlighted, from [page]'s paragraph on: [words] are theirs then. None: the paragraph kept alone. */ val mark: MarkedWords? = null,
 ) {
     val manga get() = title.type == MangaParts.KIND
     val novel get() = title.type == NovelParts.KIND
@@ -432,8 +446,10 @@ const val TASTE_MOST = 2000
     /** Its chapter or episode, to be opened. */
     fun episode() = Episode(name, season, number, data, null, null, null)
 }
+/** Words highlighted: from the character [from] of the bookmark's paragraph up to [to] of paragraph [last] (the same one, or one after it). */
+@Serializable data class MarkedWords(val from: Int, val last: Int, val to: Int)
 /** Where a bookmark is, within its title: its chapter or episode and its page, paragraph or second. Two kept at the same place are one. */
-fun bookmarkPlace(b: Bookmark) = md5(b.data).take(12) + "@" + if (b.video) "${b.ms / 1000}s" else "${b.page}"
+fun bookmarkPlace(b: Bookmark) = md5(b.data).take(12) + "@" + if (b.video) "${b.ms / 1000}s" else b.mark?.let { "${b.page}:${it.from}-${it.last}:${it.to}" } ?: "${b.page}"
 /** The most [Saved.bookmarks] kept: the newest. */
 const val BOOKMARKS_MOST = 3000
 /** The most [Saved.done] kept: the newest. */

@@ -203,6 +203,27 @@ class MpvLiveTest {
         } finally { video.release() }
     }
 
+    /** Android's mpv, whose every stream comes through the app's relay: one to be kept goes through the cache by its own address (the relay's is another at each start), and by the relay where that fails or it isn't kept. */
+    @Test fun keptByItsOwnAddress() {
+        val shelf = object : VideoShelf { override val there = false; override fun owners() = emptyMap<String, Long>(); override fun drop(owners: Set<String>) {}; override fun used() = 0L; override fun most(bytes: Long) {}
+            override fun free() = 1L shl 40; override fun finished() = emptySet<String>(); override fun finished(owners: Set<String>) {} }
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val rules = VideoCache(shelf, scope, kotlinx.coroutines.Dispatchers.Default, System::currentTimeMillis)
+        val keep = object : VideoKeep { override val rules = rules; override val asApp = true; override val others = kotlinx.coroutines.flow.MutableSharedFlow<String>()
+            override fun through(url: String, owner: String, list: Boolean, called: String, looked: Boolean) = "kept:$owner:$called" }
+        val core = Core(); val video = MpvVideo(Host, core, 64, false) { u, _, _, _ -> "http://127.0.0.1:1/w/" + u.substringAfterLast('/') }; video.keeps = keep
+        fun open(url: String, n: Int): String { video.open(Stream("Episode", url, 0, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0, emptyList()); until("opened") { core.opened.size == n }; return core.opened.last() }
+        try {
+            rules.limit(500_000_000); until("on") { rules.on }
+            rules.belongs("https://a.example/1.mp4", "own")
+            assertEquals("kept:own:https://a.example/1.mp4", open("https://a.example/1.mp4", 1))
+            // Nothing came of it that way: by the relay, once.
+            core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(7, 4, -13)); until("by the relay") { core.opened.size == 2 }; assertEquals("http://127.0.0.1:1/w/1.mp4", core.opened[1])
+            // Another's (a trailer, a private space): never through the cache.
+            assertEquals("http://127.0.0.1:1/w/2.mp4", open("https://a.example/2.mp4", 3))
+        } finally { video.release() }
+    }
+
     /**
      * The same site's file from an extension, which gives no pass with it (Sokuja's on an iPhone): mpv is turned away, the app's client isn't,
      * and it comes through that; the site's next at once. One that is gone, or that fails there too, is a failure as before.
@@ -227,6 +248,54 @@ class MpvLiveTest {
             assertTrue("https://a.example/v/0.ts" in kept[open("https://a.example/sizes.m3u8")]!!)
             // A live one, and one of another source: by its address, as before.
             assertEquals("https://a.example/live.m3u8", open("https://a.example/live.m3u8")); assertEquals("https://a.example/1/index.m3u8", open("https://a.example/1/index.m3u8", false))
+        } finally { video.release() }
+    }
+    /** NetMirror's six languages: their lists and first pieces are had at once and kept here; one that doesn't come, or is locked, is read by its address. */
+    @Test fun manySoundsAreHadAtOnce() {
+        val pieces = "#EXTM3U\n#EXTINF:10,\n0.js\n#EXTINF:9,\n1.js\n#EXT-X-ENDLIST\n"
+        fun master(n: Int) = "#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"t\",LANGUAGE=\"en\",NAME=\"English\",URI=\"t/en.m3u8\"\n" + (0 until n).joinToString("") { "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"l$it\",NAME=\"$it\",URI=\"s$it/a.m3u8\"\n" } +
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000,RESOLUTION=1280x720,AUDIO=\"a\",SUBTITLES=\"t\"\nv/720.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=854x480,AUDIO=\"a\",SUBTITLES=\"t\"\nv/480.m3u8\n"
+        val asked = CopyOnWriteArrayList<String>(); val kept = java.util.concurrent.ConcurrentHashMap<String, String>(); val bytes = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val now = java.util.concurrent.atomic.AtomicInteger(); val most = java.util.concurrent.atomic.AtomicInteger()
+        val host = object : MpvHost by Host {
+            override suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>? {
+                asked += url
+                if ("sizes" in url) return url to master(url.substringAfter("sizes").substringBefore('.').toInt()).encodeToByteArray()
+                assertEquals("https://net.example", headers["Referer"])
+                val s = url.substringAfter("a.example/")
+                if (s.startsWith("v/")) return url to pieces.encodeToByteArray()
+                // Not answered for long, and not to be stopped, as a blocking request isn't.
+                if (s == "s3/a.m3u8") return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Thread.sleep(12_000); null }
+                if (s == "s4/a.m3u8") return url to pieces.replace("#EXTINF:10", "#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:10").encodeToByteArray()
+                most(1); kotlinx.coroutines.delay(100); most(-1)
+                return url to (if (s.endsWith("0.js")) ByteArray(300) else pieces.encodeToByteArray())
+            }
+            fun most(by: Int) { val n = now.addAndGet(by); most.accumulateAndGet(n, ::maxOf) }
+            override fun resolve(base: String, url: String) = java.net.URI(base).resolve(url).toString()
+            override fun keep(name: String, text: String): String { kept[name] = text; return "/kept/$name" }
+            override fun keep(name: String, bytes: ByteArray): String? { bytes_(name, bytes.size); return "/kept/$name" }
+            fun bytes_(name: String, n: Int) { bytes[name] = n }
+        }
+        val core = Core(); val video = MpvVideo(host, core, 64, false)
+        fun open(url: String): String { val n = core.opened.size; video.open(Stream("Pushpa", url, 0, "M3U8", mapOf("Referer" to "https://net.example"), false), emptyList(), 0, false, 0, emptyList()); until("opened", 9000) { core.opened.size == n + 1 }; return kept[core.opened.last().removePrefix("/kept/")]!! }
+        fun sounds(list: String) = Regex("AUDIO,.*URI=\"([^\"]*)\"").findAll(list).map { it.groupValues[1] }.toList()
+        try {
+            val list = open("https://a.example/sizes6.m3u8")
+            val s = sounds(list)
+            assertEquals(6, s.size, "every language is there to choose"); assertEquals("https://a.example/v/720.m3u8", list.trim().lines().last())
+            for (i in listOf(0, 1, 2, 5)) {
+                assertTrue(s[i].endsWith("-heard$i.m3u8") && '/' !in s[i], s[i])
+                val own = kept[s[i]]!!.lines()
+                assertEquals(s[i].replace(".m3u8", ".ts"), own[2]); assertEquals(300, bytes[own[2]])
+                assertEquals("https://a.example/s$i/1.js", own[4]); assertTrue("#EXT-X-ENDLIST" in own)
+            }
+            assertEquals(listOf("https://a.example/s3/a.m3u8", "https://a.example/s4/a.m3u8"), s.slice(3..4))
+            assertTrue(most.get() >= 4, "at once, not one after another: ${most.get()}")
+            // Another size of it: the same sounds, not fetched again.
+            asked.clear(); val n = core.opened.size; video.selectHeight(480); until("the other size", 9000) { core.opened.size == n + 1 }
+            assertEquals(s.slice(0..2), sounds(kept[core.opened.last().removePrefix("/kept/")]!!).slice(0..2)); assertTrue(asked.none { it.endsWith("0.js") }, "$asked")
+            // Two sounds open soon enough as they are.
+            asked.clear(); assertEquals(listOf("https://a.example/s0/a.m3u8", "https://a.example/s1/a.m3u8"), sounds(open("https://a.example/sizes2.m3u8"))); assertTrue(asked.none { it.endsWith("0.js") })
         } finally { video.release() }
     }
     /** A DASH list sent on to another address (JioTV's, with a pass in it) is opened there, where its pieces are; one that isn't, at its own. */
@@ -495,6 +564,30 @@ class MpvLiveTest {
             until("opened") { core.opened.size == 1 }
             assertEquals("0", core.props["hr-seek-demuxer-offset"], "a file seeks back to its whole picture itself")
         } finally { video.release() }
+    }
+
+    /**
+     * HLS is never sought from before its start: FFmpeg refuses that, and every seek after came out where it was (the owner's sister: dragged
+     * to 0:02, then back at 27:16 whatever she chose). A file is sought as it was.
+     */
+    @Test fun hlsIsNotSoughtBeforeItsStart() {
+        for (at in listOf(.5, 2.0, 11.9, 12.0, 13.0, 1636.0)) { assertTrue(at - hlsBackAt(at) >= .49, "from $at"); assertTrue(hlsBackAt(at) in 0.0..HLS_BACK.toDouble()) }
+        assertEquals(HLS_BACK.toDouble(), hlsBackAt(1636.0))
+        fun with(type: String, url: String, then: (Core, MpvVideo) -> Unit) {
+            val core = Core(); val video = MpvVideo(Host, core, 64, false)
+            try { video.open(Stream("Show", url, 1080, type, emptyMap(), false), emptyList(), 0, false, 0, emptyList()); until("opened") { core.opened.size == 1 }; then(core, video) } finally { video.release() }
+        }
+        fun Core.last(n: Int): List<String> { until("sought") { commands.count { it.firstOrNull() == "seek" } == n }; return commands.last { it.firstOrNull() == "seek" } }
+        with("M3U8", "https://img.example/hls/1080/index.m3u8") { core, video ->
+            video.seekExactly(2_000); assertEquals(listOf("seek", "2.0", "absolute+exact"), core.last(1)); assertEquals("1.5", core.props["hr-seek-demuxer-offset"])
+            video.seekExactly(249_000); assertEquals(listOf("seek", "249.0", "absolute+exact"), core.last(2)); assertEquals("12.0", core.props["hr-seek-demuxer-offset"])
+            // The very start by a point inside its first piece, however it is asked for; elsewhere the nearest whole picture, as on a TV.
+            video.seekExactly(0); assertEquals(listOf("seek", "0.5", "absolute+keyframes"), core.last(3)); video.seekTo(0); assertEquals(listOf("seek", "0.5", "absolute+keyframes"), core.last(4))
+            video.seekTo(90_000); assertEquals(listOf("seek", "90.0", "absolute+keyframes"), core.last(5))
+        }
+        with("VIDEO", "https://video.example/film.mkv") { core, video ->
+            video.seekExactly(2_000); core.last(1); assertEquals("0", core.props["hr-seek-demuxer-offset"]); video.seekTo(0); assertEquals(listOf("seek", "0.0", "absolute+keyframes"), core.last(2))
+        }
     }
 
     /** An HLS stream's sounds that mpv gives without languages are named as its first piece says (Korean, English, Hindi, Tamil, not Audio 1 to 4). */

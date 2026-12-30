@@ -209,7 +209,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
      * (a Discord user: sites the network blocks opened nowhere in the browser): pages and what the app fetches go one way.
      */
     @Synchronized fun tell(done: () -> Unit = {}) {
-        val to = Proxying.now?.url ?: Proxies.extensionRule() ?: way?.url
+        val to = Proxying.now?.let { Proxying.outside?.url } ?: Proxies.extensionRule() ?: way?.url
         if (to == told && (toldOnce || to == null)) return done()
         toldOnce = true; told = to
         runCatching {

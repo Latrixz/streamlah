@@ -6,6 +6,11 @@ import kotlinx.coroutines.flow.Flow
 interface VideoKeep {
     val rules: VideoCache
     /**
+     * It asks a server with the app's own client, as the app's relay does (Android): what is to be kept is asked for by its own address
+     * then, not the relay's, which is another at each start of the app.
+     */
+    val asApp: Boolean get() = false
+    /**
      * [url], [owner]'s, by an address of this device. [list]: it is an HLS list, whose pieces then come this way too. [called]: what it is
      * known by in the cache, where [url] is another way to it (where it leads in the end, the engine's relay). [looked]: for the
      * timeline's pictures, which take a little from all along a video: what is kept is used, and nothing more is kept. Null where that can't be.

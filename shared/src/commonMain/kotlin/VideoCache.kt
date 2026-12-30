@@ -47,10 +47,11 @@ fun videoOwner(t: Title, data: String) = md5(t.source + "|" + data)
 
 /**
  * Streamed video kept on this device while it is being watched, so that going back far or opening it again doesn't load it again.
- * Only what the app says is an episode's or a film's ([belongs]): never live TV, a trailer or anything in a private space.
+ * Only what the app says is an episode's or a film's ([belongs]): never live TV or a trailer.
  *
  * What is finished is deleted: as it ends, as it is left, or as the next one opens; at the next start where the app was closed
  * before that; and once marked as watched by hand. What isn't goes [VIDEO_KEPT_MS] after it was last played, or as the limit is reached.
+ * A private space's ([hiddenOwner]) goes whole as it locks ([forgetHidden]), finished or not; at the next start where the app was closed with it open.
  *
  * Its functions are the main thread's; the disk is read and written on [disk], which does one thing at a time.
  */
@@ -63,6 +64,9 @@ class VideoCache(private val shelf: VideoShelf, private val scope: CoroutineScop
     private val whose = LinkedHashMap<String, String>()
     private val held = HashMap<String, Int>()
     private val done = HashSet<String>()
+    /** The open private space's. Written down with what is finished ([told]) before any of it is kept, so that a start after a crash deletes it. */
+    private val hidden = HashSet<String>()
+    private val salt = kotlin.random.Random.nextLong().toString() + kotlin.random.Random.nextLong()
 
     /** How much the person lets it keep, at the start and as it is changed; 0 deletes what is kept. */
     fun limit(bytes: Long) {
@@ -73,7 +77,7 @@ class VideoCache(private val shelf: VideoShelf, private val scope: CoroutineScop
     }
     /** What was finished, or left too long, goes; the rest by the room there is. */
     private fun look() = scope.launch {
-        val bytes = most; val busy = held.keys.toSet()
+        val bytes = most; val busy = held.keys + hidden
         val room = withContext(disk) {
             val old = now() - VIDEO_KEPT_MS
             val out = (shelf.finished() + shelf.owners().filterValues { it < old }.keys) - busy
@@ -89,6 +93,18 @@ class VideoCache(private val shelf: VideoShelf, private val scope: CoroutineScop
         if (owner != null) { whose[url] = owner; if (whose.size > 100) whose.remove(whose.keys.first()) }
     }
     fun ownerOf(url: String): String? = whose[url]
+    /** [owner]'s name while a private space is open: another at each run of the app, so that the disk never says a title was watched in one. */
+    fun hiddenOwner(owner: String) = md5("$salt|$owner")
+    /** [belongs], for a private space's: [owner] is a [hiddenOwner]. */
+    fun belongsHidden(url: String, owner: String) { if (hidden.add(owner)) told(); belongs(url, owner) }
+    /** The private space locks: all that was kept of it is deleted at once, and once more as its players are done. */
+    fun forgetHidden() {
+        val out = hidden.toSet().ifEmpty { return }
+        hidden.clear(); whose.entries.removeAll { it.value in out }
+        done += out; told()
+        scope.launch { withContext(disk) { if (shelf.there) shelf.drop(out) } }
+        clearAway(out.filter { it !in held }.toSet())
+    }
 
     /** A player opens [owner]'s. */
     fun open(owner: String) {
@@ -133,7 +149,7 @@ class VideoCache(private val shelf: VideoShelf, private val scope: CoroutineScop
             if (done.removeAll(owners.filter { it !in held }.toSet())) told()
         }
     }
-    private fun told() { val l = done.toSet(); scope.launch { withContext(disk) { shelf.finished(l) } } }
+    private fun told() { val l = done + hidden; scope.launch { withContext(disk) { shelf.finished(l) } } }
 
     suspend fun used(): Long = withContext(disk) { if (shelf.there) shelf.used() else 0L }
     suspend fun clear() = withContext(disk) { if (shelf.there) shelf.drop(shelf.owners().keys) }

@@ -18,6 +18,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
+import kotlin.math.abs
 
 /**
  * Translation as one reads: a novel's chapter, and the words on a manga's pages, with Google's free translator (the one
@@ -36,39 +37,168 @@ class PageWords(val x: Int, val y: Int, val w: Int, val h: Int, val text: String
 class PageLine(val x: Double, val y: Double, val w: Double, val h: Double, val text: String)
 
 /**
- * [lines] as the blocks they make, one a balloon: one under another, overlapping across and close down. Joined with spaces where
- * the language is [spaced] (not Japanese or Chinese); a block without a letter in it (a number, a mark) left out.
+ * [lines] as the blocks they make, one a balloon: one under another, overlapping across and close down (a little further where
+ * they are as tall as each other and one is over the middle of the other, as a balloon's are). Joined with spaces where the
+ * language is [spaced] (not Japanese or Chinese), a word broken over two lines made whole ([joinedLines]); a block without a
+ * letter in it (a number, a mark) left out. Lines written down the page (Chinese, Japanese) are columns: side by side they are
+ * one balloon, read from the right ([columnBlocks]).
  */
 fun pageBlocks(lines: List<PageLine>, spaced: Boolean): List<PageWords> {
     class Block(var x: Double, var y: Double, var r: Double, var b: Double, val lines: MutableList<PageLine>)
     val blocks = ArrayList<Block>()
-    for (l in lines.sortedBy { it.y }) {
+    val columns = if (spaced) emptyList() else lines.filter { it.h > it.w * 1.8 && it.text.length > 1 }
+    for (l in (if (columns.isEmpty()) lines else lines - columns.toSet()).sortedBy { it.y }) {
         val k = blocks.lastOrNull { k ->
-            val gap = l.y - k.b; val lh = k.lines.last().h
+            val last = k.lines.last()
+            val gap = l.y - k.b; val lh = last.h
             val across = minOf(k.r, l.x + l.w) - maxOf(k.x, l.x)
-            gap < lh * 0.9 && gap > -lh * 0.5 && across > minOf(l.w, k.r - k.x) * 0.3
+            val alike = maxOf(lh, l.h) < minOf(lh, l.h) * 1.5 && abs((l.x + l.w / 2) - (last.x + last.w / 2)) < maxOf(l.w, last.w) * 0.2
+            gap < (if (alike) maxOf(lh, l.h) * 1.15 else lh * 0.9) && gap > -lh * 0.5 && across > minOf(l.w, k.r - k.x) * 0.3
         }
         if (k != null) { k.x = minOf(k.x, l.x); k.r = maxOf(k.r, l.x + l.w); k.b = maxOf(k.b, l.y + l.h); k.lines += l }
         else blocks += Block(l.x, l.y, l.x + l.w, l.y + l.h, mutableListOf(l))
     }
     return blocks.mapNotNull { k ->
-        val text = k.lines.joinToString(if (spaced) " " else "") { it.text }
+        val text = if (spaced) joinedLines(k.lines.map { it.text }) else k.lines.joinToString("") { it.text }
         if (text.none { it.isLetter() }) null else PageWords(k.x.toInt(), k.y.toInt(), (k.r - k.x).toInt(), (k.b - k.y).toInt(), text, k.lines.size)
+    } + columnBlocks(columns)
+}
+
+/** [columns] written down the page as balloons: each beside the last, to its left, close to it and level with it. */
+private fun columnBlocks(columns: List<PageLine>): List<PageWords> {
+    val balloons = ArrayList<MutableList<PageLine>>()
+    for (c in columns.sortedByDescending { it.x + it.w }) {
+        val at = balloons.firstOrNull { b ->
+            val last = b.last(); val gap = last.x - (c.x + c.w); val wide = maxOf(last.w, c.w)
+            val level = minOf(last.y + last.h, c.y + c.h) - maxOf(last.y, c.y)
+            gap < wide * 0.9 && gap > -wide * 0.5 && level > minOf(last.h, c.h) * 0.5
+        }
+        if (at != null) at += c else balloons += mutableListOf(c)
+    }
+    return balloons.mapNotNull { b ->
+        val text = b.joinToString("") { it.text }
+        val x = b.minOf { it.x }; val y = b.minOf { it.y }
+        if (text.none { it.isLetter() }) null
+        else PageWords(x.toInt(), y.toInt(), (b.maxOf { it.x + it.w } - x).toInt(), (b.maxOf { it.y + it.h } - y).toInt(), text, b.size)
     }
 }
+
+/**
+ * A balloon's [lines] as one: a word broken over two of them ("GUARD-", "IAN") whole again, as it was translated in halves. Only
+ * where letters are on both sides and both lines are written alike: a stutter ("W-", "WHAT") and a word cut short keep their dash.
+ */
+internal fun joinedLines(lines: List<String>): String {
+    val b = StringBuilder()
+    for (l in lines) {
+        val s = l.trim()
+        if (s.isEmpty()) continue
+        if (b.isEmpty()) { b.append(s); continue }
+        val before = b.toString().trimEnd('-', '\u2010', '\u00AD')
+        val head = before.takeLastWhile(Char::isLetter); val next = s.takeWhile(Char::isLetter)
+        val word = head.lowercase()
+        val dash = b.length - before.length == 1 && head.length >= 2 && next.isNotEmpty() && head.last().isUpperCase() == next.first().isUpperCase()
+        when {
+            // Broken off, or said again: not one word.
+            !dash || next.startsWith(head, true) || word in leftHanging || before.dropLast(head.length).lastOrNull().let { it == '\'' || it == '’' } -> b.append(' ')
+            // Two words joined by a dash, which a line ended at.
+            word in joinedByDash -> {}
+            else -> b.setLength(before.length)
+        }
+        b.append(s)
+    }
+    return b.toString()
+}
+
+/** English words a sentence breaks off at ("WHAT THE-"), rather than the first half of one. */
+private val leftHanging = setOf("the", "you", "what", "but", "and", "that", "this", "wait", "was", "they", "your", "is", "it", "he", "she", "we", "if", "to", "of", "my", "no", "are", "can", "how", "why", "who")
+/** English words that are joined to the next by a dash ("SELF-CONTROL"). */
+private val joinedByDash = setOf("self", "well", "ex", "half", "all", "high", "low", "first", "second", "third", "left", "right", "so", "non", "anti", "long", "short", "old", "good", "full", "one", "two", "three", "ten", "cold", "hot", "mid", "semi", "ultra", "great", "mother", "father", "sister", "brother", "son", "daughter")
+
+/**
+ * A comic's lettering, all in capitals, as it would be written ("GET OUT OF MY WAY." → "Get out of my way."): given capitals,
+ * Google (and small models) take the words one by one, or for names, and answer in capitals. A few letters without a vowel (TV,
+ * HP) and what has a digit in it stay as they are; so does what isn't all in capitals, and letters that have none (Korean).
+ * [from] is the source's language, where it is known.
+ */
+internal fun calmed(text: String, from: String?): String {
+    val up = text.count(Char::isUpperCase); val low = text.count(Char::isLowerCase)
+    if (up < 2 || low * 6 > up || up * 2 <= text.count(Char::isLetter)) return text
+    val lang = from?.lowercase()?.substringBefore('-')?.substringBefore('_')
+    val turkish = lang == "tr" || lang == "az"
+    fun low(c: Char) = if (turkish && c == 'I') 'ı' else if (turkish && c == 'İ') 'i' else c.lowercaseChar()
+    val out = StringBuilder()
+    var starts = true
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        if (!c.isLetterOrDigit()) {
+            if (c in ".!?…。！？¿¡") starts = true
+            out.append(c); i++; continue
+        }
+        var end = i + 1
+        while (end < text.length && (text[end].isLetterOrDigit() || (text[end] in "'’" && end + 1 < text.length && text[end + 1].isLetter()))) end++
+        val word = text.substring(i, end)
+        val short = word.length in 2..4 && word.all { it in 'A'..'Z' && it !in "AEIOUY" }
+        val me = (lang == null || lang == "en" || lang !in noI) && (word == "I" || word.startsWith("I'") || word.startsWith("I’"))
+        when {
+            short || word.any(Char::isDigit) -> out.append(word)
+            starts || me -> { out.append(word[0]); for (k in 1 until word.length) out.append(low(word[k])) }
+            else -> for (w in word) out.append(low(w))
+        }
+        starts = false; i = end
+    }
+    return out.toString()
+}
+/** Where "I" alone is a word like any other ("and", "the"), not oneself. */
+private val noI = setOf("it", "pl", "cs", "sk", "hr", "sl", "ca", "vi", "sv", "da", "no", "ro", "tr", "az")
+
+/**
+ * [l], read off a piece of a page from [top] to [bottom], runs into where the piece was cut: half a line, read as other words. It is
+ * whole in the piece it overlaps. One too tall for that (a sound drawn large) isn't said to be; nor are lines at the page's own
+ * ends (its height [h]).
+ */
+internal fun cutOff(l: PageLine, top: Int, bottom: Int, h: Int, w: Int): Boolean {
+    if (l.h > pieceOverlap(w) / 2) return false
+    val edge = maxOf(4.0, l.h * 0.2)
+    return (top > 0 && l.y < top + edge) || (bottom < h && l.y + l.h > bottom - edge)
+}
+
+/**
+ * The lines read off a page [w] by [h] in overlapping pieces ([pagePieces]), each once: one a piece's end cut through ([cutOff]) only
+ * where no other piece read anything in its place, as it is mostly half a line taken for other words.
+ */
+class PieceLines(private val w: Int, private val h: Int) {
+    private val whole = ArrayList<PageLine>(); private val cut = ArrayList<PageLine>()
+    fun add(l: PageLine, top: Int, bottom: Int) { if (cutOff(l, top, bottom, h, w)) cut += l else if (!readTwice(l, whole)) whole += l }
+    fun all(): List<PageLine> {
+        val out = ArrayList(whole)
+        for (l in cut) if (out.none { o -> minOf(o.x + o.w, l.x + l.w) > maxOf(o.x, l.x) && minOf(o.y + o.h, l.y + l.h) > maxOf(o.y, l.y) }) out += l
+        return out
+    }
+}
+
+/**
+ * A sound drawn into the picture, large and by itself ("CLASH" across half the page): left as it is, as a box over it would hide
+ * the drawing. Of Latin letters only, one word, taller than a quarter of the page's width [w] and than any lettering.
+ */
+internal fun drawnSound(b: PageWords, w: Int) = b.lines == 1 && b.h > maxOf(w / 4, 100) && ' ' !in b.text.trim() && b.text.none { it.isLetter() && it.code >= 0x250 }
 
 /**
  * Pieces a tall page is read in, top and bottom, overlapping: a webtoon slice's words not shrunk to nothing. Only those
  * of [rows] where it is read a band at a time ([readBands]).
  */
 fun pagePieces(w: Int, h: Int, rows: IntRange? = null): List<Pair<Int, Int>> {
-    val step = maxOf(1200, (w * 1.5).toInt()); val overlap = minOf(step / 4, 400)
+    val step = pieceStep(w); val overlap = pieceOverlap(w)
     val out = ArrayList<Pair<Int, Int>>()
     val end = minOf(h, rows?.let { it.last + 1 } ?: h)
     var top = rows?.first?.coerceIn(0, h) ?: 0
     while (top < end) { val bottom = minOf(end, top + step); out += top to bottom; if (bottom >= end) break; top = bottom - overlap }
     return out
 }
+
+private fun pieceStep(w: Int) = maxOf(1200, (w * 1.5).toInt())
+/** How much of a piece the next one has again. */
+private fun pieceOverlap(w: Int) = minOf(pieceStep(w) / 4, 400)
 
 /** [l] read again where pieces overlap: its middle inside one already read. */
 fun readTwice(l: PageLine, had: List<PageLine>): Boolean {
@@ -330,16 +460,19 @@ class WordBlock(val x: Int, val y: Int, val w: Int, val h: Int, val text: String
 
 /** A page's words, as they are kept beside it ([wordsFile]): whatever it is translated into, they aren't read again. */
 @kotlinx.serialization.Serializable
-class ReadPage(val w: Int, val h: Int, val blocks: List<WordBlock>)
+class ReadPage(val w: Int, val h: Int, val blocks: List<WordBlock>, val by: Int = 0)
+
+/** How pages are read and what they say is asked, as kept with them: one kept by an earlier way is done again, and stays as it was where that can't be. */
+internal const val READ_BY = 1
 
 /** A page [iw] by [ih] and what each of its [blocks] [said] in another language: drawn over it as it is shown. */
 class Lettered(val iw: Int, val ih: Int, val blocks: List<WordBlock>, val said: List<String>, val rough: Boolean = false)
 
 /** Where a page's words are kept, read here or [online] by Google Lens (whose may differ), in the source's language [from]. */
 internal fun wordsFile(file: String, from: String?, online: Boolean) = "$file.${from?.lowercase() ?: "-"}${if (online) ".lens" else ""}.words.json"
-/** Where what they say in [to] is kept, by the translator that said it. */
-internal fun saidFile(file: String, from: String?, to: String, online: Boolean) =
-    "$file.${from?.lowercase() ?: "-"}.$to${if (online) ".lens" else ""}${translatorMark()}.said.json"
+/** Where what they say in [to] is kept, by the translator that said it, and how it was read ([READ_BY]; 0, before that was kept). */
+internal fun saidFile(file: String, from: String?, to: String, online: Boolean, by: Int = READ_BY) =
+    "$file.${from?.lowercase() ?: "-"}.$to${if (online) ".lens" else ""}${translatorMark()}${if (by > 0) ".$by" else ""}.said.json"
 
 /** How tall a band of a long page is read at once ([readBands]): three of the pieces it is read in. */
 internal fun bandOf(w: Int) = 3 * maxOf(1200, (w * 1.5).toInt())
@@ -413,17 +546,32 @@ internal suspend fun readablePage(platform: Platform, file: String): String {
 
 private suspend fun lettered(platform: Platform, file: String, to: String, from: String?, online: Boolean, shown: (Lettered) -> Unit): Lettered? {
     val wordsAt = wordsFile(file, from, online); val saidAt = saidFile(file, from, to, online)
+    // Told as it would be written, not in a comic's capitals; what is kept is what the page says.
+    suspend fun told(words: List<String>) = translateAll(platform, words.map { calmed(it, from) }, to, from)
     suspend fun <T> kept(path: String, read: (String) -> T): T? = runCatching { platform.readBytes(path)?.decodeToString()?.let(read) }.getOrNull()
     val page = kept(wordsAt) { keptJson.decodeFromString(ReadPage.serializer(), it) }
+    // Kept by an earlier way of reading: read again. What it said is shown where that can't be (no connection).
+    if (page != null && page.by < READ_BY) {
+        val fresh = readAnew(platform, file, wordsAt, saidAt, from, online, ::told, shown)
+        if (fresh != null && !fresh.rough) return fresh
+        val said = kept(saidFile(file, from, to, online, page.by)) { keptJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), it) }
+        return if (said != null && said.size == page.blocks.size) Lettered(page.w, page.h, page.blocks, said).also(shown) else fresh
+    }
     if (page != null) {
         val before = kept(saidAt) { keptJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), it) }
             ?.takeIf { it.size == page.blocks.size }
         // With a word astray, asked again; with no connection, as it was.
         val said = before?.takeIf { !slipped(page.blocks.map { b -> b.text }, it, to) }
-            ?: (if (page.blocks.isEmpty()) emptyList() else translateAll(platform, page.blocks.map { it.text }, to, from) ?: before ?: return null)
+            ?: (if (page.blocks.isEmpty()) emptyList() else told(page.blocks.map { it.text }) ?: before ?: return null)
                 .also { keep(platform, saidAt, keptJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), it)) }
         return Lettered(page.w, page.h, page.blocks, said).also(shown)
     }
+    return readAnew(platform, file, wordsAt, saidAt, from, online, ::told, shown)
+}
+
+/** The page's words read, a band at a time, and [told] in another language; both kept ([wordsAt], [saidAt]) where they were read carefully. */
+private suspend fun readAnew(platform: Platform, file: String, wordsAt: String, saidAt: String, from: String?, online: Boolean,
+                             told: suspend (List<String>) -> List<String>?, shown: (Lettered) -> Unit): Lettered? {
     // Its words kept by its own path; read off what can be read ([readablePage]).
     val plain = readablePage(platform, file)
     val (iw, ih) = pageDims(plain) ?: return null
@@ -437,7 +585,7 @@ private suspend fun lettered(platform: Platform, file: String, to: String, from:
                 if (!down) across else runCatching { withVertical(platform, plain, from, across) { platform.pageWords(it, from) } }.getOrDefault(across)
             }
         }
-        suspend fun read(rows: IntRange?) = found(rows)?.filter { worthSaying(it.text) }
+        suspend fun read(rows: IntRange?) = found(rows)?.filter { worthSaying(it.text) && !drawnSound(it, iw) }
         var failed = false; var rough = false
         // Each band translated as the next is read: shown in turn, from the top.
         val all = coroutineScope {
@@ -446,11 +594,11 @@ private suspend fun lettered(platform: Platform, file: String, to: String, from:
                 val after = before
                 before = launch {
                     val grounds = withContext(Dispatchers.Default) { platform.pageGrounds(plain, now) }
-                    val told = translateAll(platform, now.map { it.text }, to, from)
+                    val those = told(now.map { it.text })
                     after?.join()
-                    if (failed || told == null) { failed = true; return@launch }
+                    if (failed || those == null) { failed = true; return@launch }
                     now.forEachIndexed { k, b -> blocks += WordBlock(b.x, b.y, b.w, b.h, b.text, b.lines, grounds?.getOrNull(k) ?: WHITE) }
-                    said += told
+                    said += those
                     if (now.any { !it.sure }) rough = true
                     shown(Lettered(iw, ih, blocks.toList(), said.toList(), rough))
                 }
@@ -458,7 +606,7 @@ private suspend fun lettered(platform: Platform, file: String, to: String, from:
         } ?: return@withPermit null
         if (failed || all.size != blocks.size) return@withPermit null
         if (all.all { it.sure }) {
-            keep(platform, wordsAt, keptJson.encodeToString(ReadPage.serializer(), ReadPage(iw, ih, blocks)))
+            keep(platform, wordsAt, keptJson.encodeToString(ReadPage.serializer(), ReadPage(iw, ih, blocks, READ_BY)))
             keep(platform, saidAt, keptJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), said))
         }
         Lettered(iw, ih, blocks.toList(), said.toList(), !all.all { it.sure }).also { if (blocks.isEmpty()) shown(it) }

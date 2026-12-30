@@ -17,6 +17,8 @@
     <!-- Find my downloads: those kept before the app was installed again aren't its own to Android any more. Asked for only there. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <!-- Find my music (Music, Your music): the songs already on the device. Asked for only there. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <!-- Downloads kept in a folder the person chooses (Settings › Downloads › Choose another folder), a card's too: asked only then. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <queries><intent><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" /></intent><intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="video/*" /></intent><intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="audio/*" /></intent><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent><intent><action android:name="android.intent.action.OPEN_DOCUMENT_TREE" /></intent></queries>
@@ -81,6 +83,15 @@
                 <data android:mimeType="video/*" />
                 <data android:mimeType="application/x-mpegURL" />
                 <data android:mimeType="application/vnd.apple.mpegurl" />
+            </intent-filter>
+            <!-- An ebook from a file manager, a browser's downloads or a mail: into Your books. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/epub+zip" />
             </intent-filter>
             <!-- Torrents: a magnet link, or a .torrent file from a browser or file manager. -->
             <intent-filter>

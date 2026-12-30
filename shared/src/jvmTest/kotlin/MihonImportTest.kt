@@ -379,7 +379,7 @@ class MihonImportTest {
         val files = java.util.concurrent.ConcurrentHashMap<String, String>()
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), s1), files = files), s1)
         store.start().join()
-        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true, adultOnly = true), Repo("k", "K", manga = true)).join()
         val src = store.saved.installed.single().sources[0].id
         val adult = Title("Not for all", "/x", src, type = MangaParts.KIND); val plain = Title("For all", "/y", "m/other", type = MangaParts.KIND)
         store.toggleSaved(adult); store.toggleSaved(plain); store.newCollection("Mine", adult)
@@ -398,6 +398,83 @@ class MihonImportTest {
         until { store.saved.library.size == 2 }
         store.lockSpace()
         assertEquals(listOf("For all"), store.saved.library.map { it.name })
+    }
+
+    /**
+     * A source its list marks NSFW because it merely has some (AnimePahe in an older list) loses nothing to the space as it opens (a
+     * user: everything went to the private space by itself, without an NSFW tag); one title of it whose genres say so goes, and the
+     * extension stays for the rest. What 1.5.1 had taken in goes back out, with its collection and what was read.
+     */
+    @Test fun markedSourcesStayOutside() = onOne { s1 ->
+        val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), s1), files = files), s1)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
+        val src = store.saved.installed.single().sources[0].id
+        val plain = Title("For all", "/x", src, type = MangaParts.KIND); val inside = Title("Mine alone", "/m", "m/other", type = MangaParts.KIND)
+        store.toggleSaved(plain); store.newCollection("Mine", plain)
+        assertTrue(store.openSpace("hunter22", again = true)); store.toggleSaved(inside); store.lockSpace()
+        assertTrue(store.openSpace("hunter22")); delay(300)
+        assertEquals(listOf("Mine alone"), store.saved.library.map { it.name }); assertTrue(store.saved.installed.isEmpty())
+        // Asked for, the mark is taken at its word: it is in the space, as 1.5.1 put it by itself.
+        store.bringNsfwIn(); assertEquals(setOf("For all", "Mine alone"), store.saved.library.map { it.name }.toSet())
+        assertEquals(listOf("asura"), store.saved.installed.map { it.info.internalName })
+        // Out again, as told; the space's own stays.
+        store.bringOut(store.saved.library.filter { it.name == "For all" }); until { store.saved.library.size == 1 }
+        assertEquals(listOf("Mine alone"), store.saved.library.map { it.name })
+        store.lockSpace()
+        assertEquals(listOf("For all"), store.saved.library.map { it.name }); assertEquals(listOf("For all"), store.saved.collections.single { it.name == "Mine" }.items.map { it.name })
+        assertEquals(listOf("asura"), store.saved.installed.map { it.info.internalName })
+        // And isn't taken in at the next opening.
+        assertTrue(store.openSpace("hunter22")); delay(300); assertEquals(listOf("Mine alone"), store.saved.library.map { it.name })
+        assertEquals(listOf("Mine alone"), store.othersInside().map { it.name })
+        store.lockSpace(); assertEquals(1, store.saved.library.size)
+    }
+
+    /** A whole library imported while the private space is open (a user's backup: 295 titles, all in the space): only its NSFW ones stay, unless asked. */
+    @Test fun importedInsideKeepsTheRestOut() = onOne { s1 ->
+        val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), s1), files = files), s1)
+        store.start().join()
+        fun one(url: String, name: String, genre: String) = Msg().num(1, 9).str(2, url).str(3, name).str(7, genre).num(17, 1).bool(100, true)
+        val b = gzip(Msg().msg(1, one("/x", "Not for all", "Hentai")).msg(1, one("/y", "For all", "Romance")).msg(1, one("/z", "There before", "Romance")).msg(2, Msg().str(1, "Later").num(2, 1)).out.toByteArray())
+        assertTrue(store.openSpace("hunter22", again = true))
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        store.toggleSaved(Title("There before", "/z", store.saved.installed.single().sources[0].id, type = MangaParts.KIND))
+        val m = MihonImport(store.planMihon(b)!!, false)
+        assertEquals(setOf("For all", "There before"), m.plan.others!!.library.map { it.title }.toSet())
+        store.runMihon(m, install = false)
+        assertEquals(setOf("Not for all", "There before"), store.saved.library.map { it.name }.toSet())
+        store.lockSpace()
+        assertEquals(listOf("For all"), store.saved.library.map { it.name }); assertTrue(store.saved.collections.any { c -> c.name == "Later" && c.items.map { it.name } == listOf("For all") })
+        assertTrue(store.sources.any { it.id == store.saved.library.single().source })
+    }
+
+    /** Inside a space with no list of its own, the profile's says which source is NSFW; and what the profile has already isn't there twice. */
+    @Test fun importedInsideKnowsTheProfiles() = onOne { s1 ->
+        val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val list = Repo("https://k/index.min.json", "K", plugins = listOf(PluginInfo("night", "Tachiyomi: Night Site", "n.apk", nsfw = true, adultOnly = true)), manga = true)
+        files["saved.json"] = Json.encodeToString(Saved.serializer(), Saved(repos = listOf(list)))
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), s1), files = files), s1)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        store.toggleSaved(Title("Had already", "/y", store.saved.installed.single().sources[0].id, type = MangaParts.KIND))
+        fun one(src: Long, url: String, name: String) = Msg().num(1, src).str(2, url).str(3, name).str(7, "Romance").num(17, 1).bool(100, true)
+        val b = gzip(Msg().msg(1, one(5, "/x", "Untagged, of an NSFW site")).msg(1, one(9, "/y", "Had already")).msg(1, one(9, "/w", "New")).msg(2, Msg().str(1, "Later").num(2, 1))
+            .msg(101, Msg().str(1, "Night Site").num(2, 5)).msg(101, Msg().str(1, "Asura Scans").num(2, 9)).out.toByteArray())
+        assertTrue(store.openSpace("hunter22", again = true))
+        store.runMihon(MihonImport(store.planMihon(b)!!, false), install = false)
+        assertEquals(listOf("Untagged, of an NSFW site"), store.saved.library.map { it.name })
+        store.lockSpace()
+        assertEquals(listOf("Had already", "New"), store.saved.library.map { it.name }.sorted())
+        assertEquals(listOf("Had already", "New"), store.saved.collections.single { it.name == "Later" }.items.map { it.name }.sorted())
+    }
+
+    /** What a list says counts as only for adults: Mihon's newer lists tell those from sites that have some; the older mark doesn't. */
+    @Test fun onlyAdultsByItsList() {
+        fun list(exact: Boolean) = MangaParts.repo("https://x/index.min.json", buildJsonObject { putJsonArray("extensions") { addJsonObject { put("package", "p"); put("name", "P"); put("apk", "p.apk"); put("nsfw", true) } } }, exact).plugins.single()
+        assertTrue(list(true).onlyAdults); assertFalse(list(false).onlyAdults); assertTrue(list(false).forAdults)
+        assertTrue(PluginInfo("c", url = "c", tvTypes = listOf("NSFW")).onlyAdults); assertFalse(PluginInfo("c", url = "c", tvTypes = listOf("Movie", "NSFW")).onlyAdults)
     }
 
     /** "Put them in now": after the rest, the space's password; opened, they go in as it opens, and the page says how many. */

@@ -1,5 +1,6 @@
 package com.streamlah
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -17,6 +19,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.*
@@ -25,15 +29,22 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Scale
+import kotlinx.coroutines.delay
 
 /** How far a remote's Left or Right goes along a reader's bar, the [run]th without a rest: held, it goes faster. */
 internal fun barStep(step: Int, run: Int) = step * when { run < 8 -> 1; run < 20 -> 2; else -> 5 }
@@ -45,7 +56,7 @@ internal fun barStep(step: Int, run: Int) = step * when { run < 8 -> 1; run < 20
  * key first) or going off the bar lets go of it. [card] says over it what is there, while it is held or a mouse rests on it.
  */
 @Composable
-internal fun PageBar(at: Int, count: Int, backwards: Boolean, held: MutableState<Int?>, marks: List<Int>, said: String, modifier: Modifier, step: Int = 1, card: (@Composable (Int) -> Unit)? = null, go: (Int) -> Unit) {
+internal fun PageBar(at: Int, count: Int, backwards: Boolean, held: MutableState<Int?>, marks: List<Int>, said: String, modifier: Modifier, step: Int = 1, cardWide: Dp = 236.dp, card: (@Composable (Int) -> Unit)? = null, go: (Int) -> Unit) {
     val toGo by rememberUpdatedState(go); val now by rememberUpdatedState(at)
     var over by remember { mutableStateOf<Int?>(null) }
     var focused by remember { mutableStateOf(false) }
@@ -118,7 +129,7 @@ internal fun PageBar(at: Int, count: Int, backwards: Boolean, held: MutableState
                     tip = at - x
                     p.place(x.toInt(), -p.height - 4.dp.roundToPx())
                 }
-            }.testTag("page-card").width(236.dp).drawBehind {
+            }.testTag("page-card").width(cardWide).drawBehind {
                 val a = 8.dp.toPx(); val t = tip.coerceIn(20.dp.toPx(), size.width - 20.dp.toPx())
                 drawPath(Path().apply { moveTo(t - a, size.height - 1f); lineTo(t, size.height + a * .8f); lineTo(t + a, size.height - 1f); close() }, CARD)
             }.background(CARD, RoundedCornerShape(14.dp)).border(1.dp, Color.White.copy(alpha = .12f), RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 12.dp)) { card(shown) }
@@ -130,7 +141,9 @@ internal fun PageBar(at: Int, count: Int, backwards: Boolean, held: MutableState
 private val CARD = Color(0xFF1E2027)
 
 /** A place in a novel's chapter: the passage, and the character in it. */
-internal data class NovelPlace(val at: Int, val char: Int)
+internal data class NovelPlace(val at: Int, val char: Int) : Comparable<NovelPlace> {
+    override fun compareTo(other: NovelPlace) = compareValuesBy(this, other, { it.at }, { it.char })
+}
 
 /** The words from [from] on, over as many paragraphs as fill the bar's card. Begun inside a paragraph, it says so and starts with a whole word. */
 internal fun wordsAt(all: List<Passage>, from: NovelPlace, most: Int = 170): String {
@@ -179,5 +192,42 @@ internal fun PlaceCard(said: String, all: List<Passage>, from: NovelPlace?, lett
         else wordsAt(all, from).takeIf { it.isNotEmpty() }?.let {
             BasicText(it, Modifier.fillMaxWidth(), TextStyle(color = Color(0xFFF5F1E8), fontSize = 14.sp, lineHeight = 21.sp, fontFamily = letters, textDirection = TextDirection.Content), maxLines = 4, overflow = TextOverflow.Ellipsis)
         }
+    }
+}
+
+/**
+ * What the card over a manga's bar shows: which page, and its picture, small (Lims, Discord). One not here yet is asked for once the
+ * bar has rested on it a moment, not each page passed on the way; its room is kept meanwhile. A webtoon's long slice shows its
+ * top, where going to it begins, only that much of it read.
+ */
+@Composable
+internal fun PageCard(page: Int, count: Int, file: String?, failed: Boolean, filter: ColorFilter?, want: () -> Unit) {
+    val type = LocalType.current; val context = LocalPlatformContext.current; val density = LocalDensity.current
+    val asked by rememberUpdatedState(want)
+    LaunchedEffect(page) { delay(150); asked() }
+    // As high as a page is, but never past the top of a phone on its side.
+    val high = minOf(188.dp, with(density) { LocalWindowInfo.current.containerSize.height.toDp() } * .4f)
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+        BoxWithConstraints(Modifier.fillMaxWidth().height(high), Alignment.Center) {
+            val w = with(density) { maxWidth.roundToPx() }; val h = with(density) { high.roundToPx() }
+            if (file.isNullOrEmpty()) { if (failed) Txt(tr("This page could not be loaded"), type.small.copy(color = Color.White.copy(alpha = .7f)), maxLines = 4) else Busy() }
+            else key(file) {
+                // Null while it is being found out; a long slice's top, or none where the picture is shown whole.
+                val top by produceState<Pair<Boolean, ImageBitmap?>?>(null, file) {
+                    val d = runCatching { pageDims(file) }.getOrNull()
+                    val long = d != null && d.first > 0 && d.second > d.first * 2
+                    value = long to if (long) runCatching { pagePiece(file, 0, (d!!.first.toLong() * h / w).toInt().coerceIn(1, d.second), w) }.getOrNull() else null
+                }
+                val said = Modifier.testTag("page-card-picture").clip(RoundedCornerShape(6.dp))
+                top?.let { (long, piece) ->
+                    if (piece != null) Image(piece, null, said.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, colorFilter = filter)
+                    else {
+                        val request = remember(file, w, h) { ImageRequest.Builder(context).data("file://$file").size(w, h).scale(if (long) Scale.FILL else Scale.FIT).software().moving().build() }
+                        AsyncImage(request, null, if (long) said.fillMaxSize() else said, contentScale = if (long) ContentScale.Crop else ContentScale.Fit, alignment = if (long) Alignment.TopCenter else Alignment.Center, colorFilter = filter)
+                    }
+                }
+            }
+        }
+        Txt("${page + 1} / $count", type.label.copy(color = Ink.pandan), maxLines = 1)
     }
 }

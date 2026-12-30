@@ -13,6 +13,11 @@ import com.googlecode.d2j.node.DexMethodNode
 import com.googlecode.d2j.reader.BaseDexFileReader
 import com.googlecode.d2j.reader.DexFileReader
 import com.googlecode.d2j.reader.MultiDexFileReader
+import com.googlecode.d2j.reader.Op
+import com.googlecode.d2j.visitors.DexClassVisitor
+import com.googlecode.d2j.visitors.DexCodeVisitor
+import com.googlecode.d2j.visitors.DexFileVisitor
+import com.googlecode.d2j.visitors.DexMethodVisitor
 import com.googlecode.dex2jar.ir.IrMethod
 import dev.akash.cs3engine.jvm.ir.CopiesGone
 import dev.akash.cs3engine.jvm.ir.OutOfSsa
@@ -31,6 +36,8 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.Properties
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -186,7 +193,11 @@ internal object Dex2Jar {
         )
     }
 
-    /** [gently]: nobody waits for it, so it leaves the computer to what else it does ([quiet]). */
+    /**
+     * [gently]: nobody waits for it, so it leaves the computer to what else it does ([quiet]). The manga host asks for the
+     * one of two files by name (engine-manga-jvm's Apk.kt), which no compiler checks: it stays (@JvmOverloads).
+     */
+    @JvmOverloads
     fun convert(cs3: File, cacheRoot: File, gently: Boolean = false): Result {
         val root = File(cacheRoot, "v$CACHE_VERSION")
         prune(cacheRoot, root)
@@ -220,6 +231,244 @@ internal object Dex2Jar {
             }
         }
     }
+
+    /** Those being converted as they are needed, by where they will be kept: one for every loader of the same file. */
+    private val underway = ConcurrentHashMap<String, AsNeeded>()
+
+    /** For classes a loader waits for: apart from [workers], where a whole conversion may be queued before them. */
+    private val asked: ExecutorService =
+        Executors.newFixedThreadPool((Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 4)) { task ->
+            Thread(null, task, "cs3-dex2jar-asked", 8L shl 20).apply { isDaemon = true }
+        }
+
+    /** Finishes the rest of them, one after the other, when nobody waits: as [quiet]. */
+    private val later: ExecutorService = Executors.newSingleThreadExecutor { task ->
+        Thread(null, task, "cs3-dex2jar-later", 8L shl 20).apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+    }
+
+    /** When a class was last waited for. */
+    @Volatile private var lastAsked = System.nanoTime()
+
+    /**
+     * [cs3]'s classes to load from now: a conversion there already, else each converted as it is first needed and the rest
+     * quietly after, then kept as [convert]'s. MovieFox brings 21 extensions of its own and opens them all as it loads:
+     * converted whole one by one, 6,700 classes, that was 35 s of a processor and most of a minute on a laptop, for the
+     * few hundred it uses then.
+     */
+    fun open(cs3: File, cacheRoot: File): Opened {
+        val root = File(cacheRoot, "v$CACHE_VERSION")
+        prune(cacheRoot, root)
+        val bytes = cs3.readBytes()
+        val hash = sha256(cs3)
+        val dir = File(root, hash)
+        val before = File(cacheRoot, "v${CACHE_VERSION - 1}/$hash")
+        if (before.isDirectory) return Opened(convert(cs3, cacheRoot), null)
+        synchronized(underway) {
+            underway[dir.path]?.let { return Opened(null, it) }
+            val tries = tries(dir)
+            // Not under the file's lock: an update converting quietly holds it for as long as that takes.
+            cached(dir)?.let { return Opened(it, null) }
+            val made = try {
+                AsNeeded(bytes, dexVersion(cs3) >= 37, root, hash, tries + 1)
+            } catch (e: Exception) {
+                null // Not read class by class: as a whole, below.
+            }
+            if (made != null) {
+                lastAsked = System.nanoTime()
+                underway[dir.path] = made
+                later.execute { made.finish(); underway.remove(dir.path) }
+                return Opened(null, made)
+            }
+        }
+        return Opened(convert(cs3, cacheRoot), null)
+    }
+
+    /** One of the two: [result], a conversion that is done, or [asNeeded], one that goes on as its classes are used. */
+    class Opened(val result: Result?, val asNeeded: AsNeeded?) {
+        fun notes(): Map<String, Any?> = result?.notes() ?: mapOf("dexClasses" to asNeeded!!.count, "incomplete" to false, "cached" to false, "asNeeded" to true)
+    }
+
+    /** An extension's classes, each converted when a loader first asks for it. Its code stays unread until then. */
+    class AsNeeded internal constructor(bytes: ByteArray, frames: Boolean, private val root: File, private val hash: String, private val tries: Int) {
+        /** The finished conversion's jar: there once [work] is gone. */
+        val jar = File(File(root, hash), JAR)
+        @Volatile private var work: Work? = Work(bytes, frames)
+        val count = work!!.names.size
+
+        /** The class of this internal name; null when there is none, or it is in [jar] now ([done]). */
+        fun bytes(name: String): ByteArray? = work?.bytes(name)
+        val done: Boolean get() = work == null
+
+        /** Whether the code uses this type as an interface, for the stand-in made of it. */
+        fun isInterface(name: String): Boolean = work?.let { name in it.interfaces } ?: (name in kept)
+        @Volatile private var kept: Set<String> = emptySet()
+
+        /** Tests: all it says is used as an interface. */
+        internal fun interfaces(): Set<String> = work?.interfaces ?: kept
+
+        /** Converts what nobody asked for yet and keeps it all; what goes wrong leaves it as it is, to be tried at the next start. */
+        internal fun finish() {
+            val w = work ?: return
+            val building = File(root, "$hash.tmp${System.nanoTime()}")
+            try {
+                w.rest()
+                check(building.mkdirs()) { "cannot create the conversion cache at $building" }
+                w.save(building, tries)
+                val dir = File(root, hash)
+                if (!building.renameTo(dir)) check(jar.isFile) { "cannot write the conversion cache at $dir" }
+                kept = w.interfaces
+                work = null
+            } catch (t: Throwable) {
+                System.err.println("The rest of an extension's code wasn't converted: $t")
+            } finally {
+                building.deleteRecursively()
+            }
+        }
+    }
+
+    private class Work(bytes: ByteArray, private val frames: Boolean) {
+        private val started = System.nanoTime()
+        // Its buffers have one position for everybody: read by one thread at a time.
+        private val reader = MultiDexFileReader.open(bytes)
+        private val config = DexFileReader.SKIP_DEBUG or DexFileReader.DONT_SANITIZE_NAMES or DexFileReader.IGNORE_READ_EXCEPTION or
+            (if (frames) DexFileReader.COMPUTE_FRAMES else 0)
+
+        /** Every class without its code: what one says of another (outer classes, superclasses) needs them all. */
+        private val outline = DexFileNode().also { reader.accept(it, config or DexFileReader.SKIP_CODE) }
+        private val nodes: List<DexClassNode> = outline.clzs.orEmpty()
+        /** Where each class is in the file, by the name it comes out with; of two the first, as in the jar. */
+        val names = HashMap<String, Int>()
+        private val localClasses = LocalClasses.of(nodes)
+        private val parents = HashMap<String, String>()
+        private val failed = ConcurrentHashMap.newKeySet<String>()
+        private val short = AtomicBoolean()
+        private val handler = handler({ failed += it?.toString() ?: "a class" }) { short.set(true) }
+        private val noted = ConcurrentHashMap.newKeySet<String>()
+        private val converter = Converter(handler)
+        private val index = converter.index(outline)
+        private val made = ConcurrentHashMap<Int, ByteArray>()
+        private val coming = ConcurrentHashMap<Int, CompletableFuture<ByteArray?>>()
+
+        init {
+            check(nodes.size == reader.classNames.size) { "not all of its classes can be read" }
+            nodes.forEachIndexed { i, node ->
+                node.superClass?.let { parents[internalName(node.className)] = internalName(it) }
+                names.putIfAbsent(safeName(internalName(node.className)), i)
+            }
+        }
+
+        /** The name dex2jar gives a class in the end (LambadaNameSafeClassAdapter's). */
+        private fun safeName(name: String): String = if ('-' !in name) name else
+            LambadaNameSafeClassAdapter(ClassWriter(0), true).also { it.visit(Opcodes.V1_8, 0, name, null, "java/lang/Object", null) }.className
+
+        /** What the code calls or implements as an interface: only read when a stand-in is made. */
+        val interfaces: Set<String> by lazy {
+            val found = HashSet<String>()
+            fun note(desc: String?) {
+                val name = desc?.takeIf { it.startsWith("L") }?.let { internalName(it).replace('/', '.') } ?: return
+                if (PluginClassLoader.isStubbed(name)) found += name
+            }
+            val code = object : DexCodeVisitor() {
+                override fun visitMethodStmt(op: Op, args: IntArray?, method: Method) {
+                    if (op == Op.INVOKE_INTERFACE || op == Op.INVOKE_INTERFACE_RANGE) note(method.owner)
+                }
+            }
+            synchronized(reader) {
+                reader.accept(object : DexFileVisitor() {
+                    override fun visit(access: Int, name: String?, superClass: String?, types: Array<out String>?): DexClassVisitor {
+                        types?.forEach(::note)
+                        return object : DexClassVisitor() {
+                            override fun visitMethod(access: Int, method: Method?): DexMethodVisitor = object : DexMethodVisitor() {
+                                override fun visitCode(): DexCodeVisitor = code
+                            }
+                        }
+                    }
+                }, DexFileReader.SKIP_DEBUG or DexFileReader.DONT_SANITIZE_NAMES or DexFileReader.IGNORE_READ_EXCEPTION or DexFileReader.SKIP_ANNOTATION)
+            }
+            found
+        }
+
+        fun bytes(name: String): ByteArray? {
+            val i = names[name] ?: return null
+            made[i]?.let { return it }
+            lastAsked = System.nanoTime()
+            // On threads with a stack deep enough, not the loader's (iOS). One the quiet thread is at is done here too:
+            // waiting for it would be waiting at its priority.
+            val got = coming.computeIfAbsent(i) { CompletableFuture<ByteArray?>().also { asked.execute { convert(i, asked, it) } } }
+            return try {
+                got.join()
+            } catch (e: CompletionException) {
+                coming.remove(i, got)
+                val why = e.cause ?: e
+                throw NoClassDefFoundError("$name could not be converted: $why").apply { initCause(why) }
+            } finally {
+                lastAsked = System.nanoTime()
+            }
+        }
+
+        /** Converts class [i], its methods on [on]; [done] has its bytes, or null when dex2jar leaves it out. */
+        private fun convert(i: Int, on: Executor, done: CompletableFuture<ByteArray?>) {
+            try {
+                val node = synchronized(reader) { DexFileNode().also { reader.accept(it, i, config) } }.clzs.first()
+                val context = converter.context(node)
+                val methods = node.methods.orEmpty().filter { it.codeNode != null }.sortedByDescending { it.codeSize() }
+                val left = AtomicInteger(methods.size)
+                fun write() {
+                    try {
+                        var bytes: ByteArray? = null
+                        val visitors = classWriters(frames, parents, handler, noted) { name, b -> bytes = localClasses.fix(name, b) }
+                        converter.convert(outline, node, visitors, index)
+                        bytes?.let { made[i] = it }
+                        done.complete(bytes)
+                    } catch (t: Throwable) {
+                        done.completeExceptionally(t)
+                    }
+                }
+                if (methods.isEmpty()) return write()
+                for (method in methods) on.execute {
+                    try {
+                        converter.prepare(method, context)
+                    } finally {
+                        if (left.decrementAndGet() == 0) write()
+                    }
+                }
+            } catch (t: Throwable) {
+                done.completeExceptionally(t)
+            }
+        }
+
+        private fun here(i: Int) {
+            val done = CompletableFuture<ByteArray?>()
+            convert(i, Executor(Runnable::run), done)
+            try { done.join() } catch (e: CompletionException) { throw e.cause ?: e }
+        }
+
+        /** All that isn't converted yet, on this thread, with a rest as long as each took; not while a loader waits for others. */
+        fun rest() {
+            val lost = ArrayList<Int>()
+            for (i in nodes.indices) {
+                if (made.containsKey(i)) continue
+                for (wait in 1..10) if (System.nanoTime() - lastAsked < CALM_NS) Thread.sleep(500) else break
+                gentle.acquire()
+                val from = System.nanoTime()
+                try {
+                    here(i)
+                } catch (e: OutOfMemoryError) {
+                    lost += i
+                } finally {
+                    gentle.release()
+                }
+                Thread.sleep(((System.nanoTime() - from) / 1_000_000).coerceAtMost(1_000))
+            }
+            again(lost, AtomicInteger(), short) { here(it) }
+        }
+
+        fun save(dir: File, tries: Int) = save(dir, nodes.indices.mapNotNull { i -> made[i]?.let { safeName(internalName(nodes[i].className)) to it } },
+            nodes.size, failed.size, started, noted, short.get(), tries)
+    }
+
+    /** How long nothing was waited for before the rest is converted. */
+    private const val CALM_NS = 5_000_000_000L
 
     /** How often what is in [dir] has been converted. */
     private fun tries(dir: File): Int = try {
@@ -280,22 +529,7 @@ internal object Dex2Jar {
         val failedMethods = AtomicInteger()
         val outOfMemory = AtomicBoolean()
         val interfaces = ConcurrentHashMap.newKeySet<String>()
-        val handler = object : DexExceptionHandler {
-            override fun handleFileException(e: Exception) {
-                failedMethods.incrementAndGet()
-            }
-
-            override fun handleMethodTranslateException(method: Method, node: DexMethodNode, mv: MethodVisitor, e: Exception) {
-                failedMethods.incrementAndGet()
-                if (e.cause is OutOfMemoryError) outOfMemory.set(true)
-                // The method says so when called, and the rest of its class still loads (dex2jar's own handler does the same).
-                mv.visitTypeInsn(Opcodes.NEW, "java/lang/RuntimeException")
-                mv.visitInsn(Opcodes.DUP)
-                mv.visitLdcInsn("This part of the extension could not be converted: ${method.owner}.${method.name}")
-                mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/RuntimeException", "<init>", "(Ljava/lang/String;)V", false)
-                mv.visitInsn(Opcodes.ATHROW)
-            }
-        }
+        val handler = handler({ failedMethods.incrementAndGet() }) { outOfMemory.set(true) }
         val classes = try {
             // DEX 037+ becomes Java 8 class files, which only verify with stack map frames.
             convertClasses(reader, dexVersion(cs3) >= 37, handler, failedMethods, outOfMemory, interfaces, on)
@@ -305,19 +539,40 @@ internal object Dex2Jar {
             outOfMemory.set(true)
             emptyList()
         }
+        save(dir, classes, reader.classNames.size, failedMethods.get(), started, interfaces, outOfMemory.get(), tries)
+    }
+
+    /** Writes a conversion into [dir]: the jar, and the metadata [cached] reads. */
+    private fun save(dir: File, classes: List<Pair<String, ByteArray>>, dexClasses: Int, failedMethods: Int, started: Long, interfaces: Set<String>, outOfMemory: Boolean, tries: Int) {
         val jvmClasses = writeJar(File(dir, JAR), classes)
         val props = Properties()
-        props["dexClasses"] = reader.classNames.size.toString()
+        props["dexClasses"] = dexClasses.toString()
         props["jvmClasses"] = jvmClasses.toString()
-        props["failedMethods"] = failedMethods.get().toString()
+        props["failedMethods"] = failedMethods.toString()
         props["convertMs"] = ((System.nanoTime() - started) / 1_000_000).toString()
         props["interfaces"] = interfaces.sorted().joinToString(",")
         // Whether memory runs out depends on the heap: kept, but retried in a VM given more.
-        if (outOfMemory.get()) props["outOfMemoryAt"] = Runtime.getRuntime().maxMemory().toString()
+        if (outOfMemory) props["outOfMemoryAt"] = Runtime.getRuntime().maxMemory().toString()
         props["standIns"] = "1"
         props["budget"] = BUDGET
         props["tries"] = tries.toString()
         File(dir, META).outputStream().use { props.store(it, null) }
+    }
+
+    /** Stands in for what can't be converted: [failed] hears which method (none for a whole class), [short] that the heap was full. */
+    private fun handler(failed: (Method?) -> Unit, short: () -> Unit) = object : DexExceptionHandler {
+        override fun handleFileException(e: Exception) = failed(null)
+
+        override fun handleMethodTranslateException(method: Method, node: DexMethodNode, mv: MethodVisitor, e: Exception) {
+            failed(method)
+            if (e.cause is OutOfMemoryError) short()
+            // The method says so when called, and the rest of its class still loads (dex2jar's own handler does the same).
+            mv.visitTypeInsn(Opcodes.NEW, "java/lang/RuntimeException")
+            mv.visitInsn(Opcodes.DUP)
+            mv.visitLdcInsn("This part of the extension could not be converted: ${method.owner}.${method.name}")
+            mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/RuntimeException", "<init>", "(Ljava/lang/String;)V", false)
+            mv.visitInsn(Opcodes.ATHROW)
+        }
     }
 
     /** Converts every class, several methods at a time; returns them in DEX order, apart from any that failed. */

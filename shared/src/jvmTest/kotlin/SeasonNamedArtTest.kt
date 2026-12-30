@@ -51,4 +51,25 @@ class SeasonNamedArtTest {
         s.opened(show, e.copy(poster = "https://cinetv/ep94.jpg"))
         assertEquals("https://cinetv/ep94.jpg", s.progress(show)?.art)
     }
+
+    /** A television's Keep watching: the same pictures in the same order as every other card's, the found one kept as it plays. */
+    @Test fun everyCardTakesTheSamePicture() = runBlocking<Unit> {
+        val s = Store(platform(), scope); s.start().join()
+        val still = "https://tmdb/still94.jpg"; val left = Progress(show, "94", null, 1, 9, 0, 1, 94, show.poster, backdrop = "https://x/wide.jpg")
+        assertEquals("https://x/wide.jpg", s.watchPictures(left, false, false).first { it != null })
+        s.putLooks(show, Store.Looks(1, mapOf((1 to 94) to EpisodeLook(null, still, null))))
+        assertEquals(still, s.watchPictures(left, false, false).first { it != null })
+        assertEquals("https://x/wide.jpg", s.watchPictures(left, false, true).first { it != null }); assertEquals(show.poster, s.watchPictures(left, true, false).first())
+        s.watched(show, details().episodes.single(), 10_000, 100_000); assertEquals(still, s.progress(show)?.art)
+    }
+
+    /** What another device says of the episode's picture: kept, not put out by its title's, nor another episode's left under the new one. */
+    @Test fun pictureComesWithSync() {
+        fun p(n: Int, art: String?) = Progress(show, "$n", null, 1, 9, 0, 1, n, art, backdrop = "wide")
+        assertEquals("still2", keptArt(p(2, "still2"), p(1, "still1")))
+        assertEquals("still1", keptArt(p(1, "wide"), p(1, "still1")))
+        assertEquals("wide", keptArt(p(2, "wide"), p(1, "still1")))
+        assertEquals("wide", keptArt(p(2, null), p(1, "still1")))
+        assertEquals("wide", keptArt(p(1, "wide"), null)); assertNull(keptArt(p(1, null), null))
+    }
 }

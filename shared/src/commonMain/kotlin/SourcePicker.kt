@@ -204,6 +204,8 @@ fun SourcePicker(nav: Nav) {
                             for (s in line) SourceCard(s, s.id == store.current?.id, Modifier.weight(1f).fillMaxHeight().then(if (s.id == store.current?.id) Modifier.focusRequester(on) else Modifier),
                                 if (s in broken) tr("Not working") else if (s.id in twins) twinSaid(s, twins[s.id].orEmpty(), store) else null, settingsOf(s, store, nav), onLong = { if (split) offerPlaces(s, media, store, nav) else offerChoices(s, store, nav) }) {
                                 nav.pop(); if (s.id != store.current?.id) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++; store.choose(s) }
+                                // Its check, asked for by the press: shown at once, not first a card on Home.
+                                if (store.checkOf(s) != null) store.doCheck(s)
                             }
                             repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
                         }
@@ -283,6 +285,7 @@ private fun offerPlaces(s: Source, here: Media, store: Store, nav: Nav) {
         s.addon?.takeIf { !s.byId }?.let { k -> add(HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 2)) { nav.push(Screen.Shelves(k)) }) }
         settingsOf(s, store, nav)?.let { add(HeldChoice(tr("Its settings"), SheetMark(Icons.settings, Hue.slate, 2), run = it)) }
         siteVisit(s, store)?.let { add(HeldChoice(tr("Open the site in the app"), SheetMark(Icons.globe, Hue.blue, 2), run = it)) }
+        movesOf(s, store, nav)?.let { add(HeldChoice(tr("Move its titles to another source"), SheetMark(Icons.elsewhere, Hue.violet, 2), it.first.toString(), it.second)) }
         add(HeldChoice(tr("Remove it"), SheetMark(Icons.bin, Ink.chili, 3, danger = true)) { offerRemoval(s, store, nav) })
     }
     nav.sheet = choices(s, rows)
@@ -294,6 +297,7 @@ private fun offerChoices(s: Source, store: Store, nav: Nav) {
         s.addon?.takeIf { !s.byId }?.let { k -> HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 0)) { nav.push(Screen.Shelves(k)) } },
         settingsOf(s, store, nav)?.let { HeldChoice(tr("Its settings"), SheetMark(Icons.settings, Hue.slate, 0), run = it) },
         siteVisit(s, store)?.let { HeldChoice(tr("Open the site in the app"), SheetMark(Icons.globe, Hue.blue, 0), run = it) },
+        movesOf(s, store, nav)?.let { HeldChoice(tr("Move its titles to another source"), SheetMark(Icons.elsewhere, Hue.violet, 0), it.first.toString(), it.second) },
         HeldChoice(tr("Remove it"), SheetMark(Icons.bin, Ink.chili, 1, danger = true)) { offerRemoval(s, store, nav) },
     ))
 }
@@ -302,6 +306,9 @@ private fun offerChoices(s: Source, store: Store, nav: Nav) {
 private class HeldChoice(val label: String, val mark: SheetMark, val aside: String? = null, val run: () -> Unit)
 private fun choices(s: Source, rows: List<HeldChoice>) =
     menuOf(s.name, null, rows.map { Doing(it.label, it.mark.icon, it.mark.group, value = it.aside, danger = it.mark.danger, run = it.run) }) { Logo(s.iconUrl, s.name, 56.dp) }
+
+/** How many titles kept here are from it, and the way to move them all. */
+private fun movesOf(s: Source, store: Store, nav: Nav): Pair<Int, () -> Unit>? = store.titlesFrom(setOf(s.id)).ifEmpty { null }?.let { it.size to { nav.moveTitles(store, s.name, it) } }
 
 /** Its extension's own settings, a press away from Home, where it has them: a Mihon source's page of its own, else the extension's screen. */
 private fun settingsOf(s: Source, store: Store, nav: Nav): (() -> Unit)? {
@@ -395,7 +402,8 @@ private fun SourceCard(s: Source, on: Boolean, modifier: Modifier, /** Not worki
         Column(Modifier.weight(1f).padding(start = 2.dp)) {
             Txt(s.name, type.label, maxLines = 1)
             // Which list it came from can be long ("From CS Asian (test build)"): a little smaller, over two lines if it must.
-            if (trouble != null) Txt(trouble, type.small.copy(color = Ink.chili, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontSize = type.small.fontSize * .92f, lineHeight = type.small.fontSize * 1.15f), Modifier.padding(top = 2.dp), 2)
+            if (trouble == null && LocalStore.current.checkOf(s) != null) Row(Modifier.padding(top = 2.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) { Icon(Icons.shield, 12.dp, Ink.pandan); Txt(tr("Needs a check"), type.small.copy(color = Ink.pandan, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1) }
+            else if (trouble != null) Txt(trouble, type.small.copy(color = Ink.chili, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontSize = type.small.fontSize * .92f, lineHeight = type.small.fontSize * 1.15f), Modifier.padding(top = 2.dp), 2)
             else kindsOf(s).takeIf { it.isNotEmpty() }?.let { Txt(it.joinToString(" · ") { k -> tr(k) }, type.small, Modifier.padding(top = 2.dp), 1) }
         }
         // The one in use: a filled mark.

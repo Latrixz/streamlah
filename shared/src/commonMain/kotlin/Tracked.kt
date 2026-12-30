@@ -9,11 +9,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-/** What a tracker would know a title's page as: a manga by its name, an anime by its numbers or its name; null for the rest (a film, a novel, a show). */
+/** What a tracker would know a title's page as: a manga or a novel by its name, an anime by its numbers or its name; null for the rest (a film, a show). */
 internal suspend fun standingOf(store: Store, t: Title, d: Details): Watch? {
     if (d.episodes.isEmpty()) return null
-    if (t.type == MangaParts.KIND) return Watch(t.name, false, false, null, null, null, emptyMap(), manga = true)
-    if (t.read || t.type == "AnimeMovie" || t.type == "Live") return null
+    if (t.read) return if (t.toldRead) readAs(t) else null
+    if (t.type == "AnimeMovie" || t.type == "Live") return null
     val anime = t.type == "Anime" || t.type == "OVA"
     val ids = store.idsOf(t, d, false)
     if (!anime && "mal" !in ids && "anilist" !in ids) return null
@@ -33,13 +33,13 @@ internal fun behindTracker(episodes: List<Episode>, marks: Map<String, Float>, a
 }
 
 /**
- * Where a manga or an anime stands on AniList and MyAnimeList, on its page: the list it is on and how far, as each says.
+ * Where a manga or an anime stands on AniList and MyAnimeList, and a manga or a novel on MangaBaka, on its page: the list it is on and how far, as each says.
  * Chapters or episodes they count as done are marked here too (never unmarked), as other readers do on a title's page.
  */
 @Composable
 fun TrackedBand(nav: Nav, start: Title, d: Details?, modifier: Modifier) {
     val store = LocalStore.current; val type = LocalType.current
-    val on = store.trackers.shown.keys.any { it == Tracker.AniList || it == Tracker.Mal }
+    val on = store.trackers.shown.keys.any { it.reads }
     var shown by remember(start.key) { mutableStateOf<List<Standing>>(emptyList()) }
     LaunchedEffect(start.key, d != null, on) {
         if (d == null || !on) { shown = emptyList(); return@LaunchedEffect }
@@ -49,11 +49,11 @@ fun TrackedBand(nav: Nav, start: Title, d: Details?, modifier: Modifier) {
         val best = all.maxByOrNull { it.at } ?: return@LaunchedEffect
         val late = behindTracker(d.episodes, store.marks(start), best.at, w.manga)
         if (late.isEmpty()) return@LaunchedEffect
-        store.setWatched(start, late, true)
+        store.setWatched(start, late, true, tell = false)
         store.notice = if (w.manga) tr("Read up to chapter {1}, as {2} has it", best.at, best.tracker.label) else tr("Watched up to episode {1}, as {2} has it", best.at, best.tracker.label)
     }
     if (shown.isEmpty()) return
-    val manga = start.type == MangaParts.KIND
+    val manga = start.read
     Column(modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
         Txt(tr("Tracking"), type.label.copy(fontSize = type.label.fontSize * 1.15f), Modifier.padding(top = 6.dp))
         for (s in shown) TrackedCard(s, manga, start) { s.page?.let { nav.open(store, s.tracker.label, it) } }

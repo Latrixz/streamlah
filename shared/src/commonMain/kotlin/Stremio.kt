@@ -198,6 +198,38 @@ fun parseMeta(text: String, t: Title): Details? = runCatching {
     )
 }.getOrNull()
 
+/** What a Nuvio scraper is asked for: a title by its TMDB number, or on the way there its IMDb id ([id]), and which episode. */
+data class Aim(val id: String, val season: Int?, val episode: Int?)
+
+/** Anime's own ids, as add-ons write them ("kitsu:44081:3"): each season is a title of its own there, counted from 1. */
+private val ANIME_ID = Regex("^((?:kitsu|mal|anilist|anidb):\\d+)(?::.*)?$")
+/** The title's part of an anime's id ("kitsu:44081" of "kitsu:44081:3"); null for another's. */
+fun animeIdIn(id: String): String? = ANIME_ID.find(id)?.groupValues?.get(1)
+
+/** An anime as Anime Kitsu tells it ([text]): its IMDb id, and where IMDb has each of its episodes. */
+class AnimeOnImdb private constructor(private val imdb: String?, private val episodes: Map<Int, Aim>) {
+    /**
+     * Where [id] is on IMDb: Demon Slayer's third season is a title of its own on Kitsu, whose first episode is season 3's first.
+     * An episode it doesn't place yet (this week's) is counted on from the last one before it that it does. Null where none is.
+     */
+    fun aim(id: String, film: Boolean): Aim? {
+        if (film) return (imdb ?: episodes.values.firstOrNull()?.id)?.let { Aim(it, null, null) }
+        val n = if (id.count { it == ':' } < 2) 1 else id.substringAfterLast(':').toIntOrNull() ?: return null
+        episodes[n]?.let { return it }
+        val last = episodes.keys.filter { it < n }.maxOrNull() ?: return null
+        return episodes.getValue(last).let { it.copy(episode = it.episode?.plus(n - last)) }
+    }
+    companion object {
+        fun of(text: String): AnimeOnImdb? = runCatching {
+            val m = lax.parseToJsonElement(text).jsonObject["meta"]!!.jsonObject
+            fun JsonObject.imdb() = s("imdb_id")?.takeIf { it.startsWith("tt") }
+            AnimeOnImdb(m.imdb(), m.list("videos").mapNotNull { it as? JsonObject }.mapNotNull { v ->
+                (v.whole("episode") ?: return@mapNotNull null) to Aim(v.imdb() ?: m.imdb() ?: return@mapNotNull null, v.whole("imdbSeason") ?: return@mapNotNull null, v.whole("imdbEpisode") ?: return@mapNotNull null)
+            }.toMap())
+        }.getOrNull()
+    }
+}
+
 /**
  * Who plays in it: AIOMetadata's `app_extras.cast` (with pictures and roles), else the plain `cast` names (Cinemeta), else the
  * `links` marked Cast, as Stremio now has them.

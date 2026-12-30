@@ -349,7 +349,23 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
     var speed by androidx.compose.runtime.mutableStateOf(1.0); private set
     /** The delay the player is given for [base] (the one at the start) where it is now. */
     fun shownDelay(base: Long) = base + drift(speed, player.positionMs)
-    private fun sameSpeed() { if (speed != 1.0) { speed = 1.0; player.delaySubtitles(delay()) } }
+    /** The delay at the start and the speed, set together. */
+    private fun put(delayMs: Long, speed: Double) { this.speed = speed; apply(delayMs); if (speed != 1.0) player.delaySubtitles(shownDelay(delayMs)) }
+    /** A subtitle's timing as it was left: [byHand] set by the person, [chosen] that or Time by speech pressed. */
+    private class Left(val delayMs: Long, val speed: Double, val byHand: Boolean, val chosen: Boolean)
+    /** Each subtitle's timing, for when it is on again: by its track in this stream; and those chosen, by name, for the episode's other streams. */
+    private val left = HashMap<String, Left>()
+    private val leftByName = HashMap<String, Left>()
+    private var episode: String? = null
+    private var name: String? = null
+    private var chosen = false
+    /** The delay and speed before speech first moved this subtitle: what Undo goes back to, however often it was moved since. */
+    private var origin: Pair<Long, Double>? = null
+    private fun leave() {
+        val l = Left(delay(), speed, byHand, byHand || chosen)
+        shown?.let { left[it] = l }; name?.let { if (l.chosen) leftByName[it] = l else leftByName.remove(it) }
+        shown = null; name = null; origin = null; byHand = false; chosen = false
+    }
     private val heard = Heard()
     private val tap = Ear(heard)
     /** The player shares its sound as it plays. */
@@ -369,14 +385,27 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
     private var asked = false
 
     /** Another stream opened: what was heard of the last is let go. */
-    fun opened() { job?.cancel(); heard.clear(); tap.reset(); lines = null; shown = null; timedAt = -1; aheadDone = false; sameSpeed(); state = TimingState.Idle }
-    /** The person moved the delay themselves: left as they set it. */
-    fun byHand() { byHand = true; job?.cancel(); if (state != TimingState.Idle) state = TimingState.Idle }
-    /** [id]: the subtitle track now on (null for none). */
-    suspend fun shown(id: String?) {
-        if (id == shown) return
-        shown = id; lines = null; timedAt = -1; aheadDone = false; byHand = false; job?.cancel(); sameSpeed(); state = TimingState.Idle
+    fun opened() { job?.cancel(); leave(); left.clear(); heard.clear(); tap.reset(); lines = null; timedAt = -1; aheadDone = false; state = TimingState.Idle }
+    /** The person set the delay themselves: left as they set it. At 0 the lines are as made, their speed too. */
+    fun byHand(ms: Long) { byHand = true; origin = null; job?.cancel(); state = TimingState.Idle; put(ms, if (ms == 0L) 1.0 else speed) }
+    /** Back to the lines as they were made, delay and speed; null where they are. */
+    val reset: (() -> Unit)? get() = if (delay() == 0L && speed == 1.0) null else ({ byHand(0) })
+    /**
+     * [id]: the subtitle track now on (null for none), called [label], in [episode]. Its timing is its own: as it was left in this
+     * episode, else as made. Another episode's starts anew.
+     */
+    suspend fun shown(id: String?, label: String?, episode: String) {
+        val another = episode != this.episode
+        if (id == shown && !another) return
+        job?.cancel(); leave()
+        if (another) { this.episode = episode; left.clear(); leftByName.clear(); heard.clear(); tap.reset(); put(0, 1.0) }
+        shown = id; name = label; lines = null; timedAt = -1; aheadDone = false; state = TimingState.Idle
+        // With none on, the delay stays: Subtitle 2 goes by it too.
         if (id == null) return
+        val was = left[id] ?: label?.let { leftByName[it] }
+        byHand = was?.byHand == true; chosen = was?.chosen == true
+        // Said to the player always: one that waited with this episode has a delay of its own.
+        put(was?.delayMs ?: 0, was?.speed ?: 1.0)
         // mpv fetches a file only as it is chosen: given a few seconds to come.
         repeat(20) { player.subtitleFile()?.let { t -> if (shown == id) lines = saidIn(t).takeIf { it.isNotEmpty() }; return }; kotlinx.coroutines.delay(500) }
     }
@@ -389,7 +418,9 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
         try {
             while (true) {
                 kotlinx.coroutines.delay(15_000)
-                if (!auto() || byHand || lines == null || job?.isActive == true || !player.playing) continue
+                // Turned off as it reads ahead by itself: it moves nothing any more.
+                if (!auto()) { if (!asked) job?.cancel(); continue }
+                if (byHand || lines == null || job?.isActive == true || !player.playing) continue
                 val at = player.positionMs
                 if (tapping) {
                     // Once there is enough, then again every five minutes (a cut or an advert may have moved it on).
@@ -412,7 +443,7 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
         if (job?.isActive == true) { if (!asked) { asked = true; state = TimingState.Working } } else go(false)
     }
     /** Back to the delay before. */
-    fun undo() { (state as? TimingState.Moved)?.let { speed = it.beforeSpeed; apply(it.beforeMs); player.delaySubtitles(shownDelay(it.beforeMs)) }; byHand = true; state = TimingState.Idle }
+    fun undo() { (state as? TimingState.Moved)?.let { put(it.beforeMs, it.beforeSpeed) }; origin = null; byHand = true; state = TimingState.Idle }
 
     private fun go(byItself: Boolean) {
         asked = !byItself
@@ -451,10 +482,9 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
     }
     private suspend fun timed(said: List<Said>, fromMs: Long, toMs: Long) = withContext(Dispatchers.Default) { Timer.time(heard, said, fromMs, toMs) }
     private fun set(t: Timing, byItself: Boolean) {
-        val before = delay(); val beforeSpeed = speed
-        speed = t.speed
-        apply(t.delayMs)
-        if (speed != 1.0) player.delaySubtitles(shownDelay(t.delayMs))
+        val (before, beforeSpeed) = origin ?: (delay() to speed).also { origin = it }
+        if (!byItself) chosen = true
+        put(t.delayMs, t.speed)
         state = TimingState.Moved(t.delayMs, before, byItself, t.speed, beforeSpeed)
     }
     /** The most two minutes of sound read ahead may take to come, and the most all reading ahead may take. */

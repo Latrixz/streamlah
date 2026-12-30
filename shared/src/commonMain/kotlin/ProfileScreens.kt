@@ -352,7 +352,7 @@ fun EditProfile(id: String?, nav: Nav) {
     }
     val who: @Composable ColumnScope.() -> Unit = {
         face(if (wide) 148.dp else 112.dp)
-        Field(name, tr("Me"), Modifier.padding(top = 18.dp).widthIn(max = 300.dp).fillMaxWidth().focusRequester(first), ImeAction.Done, ground = Ink.raised.copy(alpha = Ink.raised.alpha * .6f), large = true) {}
+        Field(name, tr("Me"), Modifier.padding(top = 18.dp).widthIn(max = 300.dp).fillMaxWidth().focusRequester(first), ImeAction.Done, ground = Ink.raisedAt(.6f), large = true) {}
         Row(Modifier.padding(top = 16.dp).widthIn(max = 326.dp).fillMaxWidth().focusGroup(), Arrangement.SpaceBetween) {
             for (a in Accent.entries) Dot(a == accent, a.label, 30.dp, { Color(if (room.swatch(dark).light) a.deep else a.argb).let { drawBehindHalves(it, it) } }) { accent = a }
         }

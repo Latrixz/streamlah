@@ -34,11 +34,11 @@ class WebSound(private val store: Store) : MusicSource {
     }
 
     /** The same song, by its name and artist, from the first of Music's sources that has it. */
-    private suspend fun elsewhere(t: Song): MusicStream? {
+    internal suspend fun elsewhere(t: Song): MusicStream? {
         val all = store.music.sources.all()
         val words = listOfNotNull(t.artist, t.title).joinToString(" ")
         for (s in all) {
-            if (s.id == RadioBrowser.ID) continue
+            if (s.id == RadioBrowser.ID || s.catalogue) continue
             val found = runCatching { s.search(words).tracks }.getOrNull().orEmpty()
             val same = found.firstOrNull { sameSong(it, t) } ?: continue
             return runCatching { s.stream(same) }.getOrNull() ?: continue
@@ -107,6 +107,7 @@ class WebSound(private val store: Store) : MusicSource {
         }
 
         /** A text frame's words, in the encoding its first byte names. */
+        internal fun words(b: ByteArray, from: Int, size: Int): String? = if (size < 1 || size > b.size) null else text(b, from, size)
         private fun text(b: ByteArray, from: Int, size: Int): String? {
             val body = b.copyOfRange(from + 1, from + size)
             val words = when (b[from].toInt()) {

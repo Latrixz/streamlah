@@ -82,6 +82,11 @@ internal fun RemoteSettings(nav: Nav) {
                 Button(if (busy) tr("Waiting for it to answer") else tr("Add"), Icons.plus, Look.Primary, Modifier.fillMaxWidth(), !busy) { add() }
                 said?.let { Said(it) }
             } }
+            val feel = store.prefs.orders.remote; fun set(f: (RemoteFeel) -> RemoteFeel) = store.setPrefs { it.copy(orders = it.orders.copy(remote = f(it.orders.remote))) }
+            heading(tr("Keys of the remote"))
+            item(contentType = SettingRow) { Pick(tr("Buzz as a key is pressed"), false, value = feel.buzz.label, turns = false, lead = { SettingIcon(Icons.pulse, Hue.pink) }) { nav.sheet = Sheet(tr("Buzz as a key is pressed"), null, Buzz.entries.map { b -> b.label to { set { it.copy(buzz = b) } } }, feel.buzz.ordinal) } }
+            item(contentType = SettingRow) { Pick(tr("Click as a key is pressed"), feel.click, value = if (feel.click) tr("On") else tr("Off"), lead = { SettingIcon(Icons.sound, Hue.violet) }) { set { it.copy(click = !it.click) } } }
+            if (store.platform.volumeKeys) item(contentType = SettingRow) { Pick(tr("Volume keys set the screen's volume"), feel.volumeKeys, value = if (feel.volumeKeys) tr("On") else tr("Off"), note = tr("While the remote is open on this phone"), lead = { SettingIcon(Icons.options, Hue.amber) }) { set { it.copy(volumeKeys = !it.volumeKeys) } } }
         }
     } } } }
 }

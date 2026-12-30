@@ -6,11 +6,11 @@ import androidx.compose.runtime.LaunchedEffect
 /** Home's parts that are For you's: off with it. */
 val FOR_YOU_PARTS = setOf(HomePart.ForYou, HomePart.Because)
 
-/** For you is worked out again as what the profile watched, saved or said changes (on Home and in Explore). */
+/** For you is worked out again as what the profile watched, saved or said changes, or its trackers' lists (on Home and in Explore). */
 @Composable
 fun FollowForYou() {
     val store = LocalStore.current; val s = store.saved
-    LaunchedEffect(s.profile, s.done, s.library, s.history.size, s.history.firstOrNull()?.title?.key, s.taste, store.space, s.keys.tmdb, store.prefs.matchNames, store.forYouOn) { store.forYou.refresh() }
+    LaunchedEffect(store.trackers.lists.all, store.trackers.lists.more, s.profile, s.done, s.library, s.history.size, s.history.firstOrNull()?.title?.key, s.taste, store.space, s.keys.tmdb, store.prefs.matchNames, store.forYouOn) { store.forYou.refresh() }
 }
 
 /** Which of For you's a page of [media] shows: anime's for Anime, films and shows' for films and dramas (or one Home of everything); none for the rest. */

@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 class JvmPluginLoader(private val cacheDir: File) : PluginLoader {
     // Conversions done ahead of loading, by file version, for prepare to pick up: looking one
     // up again means hashing the file.
-    private val converted = ConcurrentHashMap<String, Dex2Jar.Result>()
+    private val converted = ConcurrentHashMap<String, Dex2Jar.Opened>()
 
     // The framework classes extensions mention, made once for all of them (see FrameworkClassLoader).
     private val framework = FrameworkClassLoader(javaClass.classLoader)
@@ -24,8 +24,7 @@ class JvmPluginLoader(private val cacheDir: File) : PluginLoader {
         // DEX given in memory is kept beside the conversions, not among them (Dex2Jar prunes what it doesn't know there).
         DexLoading.install(object : DexLoading.Loader {
             override fun load(dex: File, parent: ClassLoader): ClassLoader {
-                val conversion = Dex2Jar.convert(dex, cacheDir)
-                return PluginClassLoader(conversion.jar, dex, parent, conversion.interfaces)
+                return PluginClassLoader(Dex2Jar.open(dex, cacheDir), dex, parent)
             }
 
             override fun folder() = dexLoaded
@@ -37,15 +36,17 @@ class JvmPluginLoader(private val cacheDir: File) : PluginLoader {
 
     override fun convert(file: File, gently: Boolean) {
         // Loads of one file at once: keep the result of the one that converted it, for its notes.
-        converted.merge(version(file), Dex2Jar.convert(file, cacheDir, gently)) { old, new -> if (old.cached) new else old }
+        // An update nobody waits for is converted whole; one to load now, as its classes are needed.
+        val got = if (gently) Dex2Jar.Opened(Dex2Jar.convert(file, cacheDir, true), null) else Dex2Jar.open(file, cacheDir)
+        converted.merge(version(file), got) { old, new -> if (old.result?.cached == true) new else old }
     }
 
     /** The .cs3's resources.arsc and compiled XML, read by the stand-ins (the spec's "Resources"). */
     override fun resources(file: File, classLoader: ClassLoader): Resources = Resources.of(file, classLoader)
 
     override fun prepare(file: File): PreparedPlugin {
-        val conversion = converted.remove(version(file)) ?: Dex2Jar.convert(file, cacheDir)
-        return PreparedPlugin(PluginClassLoader(conversion.jar, file, framework, conversion.interfaces), conversion.notes())
+        val conversion = converted.remove(version(file)) ?: Dex2Jar.open(file, cacheDir)
+        return PreparedPlugin(PluginClassLoader(conversion, file, framework), conversion.notes())
     }
 
     override fun forget(classLoader: ClassLoader) = FilePreferences.removeListenersFrom(classLoader)

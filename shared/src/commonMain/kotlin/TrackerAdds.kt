@@ -34,11 +34,12 @@ enum class TrackerTakes { Sure, Maybe, No }
 private val played = setOf("Movie", "TvSeries", "AsianDrama", "Cartoon", "Anime", "OVA", "AnimeMovie", "Documentary")
 internal val Title.animeKind get() = source == ANILIST || type == "Anime" || type == "OVA" || type == "AnimeMovie"
 
-/** Which titles go on [k]'s lists: anime and manga on AniList and MyAnimeList (a source's plain series may be an anime), what is watched on the others. */
+/** Which titles go on [k]'s lists: manga and novels on MangaBaka, anime and manga on AniList and MyAnimeList (a source's plain series may be an anime), what is watched on the others. */
 fun takes(k: Tracker, t: Title): TrackerTakes {
     val anime = k == Tracker.AniList || k == Tracker.Mal
     return when {
         t.trailer || t.source == DIRECT -> TrackerTakes.No
+        k == Tracker.MangaBaka -> if (t.toldRead) TrackerTakes.Sure else TrackerTakes.No
         t.type == MangaParts.KIND -> if (anime) TrackerTakes.Sure else TrackerTakes.No
         t.type != null && t.type !in played -> TrackerTakes.No
         anime -> if (t.animeKind) TrackerTakes.Sure else if (t.type == "AsianDrama") TrackerTakes.No else TrackerTakes.Maybe
@@ -49,7 +50,7 @@ fun takes(k: Tracker, t: Title): TrackerTakes {
 /** The lists a title on none of [t]'s can be put on, the likeliest first. [ref]: its number there. */
 fun addsOn(t: Tracker, ref: String): List<OnList> = when (t) {
     Tracker.Simkl -> if (ref.startsWith("movies:")) listOf(OnList.Planning, OnList.Completed, OnList.Dropped) else addAll
-    Tracker.AniList, Tracker.Mal -> addAll
+    Tracker.AniList, Tracker.Mal, Tracker.MangaBaka -> addAll
     Tracker.Trakt -> listOf(OnList.Planning, OnList.Completed)
     Tracker.Tmdb -> listOf(OnList.Planning)
 }
@@ -62,7 +63,7 @@ suspend fun Store.findOnTrackers(t: Title, on: Collection<Tracker>, each: (OnTra
 }
 private suspend fun Store.lookOnTrackers(t: Title, on: Collection<Tracker>, each: (OnTracker) -> Unit) {
     val d = known(t)
-    if (t.type == MangaParts.KIND) return trackers.find(t, Watch(t.name, false, false, null, null, null, emptyMap(), manga = true), on, false, each)
+    if (t.read) return trackers.find(t, readAs(t), on, false, each)
     val film = t.isFilm || t.type == null && d != null && d.movieData != null
     val year = t.year ?: d?.title?.year
     val ids = HashMap(d?.ids.orEmpty())

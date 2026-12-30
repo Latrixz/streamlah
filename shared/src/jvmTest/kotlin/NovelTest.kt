@@ -56,13 +56,32 @@ class NovelTest {
         assertEquals("/n/x", NovelParts.page(call(i, "search", JsonPrimitive("x"), JsonPrimitive(1)), source).items.single().url)
         val d = NovelParts.details(call(i, "novel", JsonPrimitive("/n/a")), Title("Made", "/n/a", source.id), source)
         assertEquals(listOf("Chapter 1", "Chapter 2", "Chapter 20"), d.episodes.map { it.name })
-        assertEquals("2024-01-02", d.episodes[0].plot)
+        // Its date as a date, in the app's words, not the text it came as (Discord, Lims).
+        assertEquals(epochDay(2024, 1, 2), localDay(d.episodes[0].date!!)); assertEquals(null, d.episodes[0].plot)
         assertEquals("One  Two & three", d.plot)
         assertEquals("Completed", d.status); assertEquals(listOf("Action", "Fantasy"), d.tags)
         assertEquals("""{"created"""", kept["made"]?.get("seen")?.take(10))
         val i2 = i.copy(prefs = kept["made"].orEmpty())
         val html = (call(i2, "chapter", JsonPrimitive("/c/1")) as JsonPrimitive).content
         assertEquals(listOf(Passage.Text("Hi there"), Passage.Text("/n/a")), passages(html))
+    }
+
+    /** When a chapter was put up, in the ways LNReader's plugins write it; what can't be read stays the site's words. */
+    @Test fun chapterDates() {
+        val at = 1_798_423_437_000L // 2026-12-28 02:03:57 UTC
+        for (w in listOf("2026-12-28T02:03:57.000Z", "2026-12-28T02:03:57Z", "2026-12-28T09:03:57+07:00", "2026-12-27T18:03:57.000-08:00", "2026-12-28T07:33:57+0530", "$at", "${at / 1000}")) assertEquals(at, releasedAt(w), w)
+        val was = java.util.TimeZone.getDefault()
+        try { for (zone in listOf("UTC", "America/Los_Angeles", "Asia/Jakarta", "Pacific/Auckland")) {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(zone))
+            for (w in listOf("2026-12-28", "2026-12-28T00:10:00", "2026-12-28 23:50:00", "December 28, 2026", "December 28, 2026 12:05 AM", "Dec 28, 2026 11:59 PM")) assertEquals(epochDay(2026, 12, 28), releasedAt(w)?.let(::localDay), "$w in $zone")
+        } } finally { java.util.TimeZone.setDefault(was) }
+        for (w in listOf("3 days ago", "03/04/2026", "2026", "2026-13-40", "Smarch 3, 2026", "")) assertEquals(null, releasedAt(w), w)
+        val source = NovelParts.source(PluginInfo("made", "Made", "u", tvTypes = listOf(NovelParts.KIND)), "made")
+        fun chapter(put: String) = NovelParts.details(buildJsonObject { putJsonArray("chapters") { addJsonObject { put("name", "One"); put("path", "/1"); put("releaseTime", put) } } }, Title("Made", "/n/a", source.id), source).episodes.single()
+        assertEquals(at to null, chapter("2026-12-28T02:03:57.000Z").let { it.date to it.plot })
+        assertEquals(null to "3 days ago", chapter("3 days ago").let { it.date to it.plot })
+        assertEquals(null to null, chapter("1970-01-01T00:00:00.000Z").let { it.date to it.plot })
+        assertEquals(null to null, chapter("Invalid Date").let { it.date to it.plot })
     }
 
     @Test fun sentencesOfAParagraph() {

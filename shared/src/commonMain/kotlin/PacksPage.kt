@@ -415,7 +415,7 @@ fun SharePackPage(nav: Nav) {
     val edge = if (wide) 28.dp else 20.dp
     val scope = rememberCoroutineScope()
     val from = remember { nav.sharing.also { nav.sharing = null } }
-    val all = remember(store.saved.repos, store.saved.installed, store.saved.addons, store.saved.nuvio, store.saved.musicLists, store.saved.musicPlugins, store.saved.playlists, store.saved.servers, store.prefs) { store.saved.pack(store::installedOf).copy(settings = setupOf(store.prefs)) }
+    val all = remember(store.saved.repos, store.saved.installed, store.saved.addons, store.saved.nuvio, store.saved.musicLists, store.saved.musicPlugins, store.saved.playlists, store.saved.servers, store.prefs) { store.saved.copy(servers = store.servers).pack(store::installedOf).copy(settings = setupOf(store.prefs)) }
     val kinds = remember(all) { all.lines(store.packMedia(all)) }
     val settings = remember { SetupLine.entries.mapTo(HashSet()) { it.id } }
     /** A category's sources, but those whose addresses may hold keys. */

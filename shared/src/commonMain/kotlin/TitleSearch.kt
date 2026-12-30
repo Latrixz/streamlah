@@ -62,6 +62,7 @@ private fun sureName(plain: String, name: String) = if (!foreign(name)) tellingW
 private const val SEASON_WORDS = "season|saison|temporada|staffel|stagione|sezon|sezonul|musim|mùa|сезон|시즌|シーズン|ซีซั่น|ซีซัน|ซีซั่นที่|ฤดูกาลที่|सीज़न|सीज़न|सीजन|சீசன்|பருவம்|الموسم"
 private const val HAN_NUMBERS = "一二三四五六七八九十"
 private val ordinals = listOf("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
+private val counting = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
 private val arabicOrdinals = listOf("الأول", "الثاني", "الثالث", "الرابع", "الخامس", "السادس", "السابع", "الثامن", "التاسع", "العاشر")
 /** What may still be said after a season: that it is all there, or in what language. */
 private const val AFTER_SEASON = "[)\\]】]?(?:\\s*[-–:|(\\[]*\\s*(?:complete|completed|full|all episodes|hindi|english|tamil|telugu|korean|dubbed|dub|subbed|sub|dual audio|multi audio)\\b.*)?\\s*$"
@@ -70,17 +71,20 @@ private val seasonsIn = Regex("[\\s:\\-–(\\[]+(?:seasons?\\s*\\d{1,2}\\s*[-–
 private val seasonIn = listOf(
     Regex("[\\s:\\-–·(\\[]+(?:$SEASON_WORDS)\\s*0*(\\d{1,2})$AFTER_SEASON", RegexOption.IGNORE_CASE), Regex("[\\s:\\-–·(\\[]+0*(\\d{1,2})(?:st|nd|rd|th|ª|º|\\.|er|e|ème|-й)?\\s*(?:$SEASON_WORDS)$AFTER_SEASON", RegexOption.IGNORE_CASE),
     Regex("[\\s:\\-–·(\\[]+s0*(\\d{1,2})$AFTER_SEASON", RegexOption.IGNORE_CASE), Regex("[\\s:\\-–·(\\[]+(${ordinals.joinToString("|")})\\s+season$AFTER_SEASON", RegexOption.IGNORE_CASE),
+    Regex("[\\s:\\-–·(\\[]+season\\s+(${counting.joinToString("|")})$AFTER_SEASON", RegexOption.IGNORE_CASE),
     Regex("[\\s:\\-–·(\\[]+الموسم\\s+(${arabicOrdinals.joinToString("|")})\\s*[)\\]]?\\s*$"), Regex("[\\s:\\-–·(（\\[]*(?:第\\s*([$HAN_NUMBERS\\d]{1,3})\\s*[季期]|年番\\s*([$HAN_NUMBERS\\d]))\\s*[)）\\]】]?\\s*$"),
 )
 /** Vietnamese says "part" of a show's seasons and of films: a season only of what is told to be a show. */
 private val partThere = Regex("[\\s:\\-–(\\[]+phần\\s*0*(\\d{1,2})\\s*[)\\]]?\\s*$", RegexOption.IGNORE_CASE)
+/** "The Mentalist: The Complete First Season" is of The Mentalist. */
+private val completeAtEnd = Regex("[\\s:\\-–(\\[]+(?:the\\s+)?complete$", RegexOption.IGNORE_CASE)
 /** The show and which season of it a source calls a title of its own ("Soul Land 2: The Peerless Tang Clan (Season 3)", "斗罗大陆 第二季"); 0 for several in one, null where [name] says none. [show]: it is told to be one. */
 internal fun seasonOf(name: String, show: Boolean = false): Pair<String, Int>? {
-    fun base(m: MatchResult) = name.substring(0, m.range.first).trim().takeIf { b -> b.any { it.isLetterOrDigit() } }
+    fun base(m: MatchResult) = name.substring(0, m.range.first).trim().replace(completeAtEnd, "").takeIf { b -> b.any { it.isLetterOrDigit() } }
     seasonsIn.find(name)?.let { m -> return base(m)?.let { it to 0 } }
     for (x in if (show) seasonIn + partThere else seasonIn) { val m = x.find(name) ?: continue
         val said = m.groupValues.drop(1).firstOrNull { it.isNotEmpty() } ?: continue
-        val n = said.toIntOrNull() ?: (ordinals.indexOf(said.lowercase()) + 1).takeIf { it > 0 } ?: (arabicOrdinals.indexOf(said) + 1).takeIf { it > 0 }
+        val n = said.toIntOrNull() ?: (ordinals.indexOf(said.lowercase()) + 1).takeIf { it > 0 } ?: (counting.indexOf(said.lowercase()) + 1).takeIf { it > 0 } ?: (arabicOrdinals.indexOf(said) + 1).takeIf { it > 0 }
             ?: said.fold(0) { a, c -> if (c == '十') (if (a == 0) 1 else a) * 10 else a + HAN_NUMBERS.indexOf(c) + 1 }
         return base(m)?.let { it to n } }
     return null
@@ -100,10 +104,19 @@ private fun filmOf(t: Title): Boolean? = when (t.type) { "Movie", "AnimeMovie" -
 /** What can be one title: never a manga and the show made of it, nor a channel, nor a book read aloud (its reader and author aren't told). */
 private fun formOf(t: Title, s: Source?, books: Boolean): String? = if (t.type == "Live" || books) null else if (t.type == NovelParts.KIND || s?.novel == true) "novel" else if (t.read) "manga" else "video"
 
+private val allDay = Regex("^[^\\p{L}\\p{N}]*24\\s*/\\s*7\\s+(?=\\S)")
+/** A channel among films and shows, whatever kind its source calls it: a live one, or a show's episodes one after another all day ("📺 24/7 The Mentalist"); HBO's "24/7 …" of a year, or looked for by that, is a show. */
+internal fun channelOf(t: Title, query: String) = t.type == "Live" || t.year == null && "24/7" !in query && allDay.containsMatchIn(t.name)
+
+/** Whether [name] begins with The, which names are told the same without ([joinName]). */
+private fun hasThe(name: String) = name.trimStart().let { it.length > 4 && it.startsWith("the", true) && it[3].isWhitespace() }
+
 /**
  * [arrivals]' titles, each once. Two are one where their names are ([called]: the others Explore knows a title by), they are of a
  * form (a film, a show; a manga never its anime), and their years, where both tell one, are at most one apart. One that tells no
  * year goes to a title of its name only where there is just one: "The Thing" without a year is neither of the two for sure.
+ * Names that differ by The alone are one ("Mentalist" at a sloppy source), but not where each is another title's: with The Mentalist of 2008 and a
+ * Mentalist of 2023, one that tells no year is the one written as it is.
  * A season that is a title of its own at its source goes into its show, where there is one, else with the show's other seasons into one; not where a season is [query].
  * In the order they came, so what is shown stays where it is as more come after it.
  */
@@ -111,7 +124,7 @@ fun joinTitles(
     arrivals: List<SearchAnswer>, query: String, english: String?, called: (Title) -> List<String> = { emptyList() },
     keeps: (Title, Source?) -> Boolean = { _, _ -> true }, mediaOf: ((Title, Source?) -> Media)? = null, books: (Source) -> Boolean = { false },
 ): JoinedTitles {
-    class Entry(var title: Title, val form: String?, val media: Media?) { val at = ArrayList<TitleAt>(); val names = LinkedHashSet<String>(); var year = title.year; var film = filmOf(title); var wanted = false; var named = false; /** One of several of its name, not told which: all such are in this one. */ var unsure = false; /** The show these are seasons of, while the show itself hasn't come. */ var show: String? = null }
+    class Entry(var title: Title, val form: String?, val media: Media?) { val at = ArrayList<TitleAt>(); val names = LinkedHashSet<String>(); var year = title.year; var film = filmOf(title); var wanted = false; var named = false; /** One of several of its name, not told which: all such are in this one. */ var unsure = false; /** The show these are seasons of, while the show itself hasn't come. */ var show: String? = null; /** Written with The, without it, or both ways. */ val the = HashSet<Boolean>(2) }
     val entries = ArrayList<Entry>(); val by = HashMap<String, MutableList<Entry>>(); val had = HashSet<String>(); var aside = 0 // Every title of a source left out.
     val asked = listOfNotNull(query, english).map(::tellingWords).filter { it.isNotEmpty() }; val plains = listOfNotNull(query, english).map(::joinName).filter { it.isNotEmpty() }
     // Its words are in the name, each as a word of it (an ending of two letters more is the same word: a channel "harrypottertobi" isn't Harry Potter); of other letters, anywhere in it.
@@ -119,16 +132,44 @@ fun joinTitles(
         return asked.any { ws -> ws.withIndex().all { (i, w) -> if (foreign(w)) joinName(w) in plain else has.any { it == w || it.startsWith(w) && it.length <= w.length + (if (i == ws.lastIndex) 2 else 1) } } } ||
             plains.any { p -> p == plain || foreign(p) && p in plain || p.length >= 8 && asked.any { it.size == 1 } && plain.startsWith(p) || foreign(p) && p.length > 1 && plain.length > 1 && plain in p } }
     val oneSeason = seasonOf(query) != null || english?.let { seasonOf(it) } != null
+    /** [title] as its name is read: without what a site writes about it ([bare]), its year, the season it is, and its plain name (its show's). */
+    class Read(val source: Source?, val title: Title, val written: String, val year: Int?, val film: Boolean?, val form: String?, val part: Pair<String, Int>?) {
+        // "2nd Season" and "Season 2" are one; all seasons in one are the show.
+        val bare = if (part?.second == 0) part.first else written; val the = hasThe(bare); val plain = joinName(part?.first ?: bare)
+        /** A season's own year isn't its show's. */ val since = year.takeIf { part == null || part.second == 0 }
+    }
+    val read = ArrayList<Read>()
     for (a in arrivals) for (t in a.items) {
         if (!had.add((a.source?.id ?: "") + "|" + t.key)) continue
         if (!keeps(t, a.source)) { aside++; continue }
-        val (written, dated) = releaseName(t.name); val year = t.year ?: dated; val others = called(t); val film = filmOf(t)
-        val form = formOf(t, a.source, a.source?.let(books) == true); val part = if (form == "video" && film != true) seasonOf(written, film == false) else null
-        // "2nd Season" and "Season 2" are one; all seasons in one are the show.
-        val bare = if (part?.second == 0) part.first else written; val season = part?.second?.takeIf { it > 0 && a.source != null && !oneSeason }
+        val (written, dated) = releaseName(t.name); val film = filmOf(t); val form = formOf(t, a.source, a.source?.let(books) == true)
+        read += Read(a.source, t, written, t.year ?: dated, film, form, if (form == "video" && film != true) seasonOf(written, film == false) else null)
+    }
+    // The years titles are of by each way a name is written, and whether films: only where one with The and one without are both there.
+    val years = HashMap<String, HashMap<Boolean, MutableList<Pair<Int, Boolean?>>>>()
+    for (x in read) if (x.form == "video" && x.since != null) years.getOrPut(x.plain) { HashMap(2) }.getOrPut(x.the) { ArrayList(2) } += x.since to x.film
+    years.values.removeAll { it.size < 2 }
+    // The years Explore has titles of a name in: a year only a source gives is often wrong ("The Mentalist", 2011), and makes no second title for those that tell none.
+    val sure = HashMap<String, MutableList<Pair<Int, Boolean?>>>()
+    for (x in read) if (x.source == null && x.form == "video" && x.since != null) sure.getOrPut(x.plain) { ArrayList(2) } += x.since to x.film
+    /** Whether [e] is another title than one written [the], of [year] where it is told, where only one of the two tells a year: one Explore doesn't have, or they differ by The and by it their years are apart. */
+    fun other(e: Entry, plain: String, the: Boolean, year: Int?, film: Boolean?): Boolean {
+        val its = e.year.takeIf { e.show == null }
+        fun List<Pair<Int, Boolean?>>?.fit() = orEmpty().filter { (_, f) -> f == null || (film == null || f == film) && (e.film == null || f == e.film) }.map { it.first }
+        val told = year ?: its; val has = sure[plain].fit()
+        if (told != null && (year == null || its == null) && (year != null || e.at.none { it.source == null }) && has.isNotEmpty() && has.none { kotlin.math.abs(it - told) <= 1 }) return true
+        if (the in e.the) return false
+        val known = years[plain] ?: return false
+        fun of(w: Boolean) = known[w].fit()
+        val ours = if (year != null) listOf(year) else of(the); val theirs = if (its != null) listOf(its) else e.the.flatMap(::of)
+        return (year == null || its == null) && ours.isNotEmpty() && theirs.isNotEmpty() && ours.none { y -> theirs.any { kotlin.math.abs(it - y) <= 1 } }
+    }
+    for (a in read) {
+        val t = a.title; val written = a.written; val year = a.year; val others = called(t); val film = a.film; val form = a.form; val part = a.part; val bare = a.bare; val the = a.the
+        val season = part?.second?.takeIf { it > 0 && a.source != null && !oneSeason }
         val names = (namesIn(bare) + listOfNotNull(part?.takeIf { it.second > 0 }?.let { joinName(it.first) + "season" + it.second }) + others.map(::joinName)).filter { it.isNotEmpty() }.distinct()
         val loose = names.mapNotNull(::looseName).filter { it !in names }
-        val named = if (form == null) emptyList() else (names + loose).flatMap { by[it].orEmpty() }.distinct().filter { e -> e.form == form && !(a.source == null && e.at.any { it.source == null }) }
+        val named = if (form == null) emptyList() else (names + loose).flatMap { by[it].orEmpty() }.distinct().filter { e -> e.form == form && !(a.source == null && e.at.any { it.source == null }) && !other(e, a.plain, the, a.since, film) }
 .let { l -> if (l.size < 2 || year != null && l.any { it.year == year }) l else {
             // The new show "Harry Potter" is "哈利波特与魔法石" in China too, as its first film is: told no year, that is the one whose own name says more.
             val said = joinName(bare); fun own(e: Entry) = e.at.firstOrNull { it.source == null }?.let { joinName(it.title.name) }
@@ -137,17 +178,17 @@ fun joinTitles(
         val same = named.filter { e -> (film == null || e.film == null || e.film == film) && (year == null || e.year == null || kotlin.math.abs(year - e.year!!) <= 1 || e.show != null && season == null && film != true && year < e.year!!) && !(e.unsure && year != null) }
         // Of two that fit (a remake a year later), the one of its very year; not told which, it stays by itself. A year or kind a source has wrong
         // doesn't make another title of a name that can be only one's, nor a kind alone in the same year, unless that source lists both.
-        val hit = same.singleOrNull() ?: same.filter { year != null && it.year == year }.singleOrNull() ?: same.firstOrNull { it.unsure } ?: named.singleOrNull()?.takeIf { e -> same.isEmpty() && a.source != null && (year == null || e.at.none { it.source?.id == a.source.id }) && (year != null && e.year == year || (listOf(bare) + others).any { sureName(joinName(it), it) }) }
+        val hit = same.singleOrNull() ?: same.filter { year != null && it.year == year }.singleOrNull() ?: same.firstOrNull { it.unsure } ?: same.firstOrNull { it.show != null && year == null && a.source != null } ?: named.singleOrNull()?.takeIf { e -> same.isEmpty() && a.source != null && (year == null || e.at.none { it.source?.id == a.source.id }) && (year != null && e.year == year || (listOf(bare) + others).any { sureName(joinName(it), it) }) }
         if (hit == null && season != null) {
-            // Begun before this season; of more than one, the latest that was. Told no year, only where there is one.
-            val of = (namesIn(part!!.first) + listOfNotNull(looseName(joinName(part.first)))).flatMap { by[it].orEmpty() }.distinct().filter { e -> e.form == form && e.film != true && (e.show != null || year == null || e.year == null || e.year!! <= year + 1) }
-            val show = of.singleOrNull() ?: if (year != null) of.filter { it.year != null }.maxByOrNull { it.year!! } else null
+            // Begun before this season; of more than one, the latest that was. Told no year, where there is one; else with those that are of one of them, not told which.
+            val of = (namesIn(part!!.first) + listOfNotNull(looseName(joinName(part.first)))).flatMap { by[it].orEmpty() }.distinct().filter { e -> e.form == form && e.film != true && (e.show != null || year == null || e.year == null || e.year!! <= year + 1) && !other(e, a.plain, the, null, film) }
+            val show = of.singleOrNull() ?: if (year != null) of.filter { it.year != null }.maxByOrNull { it.year!! } else of.firstOrNull { it.unsure } ?: of.firstOrNull { it.show != null }
             if (show != null) { show.at += TitleAt(a.source, t, season); if (show.show != null && year != null && (show.year == null || year < show.year!!)) show.year = year; if (said(written)) { show.named = true; show.wanted = true }; continue }
         }
-        // The show itself, after its seasons: it is what is shown, in their place.
-        if (hit?.show != null && season == null) { hit.show = null; hit.title = t; hit.year = year ?: hit.year }
+        // The show itself, after its seasons: it is what is shown, in their place, and its year is its own, not a season's.
+        if (hit?.show != null && season == null) { hit.show = null; hit.title = t; hit.year = year; if (year == null && same.size > 1) hit.unsure = true }
         val e = hit ?: Entry(if (year != t.year) t.copy(year = year) else t, form, mediaOf?.invoke(t, a.source)).also { entries += it; it.unsure = year == null && a.source != null && same.size > 1; if (season != null) it.show = part!!.first }
-        e.at += TitleAt(a.source, t, season); if (e.year == null) e.year = year; if (e.film == null) e.film = film
+        e.at += TitleAt(a.source, t, season); e.the += the; if (e.year == null && (season == null || e.show != null)) e.year = year; if (e.film == null) e.film = film
         for (n in names + loose + (if (e.show != null && season != null) namesIn(part!!.first) else emptyList())) if (e.names.add(n) && form != null) by.getOrPut(n) { ArrayList(2) }.let { l -> if (e !in l) l += e }
         // Explore answers these words with nothing else, but for films of a person so named; a source is taken at its word where the name has them. Twitch's are people and what they say of an evening, taken only where they are called just so; a television channel is a title as any ("US: ESPN 2 HD").
         if (!e.named && (a.source?.name?.contains("Twitch", true) != true || joinName(bare) == joinName(query)) && (said(bare) || a.source == null && others.any(::said))) e.named = true
@@ -305,6 +346,8 @@ class TitleFinder(
     /** The person came to the end of what was found. */
     fun more() { val r = run ?: return; if (r.waiting) others(r) }
     /** Those left out are asked as well. */
+    /** [source] asked again, as its site has let the person through. */
+    fun askAgain(source: Source) { val r = run ?: return; r.rest += source; r.total++; others(r) }
     fun askSkipped() { val r = run ?: return; if (r.skipped.isEmpty()) return; r.rest += r.skipped; r.total += r.skipped.size; r.skipped = emptyList(); others(r) }
     private fun others(r: TitleRun) { r.waiting = false; r.going = true; r.room = ENGINE_STEP; r.busy = true; if (job?.isActive == true && kick != null) kick?.invoke() else start(r) }
 

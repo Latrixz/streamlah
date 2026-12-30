@@ -13,18 +13,23 @@ import kotlinx.serialization.json.*
     Trakt("Trakt", "Films and series", "trakt", false), Simkl("Simkl", "Films, series and anime", "simkl", false),
     AniList("AniList", "Anime and manga", "anilist", true), Mal("MyAnimeList", "Anime and manga", "mal", true),
     /** It keeps no "watched": a film seen leaves the watchlist, and its watchlist and ratings are read back. */
-    Tmdb("TMDB", "Watchlist and ratings", "tmdb", true);
+    Tmdb("TMDB", "Watchlist and ratings", "tmdb", true),
+    /** Signed in to by a token the person makes there (MangaBaka.kt): it needs no number of the app's. */
+    MangaBaka("MangaBaka", "Manga and novels", "mangabaka", false);
+    /** It keeps lists of what is read, so chapters are told there. */
+    val reads get() = this == AniList || this == Mal || this == MangaBaka
     /** It knows more than anime: what it hears is the person's choice. */
     val choices get() = this == Trakt || this == Simkl
     val note get() = tr(more)
-    val client get() = when (this) { Trakt -> TrackerIds.trakt; Simkl -> TrackerIds.simkl; AniList -> TrackerIds.anilist; Mal -> TrackerIds.mal; Tmdb -> TrackerIds.tmdb }
+    val client get() = when (this) { Trakt -> TrackerIds.trakt; Simkl -> TrackerIds.simkl; AniList -> TrackerIds.anilist; Mal -> TrackerIds.mal; Tmdb -> TrackerIds.tmdb; MangaBaka -> "token" }
 }
 enum class Kindof(val word: String) { Films("Films"), Series("Series"), Anime("Anime"); val label get() = tr(word) }
 /** [not]: what it isn't told of; [user]: its number for the person, where it is asked by it (TMDB's account). */
 @Serializable data class Login(val token: String, val refresh: String? = null, val until: Long? = null, val not: Set<Kindof> = emptySet(), val user: String? = null)
-/** What is being watched, as a tracker knows it. [ids]: imdb, tmdb, mal, anilist, simkl. */
+/** What is being watched, as a tracker knows it. [ids]: imdb, tmdb, mal, anilist, simkl, mangabaka. */
 @Serializable data class Watch(val title: String, val film: Boolean, val anime: Boolean, val year: Int?, val season: Int?, val number: Int?, val ids: Map<String, String>,
-    /** Read, not watched: [number] is the chapter. AniList and MyAnimeList only. */ val manga: Boolean = false) {
+    /** Read, not watched: [number] is the chapter. AniList, MyAnimeList and MangaBaka only. */ val manga: Boolean = false,
+    /** Of what is read, a novel: MangaBaka only. */ val novel: Boolean = false) {
     /** Sources list anime as series, too: an anime list's number tells. */
     val kind get() = if (anime || "mal" in ids || "anilist" in ids) Kindof.Anime else if (film) Kindof.Films else Kindof.Series
 }
@@ -35,10 +40,10 @@ class Invite(val page: String, val code: String, val until: Long)
 private enum class Told { Yes, No, NotTheirs }
 /** A title on one tracker's list: [at] episodes or chapters done, of [total] where it is known. */
 class Standing(val tracker: Tracker, val shelf: OnList, val at: Int, val total: Int?, /** As it names and shows it, and its page there. */ val name: String? = null, val cover: String? = null, val page: String? = null)
-/** AniList's word for a list, or MyAnimeList's. */
+/** AniList's word for a list, MyAnimeList's, or MangaBaka's. */
 internal fun shelfOf(s: String?) = when (s) {
-    "CURRENT", "REPEATING", "watching", "reading" -> OnList.Watching; "PLANNING", "plan_to_watch", "plan_to_read" -> OnList.Planning
-    "PAUSED", "on_hold" -> OnList.Paused; "COMPLETED", "completed" -> OnList.Completed; "DROPPED", "dropped" -> OnList.Dropped; else -> null
+    "CURRENT", "REPEATING", "watching", "reading", "rereading" -> OnList.Watching; "PLANNING", "plan_to_watch", "plan_to_read", "considering" -> OnList.Planning
+    "PAUSED", "on_hold", "paused" -> OnList.Paused; "COMPLETED", "completed" -> OnList.Completed; "DROPPED", "dropped" -> OnList.Dropped; else -> null
 }
 
 const val SIGN_IN_AT = "http://localhost"
@@ -53,7 +58,16 @@ internal fun webEnc(x: String) = x.encodeToByteArray().joinToString("") { b -> v
 private val FORM = "Content-Type" to "application/x-www-form-urlencoded"
 private val JSON = "Content-Type" to "application/json"
 
-/** Tells Trakt, Simkl, AniList, MyAnimeList and TMDB what is watched. Each profile has its own logins, on this device alone. */
+/**
+ * What a profile's sign-ins are kept under. MangaBaka's is apart: a version from before it reads the first as a whole and would
+ * take none of it with a tracker it doesn't know there, so signing in on one device would sign an older one out of the rest.
+ */
+internal fun trackerSecrets(profile: String) = listOf("trackers-$profile", "trackers-more-$profile")
+/** Each by itself: one this version doesn't know leaves the others. */
+internal fun loginsOf(text: String?): Map<Tracker, Login> = (text?.let { runCatching { lax.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: return emptyMap()).entries
+    .mapNotNull { (k, v) -> Tracker.entries.firstOrNull { it.name == k }?.let { t -> runCatching { t to lax.decodeFromJsonElement(Login.serializer(), v) }.getOrNull() } }.toMap()
+
+/** Tells Trakt, Simkl, AniList, MyAnimeList, TMDB and MangaBaka what is watched and read. Each profile has its own logins, on this device alone. */
 class Trackers(private val platform: Platform, private val scope: CoroutineScope, private val profile: () -> String) {
     var logins by mutableStateOf<Map<Tracker, Login>>(emptyMap()); private set
     private var of = MAIN
@@ -70,19 +84,19 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         queue = withContext(Dispatchers.Default) { platform.read("tracks.json")?.let { runCatching { lax.decodeFromString<List<Due>>(it) }.getOrNull() }.orEmpty() }
     }
     /** The logins of the profile in use. */
-    suspend fun load() { of = profile(); val who = of; val got = withContext(Dispatchers.Default) { platform.secret("trackers-$who")?.let { runCatching { lax.decodeFromString<Map<Tracker, Login>>(it) }.getOrNull() }.orEmpty() }; if (of == who) { logins = got; lists.load(who) } }
+    suspend fun load() { of = profile(); val who = of; val got = withContext(Dispatchers.Default) { trackerSecrets(who).map { loginsOf(platform.secret(it)) }.reduce { a, b -> a + b } }; if (of == who) { logins = got; lists.load(who) } }
     private suspend fun keep(t: Tracker, l: Login?) {
         val new = l != null && t !in logins
         logins = if (l == null) logins - t else logins + (t to l)
-        if (l == null) lists.forget(t) else if (new) lists.stale()
-        val now = logins; val who = of
+        if (l == null) lists.forget(t) else if (new) { lists.stale(); lastIds = null }
+        val apart = t == Tracker.MangaBaka; val now = logins.filterKeys { (it == Tracker.MangaBaka) == apart }; val name = trackerSecrets(of)[if (apart) 1 else 0]
         // The sign-in is made by now: a failure to write it down is said in the log, not taken for the service failing to answer (it said Trakt can't be reached, Connected beside it).
         try {
-            withContext(Dispatchers.Default) { platform.keepSecret("trackers-$who", if (now.isEmpty()) null else lax.encodeToString(now)) }
-            onSecret("trackers-$who")
+            withContext(Dispatchers.Default) { platform.keepSecret(name, if (now.isEmpty()) null else lax.encodeToString(now)) }
+            onSecret(name)
         } catch (e: CancellationException) { throw e } catch (e: Throwable) { println("Trackers: the sign-ins couldn't be kept: $e") }
     }
-    suspend fun forgetProfile(id: String) { platform.keepSecret("trackers-$id", null); lists.forgetProfile(id); onSecret("trackers-$id") }
+    suspend fun forgetProfile(id: String) { for (n in trackerSecrets(id)) platform.keepSecret(n, null); lists.forgetProfile(id); for (n in trackerSecrets(id)) onSecret(n) }
     /** A profile's sign-ins changed here: told to sync. */
     var onSecret: (String) -> Unit = {}
     fun choose(t: Tracker, k: Kindof) = scope.launch { logins[t]?.let { l -> keep(t, l.copy(not = if (k in l.not) l.not - k else l.not + k)) } }
@@ -138,6 +152,12 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         }
     } catch (e: TimeoutCancellationException) { tr("{1} didn't answer", t.label) } catch (e: CancellationException) { throw e } catch (e: Throwable) { println("Trackers: signing in to ${t.label}: $e"); tr("{1} can't be reached", t.label) }
 
+    /** By a [token] the person made there: kept once it answers to it. */
+    suspend fun byToken(t: Tracker, token: String): String? = try {
+        val a = withTimeout(20_000) { platform.send("$BAKA_API/v1/my/profile", mapOf(agent, "x-api-key" to token), null) }
+        if (a.ok) { keep(t, Login(token)); null } else if (a.code in 400..403) tr("{1} didn't let it through", t.label) else tr("{1} refused ({2})", t.label, a.code)
+    } catch (e: TimeoutCancellationException) { tr("{1} didn't answer", t.label) } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("{1} can't be reached", t.label) }
+
     /** TMDB's: a token it gives, allowed on its own page, made a session that doesn't run out. */
     private suspend fun tmdbSignIn(): String? = try {
         val (c, o) = withTimeout(20_000) { platform.send("$TMDB_API/authentication/token/new?api_key=${TrackerIds.tmdb}", mapOf(agent), null) }.let { it.code to runCatching { lax.parseToJsonElement(it.text) as? JsonObject }.getOrNull() }
@@ -169,7 +189,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
             Tracker.Trakt -> post("https://auth.trakt.tv/oauth/token", buildJsonObject { put("refresh_token", r); put("client_id", TrackerIds.trakt); put("redirect_uri", "urn:ietf:wg:oauth:2.0:oob"); put("grant_type", "refresh_token") }.toString(), JSON, agent)
             Tracker.Simkl -> post("https://api.simkl.com/oauth2/token?$simklName", form("grant_type" to "refresh_token", "refresh_token" to r, "client_id" to TrackerIds.simkl), FORM, agent)
             Tracker.Mal -> post("https://myanimelist.net/v1/oauth2/token", form("client_id" to TrackerIds.mal, "grant_type" to "refresh_token", "refresh_token" to r), FORM, agent)
-            Tracker.AniList, Tracker.Tmdb -> return false
+            Tracker.AniList, Tracker.Tmdb, Tracker.MangaBaka -> return false
         } } catch (e: TimeoutCancellationException) { return false } catch (e: CancellationException) { throw e } catch (_: Throwable) { return false }
         if (o.s("access_token") != null) { keep(t, login(o!!, l)); return true }
         // Only a plain refusal ends it: a bad connection or a busy server spends nothing.
@@ -184,7 +204,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
             val token = logins[t]?.token ?: return null
             val own = when (t) { Tracker.Trakt -> arrayOf("trakt-api-version" to "2", "trakt-api-key" to TrackerIds.trakt); Tracker.Simkl -> arrayOf("simkl-api-key" to TrackerIds.simkl); else -> emptyArray() }
             // TMDB's session goes in the address, with the app's key: a bearer there is taken for a key of its own, and refused.
-            val (to, by) = if (t == Tracker.Tmdb) url + (if ('?' in url) "&" else "?") + "api_key=${TrackerIds.tmdb}&session_id=${webEnc(token)}" to arrayOf(agent) else url to arrayOf(agent, "Authorization" to "Bearer $token")
+            val (to, by) = if (t == Tracker.Tmdb) url + (if ('?' in url) "&" else "?") + "api_key=${TrackerIds.tmdb}&session_id=${webEnc(token)}" to arrayOf(agent) else url to arrayOf(agent, if (t == Tracker.MangaBaka) "x-api-key" to token else "Authorization" to "Bearer $token")
             val a = try { withTimeout(20_000) { platform.send(to, mapOf(*own, *head, *by), body, method) } } catch (e: TimeoutCancellationException) { return null } catch (e: CancellationException) { throw e } catch (_: Throwable) { return null }
             // A session taken back there: signed out here, as nothing renews it.
             if (t == Tracker.Tmdb && a.code == 401) { keep(t, null); return null }
@@ -203,13 +223,16 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         val about = w.copy(season = null, number = null)
         lastIds?.let { (of, ids) -> if (of == about) return ids }
         val ids = HashMap(w.ids); var failed = false
-        if ((Tracker.AniList in logins || Tracker.Mal in logins) && ("mal" !in ids || "anilist" !in ids)) {
+        if (!w.novel && (Tracker.AniList in logins || Tracker.Mal in logins) && ("mal" !in ids || "anilist" !in ids)) {
             val found = animeIds(w, ids); if (found == null) failed = true else for ((k, v) in found) if (k !in ids) ids[k] = v
         }
+        if (Tracker.MangaBaka in logins && w.manga && "mangabaka" !in ids) findBaka(platform, w.title, w.novel).let { f -> if (f.failed) failed = true; f.series?.let { ids["mangabaka"] = "${it.id}"; baka["${it.id}"] = it } }
         val loose = HashSet<String>()
         if (Tracker.Simkl in logins && "simkl" !in ids && !w.manga) simklIds(w).forEach { (k, v) -> if (k !in ids) { ids[k] = v; if (k == "mal" || k == "anilist") loose += k } }
         return Ids(ids, loose, failed).also { if (!failed) lastIds = about to it; lists.linked(ids, w.title) }
     }
+    /** MangaBaka's series as they were found, by their numbers: how many chapters, and how it shows them. */
+    private val baka = HashMap<String, BakaSeries>()
     private suspend fun graph(query: String, variables: JsonObject): JsonObject? = try {
         val (_, o) = post("https://graphql.anilist.co", buildJsonObject { put("query", query); put("variables", variables) }.toString(), JSON, "Accept" to "application/json", agent); o?.get("data").o()
     } catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
@@ -289,6 +312,9 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         val a = ask(t, "https://graphql.anilist.co", buildJsonObject { put("query", "query(\$id:Int){Media(id:\$id,type:${if (read) "MANGA" else "ANIME"}){episodes chapters siteUrl title{english romaji} coverImage{large} mediaListEntry{status progress}}}"); put("variables", buildJsonObject { put("id", id.toInt()) }) }.toString(), JSON, "Accept" to "application/json")
         val m = a?.takeIf { it.ok }?.let { runCatching { lax.parseToJsonElement(it.text).jsonObject["data"].o()?.get("Media").o() }.getOrNull() }
         m?.let { val e = it["mediaListEntry"].o(); val t = it["title"].o(); Place(it.n(if (read) "chapters" else "episodes")?.toInt()?.takeIf { n -> n > 0 }, e.s("status"), e.n("progress")?.toInt(), t.s("english") ?: t.s("romaji"), it["coverImage"].o().s("large"), it.s("siteUrl")) }
+    } else if (t == Tracker.MangaBaka) {
+        val e = bakaEntry(id); val s = if (e == null) null else baka[id] ?: bakaSeries(platform, id)?.also { baka[id] = it }
+        if (e == null || s == null) null else Place(s.total, e.state, e.chapter, s.name, s.cover, s.page)
     } else {
         val m = ask(t, if (read) "https://api.myanimelist.net/v2/manga/$id?fields=num_chapters,my_list_status,title,alternative_titles,main_picture" else "https://api.myanimelist.net/v2/anime/$id?fields=num_episodes,my_list_status,title,alternative_titles,main_picture", null)?.takeIf { it.ok }?.let { runCatching { lax.parseToJsonElement(it.text).jsonObject }.getOrNull() }
         m?.let { val e = it["my_list_status"].o(); Place(it.n(if (read) "num_chapters" else "num_episodes")?.toInt()?.takeIf { n -> n > 0 }, e.s("status"), e.n(if (read) "num_chapters_read" else "num_episodes_watched")?.toInt(),
@@ -298,23 +324,25 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         val a = ask(t, "https://graphql.anilist.co", buildJsonObject { put("query", "mutation(\$mediaId:Int,\$status:MediaListStatus,\$progress:Int){SaveMediaListEntry(mediaId:\$mediaId,status:\$status,progress:\$progress){id}}"); put("variables", buildJsonObject { put("mediaId", id.toInt()); put("status", status); at?.let { put("progress", it) } }) }.toString(), JSON, "Accept" to "application/json")
         // It answers well and says in the text that it didn't.
         a != null && a.ok && (runCatching { lax.parseToJsonElement(a.text).jsonObject["errors"] as? JsonArray }.getOrNull()).isNullOrEmpty()
-    } else if (read) ask(t, "https://api.myanimelist.net/v2/manga/$id/my_list_status", form("status" to status, "num_chapters_read" to at?.toString()), FORM, method = "PATCH")?.ok == true
+    } else if (t == Tracker.MangaBaka) bakaPut(id, status, at)
+    else if (read) ask(t, "https://api.myanimelist.net/v2/manga/$id/my_list_status", form("status" to status, "num_chapters_read" to at?.toString()), FORM, method = "PATCH")?.ok == true
     else ask(t, "https://api.myanimelist.net/v2/anime/$id/my_list_status", form("status" to status, "num_watched_episodes" to at?.toString()), FORM, method = "PATCH")?.ok == true
     private suspend fun anime(t: Tracker, w: Watch, ids: Ids, watched: Boolean): Boolean {
         val id = ids.all[t.id]?.takeIf { it.toIntOrNull() != null } ?: return true
         val read = w.manga
         val p = place(t, id, read) ?: return false
         val ani = t == Tracker.AniList
-        val planned = if (ani) "PLANNING" else if (read) "plan_to_read" else "plan_to_watch"; val held = if (ani) "PAUSED" else "on_hold"; val current = if (ani) "CURRENT" else if (read) "reading" else "watching"; val done = if (ani) "COMPLETED" else "completed"
+        val planned = if (ani) "PLANNING" else if (read) "plan_to_read" else "plan_to_watch"; val held = if (ani) "PAUSED" else if (t == Tracker.MangaBaka) "paused" else "on_hold"; val current = if (ani) "CURRENT" else if (read) "reading" else "watching"; val done = if (ani) "COMPLETED" else "completed"
         suspend fun set(status: String, at: Int?) = write(t, id, status, at, read)
         // Never over a place a person chose: a second look at a finished show doesn't make it unfinished.
-        if (!watched) return if (p.status == null || p.status == planned || p.status == held) set(current, null) else true
+        if (!watched) return if (p.status == null || p.status == planned || p.status == held || p.status == "considering") set(current, null) else true
         if (w.film) return if (p.status == done) true else set(done, null)
         val n = w.number?.takeIf { it > 0 } ?: return true
         // Counted on across seasons: not this entry's episode.
-        if (p.total != null && n > p.total) return true
+        // Of what is read, another edition's count: reading it, up to the last chapter MangaBaka knows.
+        if (p.total != null && n > p.total) return if (t != Tracker.MangaBaka || p.status == done || (p.at ?: 0) >= p.total) true else set(if (p.status == "rereading") p.status else current, p.total)
         if (p.status != null && p.status != planned && (p.at ?: 0) >= n) return true
-        return set(if (p.total != null && n >= p.total) done else if (p.status == "REPEATING") "REPEATING" else current, n)
+        return set(if (p.total != null && n >= p.total) done else if (p.status == "REPEATING" || p.status == "rereading") p.status else current, n)
     }
     /** Trakt's own word on whether a title is anime (its genres), kept by title; null where it didn't answer. */
     private val traktSays = HashMap<String, Boolean>()
@@ -334,7 +362,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
             if (kind in not) return Told.NotTheirs
             if (Kindof.Anime in not && kind != Kindof.Anime && t == Tracker.Trakt && !w.manga) when (traktAnime(w)) { true -> return Told.NotTheirs; null -> return Told.No; false -> {} }
         }
-        if (!theirs(t, w, ids)) return if (ids.failed && (t == Tracker.AniList || t == Tracker.Mal) && t.id !in ids.all) Told.No else Told.NotTheirs
+        if (!theirs(t, w, ids)) return if (ids.failed && t.reads && t.id !in ids.all) Told.No else Told.NotTheirs
         val ok = when (t) {
             Tracker.Trakt -> trakt(if (what == "watched") "stop" else what, w, if (what == "watched") 1f else progress)
             Tracker.Tmdb -> if (what == "watched") tmdbSeen(w) else true
@@ -343,9 +371,9 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         }
         return if (ok) Told.Yes else Told.No
     }
-    /** Where [w] stands on AniList's and MyAnimeList's lists, as they say: what a title's page shows, and where its marks are brought up to. */
+    /** Where [w] stands on AniList's, MyAnimeList's and MangaBaka's lists, as they say: what a title's page shows, and where its marks are brought up to. */
     suspend fun standing(w: Watch): List<Standing> {
-        val on = shown.keys.filter { it == Tracker.AniList || it == Tracker.Mal }.sortedBy { it.ordinal }
+        val on = shown.keys.filter { it.reads }.sortedBy { it.ordinal }
         if (on.isEmpty()) return emptyList()
         val ids = resolve(w)
         return on.filter { theirs(it, w, ids) }.mapNotNull { t ->
@@ -381,17 +409,17 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         fun at(ref: String, shelf: OnList? = null, seen: Int? = null, total: Int? = null): OnTracker {
             // On a list as last read, by its number: under another name here, or another year.
             val had = lists.all[t]?.firstOrNull { sameRef(t, it.ref, ref) && it.manga == w.manga }
-            return if (had != null) OnTracker(t, if (shelf != null) had.copy(shelf = shelf) else had, true) else OnTracker(t, Listed(title, shelf ?: OnList.Planning, w.manga, seen = seen, total = total, at = platform.now(), ref = ref), shelf != null)
+            return if (had != null) OnTracker(t, if (shelf != null) had.copy(shelf = shelf) else had, true) else OnTracker(t, Listed(title, shelf ?: OnList.Planning, w.manga, seen = seen, total = total, at = platform.now(), ref = ref, novel = w.novel), shelf != null)
         }
         fun read(a: Answer?) = a?.takeIf { it.ok }?.let { runCatching { lax.parseToJsonElement(it.text) }.getOrNull() }
         val imdb = w.ids["imdb"] ?: ids.all["imdb"]; val tmdb = (w.ids["tmdb"] ?: ids.all["tmdb"])?.takeIf { it.toIntOrNull() != null }
         return when (t) {
-            Tracker.AniList, Tracker.Mal -> {
+            Tracker.AniList, Tracker.Mal, Tracker.MangaBaka -> {
                 val id = ids.all[t.id]?.takeIf { it.toIntOrNull() != null } ?: return OnTracker(t, null, failed = ids.failed)
                 val p = place(t, id, w.manga) ?: return OnTracker(t, null, failed = true)
                 val ref = if (t == Tracker.AniList) ":$id" else id; val shelf = shelfOf(p.status)
                 // It says itself where it stands: taken off there since its lists were read, it is on none.
-                if (shelf == null) OnTracker(t, Listed(title, OnList.Planning, w.manga, total = p.total, at = platform.now(), ref = ref)) else at(ref, shelf, p.at, p.total)
+                if (shelf == null) OnTracker(t, Listed(title, OnList.Planning, w.manga, total = p.total, at = platform.now(), ref = ref, novel = w.novel)) else at(ref, shelf, p.at, p.total)
             }
             Tracker.Simkl -> { val id = ids.all["simkl"] ?: return none; at((if (ids.all["simklKind"]?.let { it == "movies" } ?: w.film) "movies:" else "shows:") + id) }
             Tracker.Trakt -> {
@@ -413,9 +441,9 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
     var hushed: () -> Boolean = { false }
     fun now(w: Watch, what: String, progress: Float) { if (any && !hushed()) scope.launch { val ids = resolve(w); for (t in logins.keys.toList()) runCatching { tell(t, w, ids, what, progress) }.onFailure { if (it is CancellationException) throw it } } }
     /** What mustn't be lost: kept until each has it. */
-    fun owe(key: String, w: Watch, watched: Boolean, progress: Float) {
-        if (!any || hushed() || queue.any { it.key == key }) return
-        queue = (queue + Due(key, watched, w, progress, platform.now(), profile())).takeLast(200); save()
+    fun owe(key: String, w: Watch, watched: Boolean, progress: Float, /** This one alone is told. */ only: Tracker? = null) {
+        if (!any || only != null && only !in logins || hushed() || queue.any { it.key == key }) return
+        queue = (queue + Due(key, watched, w, progress, platform.now(), profile(), done = if (only == null) emptySet() else Tracker.entries.filter { it != only }.map { it.id }.toSet())).takeLast(200); save()
         scope.launch { send() }
     }
     private fun save() { scope.launch { saving.withLock { val q = queue; withContext(Dispatchers.Default) { platform.write("tracks.json", lax.encodeToString(q)) } } } }

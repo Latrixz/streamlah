@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
@@ -22,6 +21,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -35,15 +36,28 @@ const val SPACE_HOLD_MS = 3000L
 @Composable
 fun Modifier.held(ms: Long = SPACE_HOLD_MS, on: Boolean = true, then: () -> Unit): Modifier {
     if (!on) return this
-    var downAt by remember { mutableStateOf(0L) }; var done by remember { mutableStateOf(false) }
-    val now = LocalStore.current.platform
+    // A key's press: its wait while it is down, and whether that ran out, so that its letting go isn't a press.
+    val scope = rememberCoroutineScope(); val key = remember { HeldKey() }
     val act by rememberUpdatedState(then)
     return this
     .pointerInput(ms) {
         awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            // Lifted, or taken by a scroll, before the time: not held. Null only for the time run out.
-            val ended = withTimeoutOrNull(ms) { waitForUpOrCancellation(PointerEventPass.Initial); true }
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            // Lifted, or a scroll begun, before the time: not held. Null only for the time run out. A finger kept down for seconds
+            // drifts, which the page took for a scroll and the hold was lost; and what is held may grow smaller under it (the
+            // source's name folds away). So only how far it went counts, and once it has rested a moment the page isn't given it.
+            val slop = viewConfiguration.touchSlop; val far = maxOf(slop * 3, 40.dp.toPx())
+            val ended = withTimeoutOrNull(ms) {
+                while (true) {
+                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                    val c = e.changes.firstOrNull { it.id == down.id }
+                    if (c == null || !c.pressed || e.changes.size > 1) break
+                    val went = (c.position - down.position).getDistance()
+                    if (went > (if (c.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) slop else far)) break
+                    if (went > slop * .6f) c.consume()
+                }
+                true
+            }
             if (ended == null) {
                 act()
                 // What lifts the finger now isn't a tap.
@@ -51,15 +65,18 @@ fun Modifier.held(ms: Long = SPACE_HOLD_MS, on: Boolean = true, then: () -> Unit
             }
         }
     }
+    // The box it opens takes the focus, and the key's letting go with it: begun anew here, or the next hold did nothing.
+    .onFocusChanged { if (!it.hasFocus) key.up() }
     .onPreviewKeyEvent { e ->
             if (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter) return@onPreviewKeyEvent false
             when (e.type) {
-                KeyEventType.KeyDown -> { if (downAt == 0L) { downAt = now.now(); done = false } else if (!done && now.now() - downAt >= ms) { done = true; act() }; done }
-                KeyEventType.KeyUp -> { val was = done; downAt = 0L; done = false; was }
+                KeyEventType.KeyDown -> { if (!key.down) { key.down = true; key.wait = scope.launch { delay(ms); key.done = true; act() } }; key.done }
+                KeyEventType.KeyUp -> { val was = key.done; key.up(); was }
                 else -> false
             }
         }
 }
+private class HeldKey { var down = false; var done = false; var wait: Job? = null; fun up() { wait?.cancel(); wait = null; down = false; done = false } }
 
 /**
  * The private space's box: one password, or this device's PIN for it (Use PIN, offered to everyone alike, so the box never says
@@ -131,7 +148,8 @@ fun SpaceBox(changing: Boolean, onClose: () -> Unit) {
             else Txt(said ?: " ", type.small.copy(color = Ink.chili, textAlign = TextAlign.Center), maxLines = 2)
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
                 Button(tr("Cancel"), modifier = Modifier.weight(1f)) { onClose() }
-                Button(if (changing) tr("OK") else tr("Open"), null, Look.Primary, Modifier.weight(1f)) { go() }
+                // Said while it opens: it may wait for sync's turn to end, and looked as though nothing had happened.
+                Button(if (changing) tr("OK") else if (busy) tr("Opening") else tr("Open"), null, Look.Primary, Modifier.weight(1f), enabled = !busy) { go() }
             }
             // To everyone, with a space and a PIN here or without.
             if (!changing && !twice) FlowRow(Modifier, Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
@@ -162,7 +180,7 @@ fun SpaceButton(nav: Nav, modifier: Modifier) {
  */
 fun leaveSpace(store: Store, nav: Nav) {
     if (store.space == null) return
-    nav.sheet = null; nav.spaceAsk = null; nav.stack.clear(); nav.tab = Tab.Home
+    nav.spaceShut(); nav.tab = Tab.Home
     store.scope.launch { kotlinx.coroutines.delay(400); store.lockSpace(); nav.homeTop++ }
 }
 

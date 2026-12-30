@@ -24,6 +24,19 @@ import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import kotlin.math.roundToLong
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.text.input.maxLength
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -78,7 +91,7 @@ class PanelActions(
     /** Times this person marked and sent were taken: they show and are offered here at once. */ val onSkipSent: (Skip) -> Unit = {},
     /** A quality, from whichever source has it; null: Auto. */ val onQuality: (QualityChoice?) -> Unit = {},
     /** The same episode in another dub (Sub, Dub), from where it is. */ val onDub: (Episode) -> Unit = {},
-    /** Time by speech ([SpeechTiming]), and back to the delay before. */ val onTime: () -> Unit = {}, val onUndoTime: () -> Unit = {},
+    /** Time by speech ([SpeechTiming]), and back to the delay before. */ val onTime: () -> Unit = {}, val onUndoTime: () -> Unit = {}, /** The lines as they were made, delay and speed; null where they are. */ val onResetTime: (() -> Unit)? = null,
     /** The subtitle shown, translated into another language (asked first: its words go to Google). */ val onTranslate: () -> Unit = {},
     /** The name of the one inside the video translated as it plays, shown on in place of the one it is read from; null for none. */ val translatedInside: String? = null, /** Its first line not in yet. */ val translatingInside: Boolean = false,
     /** The picture made larger by hand, and made so here (a remote has no fingers). */ val zoom: () -> Zoom = { Zoom() }, val onZoom: (Zoom) -> Unit = {},
@@ -241,6 +254,7 @@ fun PlayerPanel(
                     // What plays now, as Stream info has it, in short (issue 31); none while one is being chosen.
                     if (tall && pick >= 0 && player.showing) item(key = "now") { facts.value?.let { NowPlaying(it, player, shrink, playing, about, all) } }
                     val open = openSource ?: playing
+                    if (heldNav != null && s.places != null) item(key = "next source") { NextSourceLines(s, heldNav, player) }
                     if (shelves.isNotEmpty()) item(key = "shelves") {
                         val type = LocalType.current; val all = listOf<String?>(null) + shelves
                         LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -265,7 +279,7 @@ fun PlayerPanel(
                         // Each source a card of its own, its streams in it under it.
                         if (k > 0) item(key = "gap" + g.name) { Spacer(Modifier.height(0.dp)) }
                         line("s" + g.name) {
-                            Pick(g.name, here, value = if (here) tr("Playing now") else null, note = listOfNotNull(counted(g.rows.size, "stream"), best?.let { tr("up to {1}", it) }).joinToString("  ·  "),
+                            Pick(g.name, here, value = if (here) (if (player.showing) tr("Playing now") else tr("Opening")) else null, note = listOfNotNull(counted(g.rows.size, "stream"), best?.let { tr("up to {1}", it) }).joinToString("  ·  "),
                                 lead = { Letter(g.name, if (down) Hue.slate else hues[k % hues.size]) }, trail = if (down) ({ Tag(tr("Didn't play"), Ink.chili) }) else null) {
                                 openSource = if (open == g.name) "" else g.name
                             }
@@ -391,6 +405,7 @@ private fun Subtitles(player: Player, delayMs: Long, timing: TimingState, act: P
     val store = LocalStore.current; val prefs = store.prefs; val type = LocalType.current
     val none = player.subtitleTracks.isEmpty()
     val first = firstOn(player, act)
+    val dial = remember { FocusRequester() }; val scope = rememberCoroutineScope()
     Rows {
         if (!none && player.subtitleTracks.all { it.maybe }) note(tr("This stream brings none of its own. Any you can see are part of the picture and can't be turned off."))
         line("box one") {
@@ -423,7 +438,7 @@ private fun Subtitles(player: Player, delayMs: Long, timing: TimingState, act: P
         }
         if (!none) {
             heading(tr("Text"))
-            line { Dial(tr("Timing"), delayLabel(delayMs), lead = tile(Icons.clock, Hue.teal), less = { act.onDelay(delayMs - 100) }) { act.onDelay(delayMs + 100) } }
+            line { Dial(tr("Timing"), delayLabel(delayMs), modifier = Modifier.focusRequester(dial), lead = tile(Icons.clock, Hue.teal), less = { act.onDelay(delayMs - 100) }, typed = delayTyping(delayMs, act.onDelay)) { act.onDelay(delayMs + 100) } }
             // Moved to where people speak, by what is heard of the sound around here.
             if (!player.live) line {
                 Pick(tr("Time by speech"), false, note = when (timing) {
@@ -434,7 +449,10 @@ private fun Subtitles(player: Player, delayMs: Long, timing: TimingState, act: P
                     is TimingState.Failed -> timing.why
                 }, opens = false, lead = tile(Icons.mic, Hue.violet)) { act.onTime() }
             }
-            if (timing is TimingState.Moved) line { Pick(tr("Undo"), false, note = tr("Back to {1}", delayLabel(timing.beforeMs)), opens = false, lead = tile(Icons.refresh, Hue.slate)) { act.onUndoTime() } }
+            // Its line goes once pressed: a remote is on Timing then.
+            act.onResetTime?.let { back -> line { Pick(tr("Reset"), false, note = tr("As made"), opens = false, lead = tile(Icons.refresh, Hue.slate)) { back(); scope.launch { dial.take() } } } }
+            // Where that isn't what Undo goes back to.
+            if (timing is TimingState.Moved && (timing.beforeMs != 0L || timing.beforeSpeed != 1.0)) line { Pick(tr("Undo"), false, note = tr("Back to {1}", delayLabel(timing.beforeMs)), opens = false, lead = tile(Icons.refresh, Hue.slate)) { act.onUndoTime() } }
             heading(tr("How they look"))
             look(prefs, store)
         }
@@ -559,7 +577,7 @@ private fun SubtitleTwo(player: Player, act: PanelActions, onBack: () -> Unit, o
             // One inside the video comes as the player has it: no timing of its own.
             if (act.second != null && act.secondTrack == null) {
                 heading(tr("Subtitle 2 only"))
-                line { Dial(tr("Timing"), delayLabel(act.secondDelayMs), note = tr("Beside Subtitle 1's timing"), lead = tile(Icons.clock, Hue.teal), less = { act.onSecondDelay(act.secondDelayMs - 100) }) { act.onSecondDelay(act.secondDelayMs + 100) } }
+                line { Dial(tr("Timing"), delayLabel(act.secondDelayMs), note = tr("Beside Subtitle 1's timing"), lead = tile(Icons.clock, Hue.teal), less = { act.onSecondDelay(act.secondDelayMs - 100) }, typed = delayTyping(act.secondDelayMs, act.onSecondDelay)) { act.onSecondDelay(act.secondDelayMs + 100) } }
             }
         }
     }
@@ -1390,15 +1408,23 @@ internal fun settingNote(type: Type) = type.small.copy(fontWeight = FontWeight.N
 /** One line for a thing with steps: left and right change it on a remote, its arrows on a touch screen. */
 @Composable
 fun Dial(name: String, value: String, note: String? = null, modifier: Modifier = Modifier, /** A picture before its name ([HueTile]). */ lead: (@Composable () -> Unit)? = null, less: () -> Unit, /** Where it is between its ends (0 to 1), drawn as a track under it that a finger or mouse drags; null: none. */ at: Float? = null, /** Set from the track: where it was dragged or tapped, 0 to 1. */ slide: ((Float) -> Unit)? = null,
-    /** Back to where it began ([resetName], as a speed's Normal), a tap away while it is elsewhere; OK on a remote does it too. Null: it is there. */ reset: (() -> Unit)? = null, resetName: String = "", more: () -> Unit) {
-    val type = LocalType.current
+    /** Back to where it began ([resetName], as a speed's Normal), a tap away while it is elsewhere; OK on a remote does it too. Null: it is there. */ reset: (() -> Unit)? = null, resetName: String = "",
+    /** Its value can be typed too, a tap on it or OK away, or a digit on a keyboard ([DialTyping]). */ typed: DialTyping? = null, more: () -> Unit) {
+    val type = LocalType.current; val me = remember { FocusRequester() }
+    var typing by remember { mutableStateOf<TextFieldState?>(null) }; val now by rememberUpdatedState(typed)
+    var refocus by remember { mutableIntStateOf(0) }; LaunchedEffect(refocus) { if (refocus > 0) me.take() }
+    fun type(first: Char? = null) { val was = now ?: return; if (typing == null) typing = first?.let { TextFieldState(it.toString()) } ?: TextFieldState(was.text, TextRange(0, was.text.length)) }
     val back by rememberUpdatedState(less); val on by rememberUpdatedState(more); val home by rememberUpdatedState(reset)
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     Column(
         (if (LocalEnd.current != null) modifier.foundHere(name) else modifier).fillMaxWidth().onPreviewKeyEvent { e ->
-            if (e.key != Key.DirectionLeft && e.key != Key.DirectionRight) false
+            if (typing != null || e.key != Key.DirectionLeft && e.key != Key.DirectionRight) false
             else { if (e.type == KeyEventType.KeyDown) { if ((e.key == Key.DirectionLeft) != (rtl)) back() else on() }; true }
-        }.pressable(14.dp, inside = LocalEnd.current?.ring) { home?.invoke() ?: on() }.background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(14.dp)).padding(start = if (LocalEnd.current != null) 16.dp else 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        }.then(if (typed == null) Modifier else Modifier.focusRequester(me).onKeyEvent { e ->
+            // A digit (or a sign) on a keyboard, with the focus on it: typed at once.
+            val c = e.utf16CodePoint.toChar()
+            if (typing != null || e.type != KeyEventType.KeyDown || e.isCtrlPressed || e.isMetaPressed || e.isAltPressed || !(c.isDigit() || c == '-' || c == '+')) false else { type(c); true }
+        }).pressable(14.dp, inside = LocalEnd.current?.ring) { if (typed != null) type() else home?.invoke() ?: on() }.background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(14.dp)).padding(start = if (LocalEnd.current != null) 16.dp else 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
     ) { Row(verticalAlignment = Alignment.CenterVertically) {
         if (lead != null) { lead(); Spacer(Modifier.width(12.dp)) }
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) { Txt(name, settingName(type)); if (note != null) Txt(note, settingNote(type), Modifier.padding(top = 3.dp), 2) }
@@ -1407,13 +1433,53 @@ fun Dial(name: String, value: String, note: String? = null, modifier: Modifier =
         }
         // A stepper: less, the value, more, in one outlined piece.
         Row(Modifier.padding(end = 10.dp).border(1.dp, Ink.line, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(36.dp, 34.dp).pointerInput(Unit) { detectTapGestures { back() } }, Alignment.Center) { Txt("−", type.label.copy(fontSize = 17.sp)) }
-            Box(Modifier.height(34.dp).background(Ink.lineAt(.55f)).widthIn(min = 54.dp, max = 130.dp).padding(horizontal = 8.dp), Alignment.Center) { Txt(value, type.small.copy(color = Ink.ivory, textAlign = TextAlign.Center, fontWeight = FontWeight.Bold), maxLines = 1) }
-            Box(Modifier.size(36.dp, 34.dp).pointerInput(Unit) { detectTapGestures { on() } }, Alignment.Center) { Txt("+", type.label.copy(fontSize = 17.sp)) }
+            Box(Modifier.size(36.dp, 34.dp).pointerInput(Unit) { detectTapGestures { typing?.sign(true) ?: back() } }, Alignment.Center) { Txt("−", type.label.copy(fontSize = 17.sp)) }
+            Box(Modifier.height(34.dp).background(Ink.lineAt(.55f)).widthIn(min = 54.dp, max = 130.dp).then(if (typed == null) Modifier else Modifier.pointerInput(Unit) { detectTapGestures { type() } }).padding(horizontal = 8.dp), Alignment.Center) { val t = typing; if (t != null) DialField(t) { keep, again -> typing = null; if (keep) now?.set?.invoke(t.text.toString()); if (again) refocus++ } else Txt(value, type.small.copy(color = Ink.ivory, textAlign = TextAlign.Center, fontWeight = FontWeight.Bold), maxLines = 1) }
+            Box(Modifier.size(36.dp, 34.dp).pointerInput(Unit) { detectTapGestures { typing?.sign(false) ?: on() } }, Alignment.Center) { Txt("+", type.label.copy(fontSize = 17.sp)) }
         }
         }
         if (at != null && slide != null) DialTrack(at, rtl, Modifier.padding(end = 10.dp, bottom = 2.dp), set = slide)
     }
+}
+
+/** A dial whose value is typed: [text] is what it stands at, there to be written over; [set] is given what was typed. */
+class DialTyping(val text: String, val set: (String) -> Unit)
+/** A subtitle's timing, typed in seconds: what isn't a number leaves it as it was. */
+private fun delayTyping(ms: Long, set: (Long) -> Unit) = DialTyping(delayText(ms)) { t -> delayTyped(t)?.let { if (it != ms) set(it) } }
+/** [ms] in seconds, as it is typed: "-17.1". */
+fun delayText(ms: Long) = (if (ms < 0) "-" else "") + "${kotlin.math.abs(ms) / 1000}.${kotlin.math.abs(ms) % 1000 / 100}"
+/** Seconds as typed ("-17.1", "+2", "1,5", in any script's digits) in milliseconds, to a tenth as the buttons go; null where it is no number. */
+fun delayTyped(text: String): Long? {
+    val t = text.trim().removeSuffix("s").trim().map { c -> c.digitToIntOrNull()?.let { '0' + it } ?: when (c) { ',', '٫' -> '.'; '−', '–' -> '-'; else -> c } }.joinToString("")
+    return if (!delaySeconds.matches(t)) null else (t.toDouble() * 10).roundToLong() * 100
+}
+private val delaySeconds = Regex("[+-]?([0-9]{1,6}([.][0-9]*)?|[.][0-9]+)")
+/** The sign of what is typed, by the dial's own − and +: a phone's keyboard for numbers has none. */
+private fun TextFieldState.sign(minus: Boolean) = edit { if (length > 0 && charAt(0) in "+-−") replace(0, 1, ""); if (minus) replace(0, 0, "-"); selection = TextRange(length) }
+
+/** Where a dial's value is typed: Enter, or going elsewhere, sets it; Escape or Back leaves it. [done]: whether it is set, and whether the dial has the focus again. */
+@Composable
+private fun DialField(text: TextFieldState, done: (Boolean, Boolean) -> Unit) {
+    val type = LocalType.current; val me = remember { FocusRequester() }; var had by remember { mutableStateOf(false) }; var over by remember { mutableStateOf(false) }
+    val end by rememberUpdatedState(done)
+    fun finish(keep: Boolean, again: Boolean) { if (!over) { over = true; end(keep, again) } }
+    // Under a phone's keyboard, or held sideways: drawn along the top as any box typed in.
+    val above = remember(text) { Typed(text) }
+    DisposableEffect(above) { onDispose { if (TypingAbove.now === above) TypingAbove.now = null } }
+    LocalStore.current.platform.BackHandler(true) { finish(false, true) }
+    LaunchedEffect(text) { me.requestFocus() }
+    BasicTextField(text, Modifier.width(64.dp).focusRequester(me).onGloballyPositioned { above.bottom = it.boundsInWindow().bottom }
+        .onFocusChanged { if (it.isFocused) { had = true; TypingAbove.now = above } else if (had) finish(true, false) }
+        .onPreviewKeyEvent { e ->
+            when (e.key) {
+                Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> { if (e.type == KeyEventType.KeyDown) finish(true, true); true }
+                Key.Escape -> { if (e.type == KeyEventType.KeyDown) finish(false, true); true }
+                else -> false
+            }
+        },
+        inputTransformation = InputTransformation.maxLength(8), lineLimits = TextFieldLineLimits.SingleLine, cursorBrush = SolidColor(Ink.pandan),
+        textStyle = type.small.copy(color = Ink.ivory, textAlign = TextAlign.Center, fontWeight = FontWeight.Bold),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done), onKeyboardAction = { finish(true, true) })
 }
 
 /** A dial's track: filled in the accent as far as it is set, its knob dragged or the line tapped (from the right in a language read so). */
@@ -1500,6 +1566,16 @@ fun DownloadSubtitlesScreen(s: Screen.DownloadSubtitles, nav: Nav) {
             finally { keeping = keeping - x.url }
         }
     }
+    // One of the person's own files: its language as its name says it ("Name.ar.srt"), else asked.
+    fun load() {
+        fun keepOwn(x: Subtitle, lang: String) { scope.launch { store.notice = if (store.downloads.addOwnText(d, x, lang)) tr("{1} is kept", tr(lang)) else tr("That file isn't subtitles this app can read") } }
+        val asked = store.platform.pickSubtitle { x -> scope.launch {
+            val said = x.lang.substringAfterLast('.', "").trim().lowercase().let { w -> languagesOf.entries.firstOrNull { (_, codes) -> w in codes }?.key }
+            if (said != null) keepOwn(x, said)
+            else { val all = (downloadLangs(store.prefs) + languagesOf.keys.sortedBy { tr(it) }).distinct(); nav.sheet = Sheet(tr("Which language is it in?"), null, all.map { l -> tr(l) to { keepOwn(x, l) } }) }
+        } }
+        if (!asked) store.notice = tr("This device has nothing to choose a file with")
+    }
     fun translate(to: String) {
         if (translating) return
         val lang = languageNamed(to.substringBefore('-'))
@@ -1551,6 +1627,7 @@ fun DownloadSubtitlesScreen(s: Screen.DownloadSubtitles, nav: Nav) {
                 }
                 heading(tr("Get more"))
                 line { Pick(tr("Search subtitles online"), false, note = tr("OpenSubtitles, SubDL and your add-ons"), lead = tile(Icons.search, Hue.blue), modifier = if (d.texts.isEmpty() && within.isEmpty() && others.isNullOrEmpty()) Modifier.focusRequester(first) else Modifier) { finding = true } }
+                line { Pick(tr("Load a file"), false, note = tr("Subtitles you have on this device"), lead = tile(Icons.folder, Hue.orange)) { load() } }
                 val to = translateTarget(store.prefs); val toLang = languageNamed(to.substringBefore('-'))
                 // Into the language chosen to translate into, where it isn't kept already.
                 store.downloads.translatedFrom(d)?.takeIf { d.texts.none { saysLanguage(it.lang, toLang) } }?.let { from ->

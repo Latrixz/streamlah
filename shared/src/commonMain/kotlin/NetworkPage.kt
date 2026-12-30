@@ -120,7 +120,7 @@ internal fun AddressLine(text: TextFieldState, hint: String, wrong: String?, inU
     }
 }
 
-/** The HTTP proxy: a switch, and while it is on, its address. Off keeps what was written, for turning it on again. */
+/** The proxy, HTTP or SOCKS5: a switch, and while it is on, its address. Off keeps what was written, for turning it on again. */
 @Composable
 internal fun ProxyCard(proxy: String, first: FocusRequester?, use: (String) -> String?) {
     val type = LocalType.current
@@ -137,7 +137,7 @@ internal fun ProxyCard(proxy: String, first: FocusRequester?, use: (String) -> S
             }.padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) { Txt(tr("HTTP proxy"), settingName(type), maxLines = 2); Txt(tr("wireproxy's, a VPN's or your network's"), settingNote(type), Modifier.padding(top = 3.dp), 3) }
+            Column(Modifier.weight(1f)) { Txt(tr("HTTP or SOCKS5 proxy"), settingName(type), maxLines = 2); Txt(tr("wireproxy's, a VPN's or your network's"), settingNote(type), Modifier.padding(top = 3.dp), 3) }
             Toggle(open)
         }
         if (open) Box(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {

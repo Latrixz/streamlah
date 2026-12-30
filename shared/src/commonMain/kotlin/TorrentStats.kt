@@ -42,7 +42,7 @@ private fun TorrentStats.health(waiting: Boolean): Color = when {
 
 /**
  * The torrent that plays, over the video. [small]: all is well and the controls are away, so a line of the speed, seeds and
- * peers, and buffer is enough; the whole card comes back with the controls, or by itself when there is trouble. It grows from the [side] it lies at.
+ * peers, and buffer is enough; the whole card comes back with the controls, or by itself when there is trouble; or it is small until it is opened by hand ([Turning.statsByHand]). It grows from the [side] it lies at.
  */
 @Composable
 fun TorrentCard(stats: TorrentStats?, waiting: Boolean, seen: Seen, small: Boolean, side: Alignment, modifier: Modifier = Modifier) {

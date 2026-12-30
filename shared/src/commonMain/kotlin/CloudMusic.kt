@@ -13,6 +13,7 @@ val Source.music get() = manga == null && !novel && !anime && !myo && addon == n
 class CloudMusic(private val store: Store, val source: Source) : MusicSource {
     override val id = ID + source.id
     override val name get() = source.name
+    override val playsFirst get() = 2
 
     companion object {
         const val ID = "cloud:"

@@ -57,27 +57,7 @@ object AirRelay {
 
     private inline fun <T> locked(f: () -> T): T { lock.lock(); try { return f() } finally { lock.unlock() } }
 
-    /** This iPhone's IPv4 address on its Wi-Fi (or wired network). */
-    fun here(): String? = memScoped {
-        val list = alloc<CPointerVar<ifaddrs>>()
-        if (getifaddrs(list.ptr) != 0) return null
-        try {
-            val found = ArrayList<Pair<String, String>>()
-            var p = list.value
-            while (p != null) {
-                val a = p.pointed
-                val name = a.ifa_name?.toKString().orEmpty()
-                val addr = a.ifa_addr
-                if (addr != null && addr.pointed.sa_family.toInt() == AF_INET && (a.ifa_flags.toInt() and IFF_UP) != 0 && (a.ifa_flags.toInt() and IFF_LOOPBACK) == 0) {
-                    val n = addr.reinterpret<sockaddr_in>().pointed.sin_addr.s_addr.toLong()  // In the network's order: its first byte is the address's first.
-                    val ip = (0..3).joinToString(".") { ((n shr (8 * it)) and 0xff).toString() }
-                    if (ip.startsWith("10.") || ip.startsWith("192.168.") || Regex("^172\\.(1[6-9]|2\\d|3[01])\\.").containsMatchIn(ip)) found += name to ip
-                }
-                p = a.ifa_next
-            }
-            found.sortedBy { (n, _) -> if (n == "en0") 0 else if (n.startsWith("en")) 1 else 9 }.firstOrNull { !it.first.startsWith("utun") && !it.first.startsWith("pdp_ip") }?.second
-        } finally { freeifaddrs(list.value) }
-    }
+    fun here(): String? = lanHere()
 
     private fun start(): Int = locked {
         if (server >= 0) return@locked port
@@ -295,4 +275,26 @@ object AirRelay {
         "mp4", "m4v" -> "video/mp4"; "ts" -> "video/mp2t"; "m4s" -> "video/iso.segment"; "aac" -> "audio/aac"; "mov" -> "video/quicktime"
         else -> said.ifEmpty { "video/mp4" }
     }
+}
+
+/** This iPhone's IPv4 address on its Wi-Fi (or wired network). */
+internal fun lanHere(): String? = memScoped {
+    val list = alloc<CPointerVar<ifaddrs>>()
+    if (getifaddrs(list.ptr) != 0) return null
+    try {
+        val found = ArrayList<Pair<String, String>>()
+        var p = list.value
+        while (p != null) {
+            val a = p.pointed
+            val name = a.ifa_name?.toKString().orEmpty()
+            val addr = a.ifa_addr
+            if (addr != null && addr.pointed.sa_family.toInt() == AF_INET && (a.ifa_flags.toInt() and IFF_UP) != 0 && (a.ifa_flags.toInt() and IFF_LOOPBACK) == 0) {
+                val n = addr.reinterpret<sockaddr_in>().pointed.sin_addr.s_addr.toLong()  // In the network's order: its first byte is the address's first.
+                val ip = (0..3).joinToString(".") { ((n shr (8 * it)) and 0xff).toString() }
+                if (ip.startsWith("10.") || ip.startsWith("192.168.") || Regex("^172\\.(1[6-9]|2\\d|3[01])\\.").containsMatchIn(ip)) found += name to ip
+            }
+            p = a.ifa_next
+        }
+        found.sortedBy { (n, _) -> if (n == "en0") 0 else if (n.startsWith("en")) 1 else 9 }.firstOrNull { !it.first.startsWith("utun") && !it.first.startsWith("pdp_ip") }?.second
+    } finally { freeifaddrs(list.value) }
 }

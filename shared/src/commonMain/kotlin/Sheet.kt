@@ -39,6 +39,9 @@ import androidx.compose.ui.unit.sp
 /** How many streams a list has before it can be narrowed (see [StreamBar]). */
 const val STREAMS_TO_NARROW = 2
 
+/** How long after a question comes up a Back is still of the presses that brought it, not an answer ([Sheet.back]). */
+const val BACK_AGAIN_MS = 600L
+
 /** A remote can't wander out of it; Back closes it. */
 fun Modifier.keepsFocus() = focusProperties { onExit = { cancelFocusChange() } }.focusGroup()
 
@@ -88,7 +91,9 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
     // Where none of them is one wanted, all are shown: the wanted only put first.
     val shown = remember(lines, pick) { pick.mine?.takeIf { m -> m.hide && lines.none { it.stream && m.fits(it) } }?.let { pick.copy(mine = it.copy(hide = false)) } ?: pick }
     val groups = remember(lines, shown, barred) { arranged(lines, if (barred) shown else shown.bare().copy(mine = shown.mine)) }
-    store.platform.BackHandler(here) { if (about) about = false else if (opened != null) unhold() else if (filtering) { filtering = false } else close() }
+    val asked = remember(sheet) { kotlin.time.TimeSource.Monotonic.markNow() }
+    store.platform.BackHandler(here) { if (about) about = false else if (opened != null) unhold() else if (filtering) { filtering = false }
+        else if (sheet.back == null) close() else if (asked.elapsedNow().inWholeMilliseconds >= BACK_AGAIN_MS) { close(); sheet.back.invoke() } }
     // The panel open, a remote starts on its first choice; closed, back on the list.
     val wasFiltering = remember(sheet) { booleanArrayOf(false) }
     LaunchedEffect(filtering) {
@@ -197,7 +202,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
                         .then(if (i == head.on) Modifier.border(2.dp, Ink.pandan, androidx.compose.foundation.shape.CircleShape) else Modifier), Alignment.Center) { Txt(sheet.actions[i].first, type.title.copy(fontSize = 22.sp, lineHeight = 26.sp)) }
                 }
                 (from + head.across until sheet.actions.size).groupBy { sheet.marks?.invoke(it)?.group ?: 0 }.values.forEach { g ->
-                    MenuCard(g.map { i -> val mark = sheet.marks?.invoke(i); MenuRow(sheet.actions[i].first, mark?.icon, head.notes[i], head.values[i], danger = mark?.danger == true, focus = if (i == 0) first else null) { press(i) } })
+                    MenuCard(g.map { i -> val mark = sheet.marks?.invoke(i); MenuRow(sheet.actions[i].first, mark?.icon, head.notes[i], head.values[i], danger = mark?.danger == true, art = mark?.art, focus = if (i == 0) first else null) { press(i) } })
                 }
             }
         } else if (filtering) StreamFilters(lines, pick, filtersFirst, { pick = it }) { filtering = false }
@@ -236,9 +241,9 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
                 from > 1 -> counted(streamsIn, "stream") + "  ·  " + counted(from, "source"); else -> counted(streamsIn, "stream") }
             if (said != null) Txt(said, type.small, Modifier.weight(1f, fill = false), 3)
         }
-        else sheet.note?.takeIf { sheet.watched == null && sheet.coming?.invoke() != false }?.let { Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        else sheet.note?.takeIf { sheet.watched == null && sheet.coming?.invoke() != false }?.let { Row((if (asking) Modifier.weight(1f, fill = false).verticalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier).padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             if (sheet.coming != null) Busy(width = 18.dp, blob = 18.dp)
-            Txt(it, if (sheet.coming != null) type.small else type.body, Modifier.weight(1f, fill = false), 6)
+            Txt(it, if (sheet.coming != null) type.small else type.body, Modifier.weight(1f, fill = false), /* What is asked is read whole (what is sent, in a long language): on a low window it scrolls over its answers. */ if (asking) 20 else 6)
         } }
         // Nothing yet: the shapes of what comes, where it will be.
         if (sheet.streams && sheet.stream != null && seeking && streamsIn == 0) StreamsComing()
@@ -263,6 +268,10 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
             if (sheet.held != null && store.platform.keyed && streamsIn > 0) Txt(tr("Hold OK on a stream to copy its link, play it in another app or see its details"), type.small, Modifier.padding(horizontal = 24.dp), 3)
         }
         else {
+            // Another list beside this one: a switch between them.
+            var other by remember(sheet) { mutableStateOf(false) }
+            sheet.beside?.let { b -> SlidingChoice(listOf(b.own, b.name), if (other) 1 else 0, Modifier.padding(horizontal = 24.dp).fillMaxWidth(), ground = Ink.line, fill = true) { other = it == 1 } }
+            if (other) { val along = rememberLazyListState(); return@Drawer Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(along), along, PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { sheet.beside?.content?.invoke(this, first, ::close) } } }
             // Narrowed as it is typed in: a number finds those with it, a word those named so.
             val asked = remember(sheet) { androidx.compose.foundation.text.input.TextFieldState() }
             val q = asked.text.toString().trim()
@@ -299,7 +308,7 @@ private fun FriendPick(c: Contact, modifier: Modifier, pick: () -> Unit) {
 /** A row's logo: a source's picture (its first letter where it has none), or [icon] on a tile for a choice that isn't a source. */
 @Immutable class SheetLead(val name: String, val url: String? = null, val icon: androidx.compose.ui.graphics.vector.ImageVector? = null, /** Said at the row's end in the accent ("In use"). */ val tag: String? = null)
 
-@Immutable data class SheetMark(val icon: androidx.compose.ui.graphics.vector.ImageVector, val hue: Color, val group: Int, val danger: Boolean = false)
+@Immutable data class SheetMark(val icon: androidx.compose.ui.graphics.vector.ImageVector, val hue: Color, val group: Int, val danger: Boolean = false, /** Its picture, in the sign's place (a playlist's covers). */ val art: (@Composable () -> Unit)? = null)
 
 /** A new version's notes: what they begin with, then each part (New, Fixed) and its points, the name of each in bold. */
 @Composable

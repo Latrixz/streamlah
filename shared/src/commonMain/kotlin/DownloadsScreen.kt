@@ -68,7 +68,8 @@ fun sizeName(s: Int) = if (s == 0) tr("The best there is") else "${s}p"
     /** How large one comes to at each size, and the room left, where they are known already rather than found out (a test's). */ val known: Map<Int, Long>? = null, val knownFree: Long? = null,
     /** The stream each size would be downloaded from, where known already (a test's). */ val knownFrom: Map<Int, Stream>? = null,
     /** The heights inside its lists of streams, by address, where known already (a test's). */ val knownHeights: Map<String, List<Int>> = emptyMap(),
-    /** The subtitles' languages inside its video, where known already (a test's): its source then has none apart. */ val knownInside: List<String>? = null)
+    /** The subtitles' languages inside its video, where known already (a test's): its source then has none apart. */ val knownInside: List<String>? = null,
+    /** The languages of the sound in its lists of streams, by address, where known already (a test's). */ val knownSounds: Map<String, List<String>> = emptyMap())
 
 /** Asks which, how large, and whether it fits, and begins. */
 fun askDownload(store: Store, nav: Nav, t: Title, choices: List<Pair<String, List<Episode>>>, film: Boolean, art: String?, reading: Boolean, chosen: Int = 0, hint: String? = null, seeKept: Boolean = false, pool: List<Episode> = emptyList()) {
@@ -124,13 +125,22 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
     var langs by remember { mutableStateOf(downloadLangs(store.prefs)) }
     var translate by remember { mutableStateOf(store.prefs.downloadTranslate) }
     var translateFrom by remember { mutableStateOf(store.prefs.downloadTranslateFrom) }
+    // The sound's languages, chosen there as well.
+    var choosingSounds by remember { mutableStateOf(false) }
+    var sounds by remember { mutableStateOf(downloadSounds(store.prefs)) }
+    // As they were when the chooser was left: how large it comes to is asked anew then, not at each tick.
+    var soundsSet by remember { mutableStateOf(sounds) }
+    fun setSounds() {
+        store.setPrefs { p -> p.copy(turning = p.turning.copy(downloadSounds = sounds.takeIf { it != downloadSounds(p.copy(turning = p.turning.copy(downloadSounds = null))) })) }
+        soundsSet = sounds; choosingSounds = false
+    }
     // Those its source has for the first one, by language, once its streams are found.
     var offered by remember { mutableStateOf<List<String>?>(a.knownInside?.let { emptyList() }) }
     // Those inside the video it would download (a Matroska file's tracks, read from its first bytes): none known where it can't be told.
     var inVideo by remember { mutableStateOf<List<String>?>(if (a.reading) emptyList() else a.knownInside) }
     // Those its source has, apart or in its video; null until both are known.
     val has = offered?.let { o -> inVideo?.let { (o + it).distinct() } }
-    store.platform.BackHandler(nav.downloadAsk === a && nav.sheet == null) { if (picking) picking = false else if (choosingSubs) choosingSubs = false else close() }
+    store.platform.BackHandler(nav.downloadAsk === a && nav.sheet == null) { if (picking) picking = false else if (choosingSubs) choosingSubs = false else if (choosingSounds) setSounds() else close() }
     var pick by remember { mutableIntStateOf(a.chosen) }
     // Fewer than the choice holds, to fit.
     var most by remember { mutableStateOf<Int?>(null) }
@@ -144,6 +154,8 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
     val from = remember { mutableStateMapOf<Int, Stream>() }
     // The heights inside each list of streams (HLS) among them, by its address; none where it couldn't be read.
     val inside = remember { mutableStateMapOf<String, List<Int>>() }
+    // The sounds' languages inside each of those lists, by its address.
+    val insideSounds = remember { mutableStateMapOf<String, List<String>>().apply { putAll(a.knownSounds) } }
     // Which file each size leads to is known (or can't be): until then no rows, rather than four that become two.
     var sorted by remember { mutableStateOf(a.reading) }
     // The sizes given a row: one that leads to the file the size above it does is that row's (a source of 2160p alone has one
@@ -168,7 +180,7 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
     var measured by remember { mutableStateOf(false) }
     val first = a.choices[a.chosen].second[0]
     val found = remember { if (a.reading) null else store.scope.async { try { store.linksSoon(a.t, first.data).also { got -> offered = got.subtitles.mapNotNull { spokenIn(it.lang) }.distinct() }.links } catch (e: CancellationException) { throw e } catch (_: Throwable) { offered = emptyList(); emptyList() } } }
-    LaunchedEffect(larger) {
+    LaunchedEffect(larger, soundsSet) {
         a.known?.let { each.putAll(it); inside.putAll(a.knownHeights); a.knownFrom?.let { f -> from.putAll(f); sizesDiffer = differ(f.values.toList()) }; sorted = true; measured = true; return@LaunchedEffect }
         if (!a.reading) { sorted = false; measured = false; from.clear(); each.clear() }
         try {
@@ -179,10 +191,10 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
                 sizesDiffer = differ(able)
                 for (s in sizes) ranked(able, s, sound = soundsOf(store.prefs), files = if (larger) 1 else -1).firstOrNull()?.let { from[s] = it }
                 kotlinx.coroutines.coroutineScope { for (f in from.values.filter { it.type == "M3U8" && !it.torrent && it.url !in inside }.distinctBy { it.url }) launch {
-                    try { withTimeoutOrNull(10_000) { store.platform.listHeights(f) }?.let { inside[f.url] = it } } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                    try { withTimeoutOrNull(10_000) { store.platform.listInside(f) }?.let { inside[f.url] = it.heights; insideSounds[f.url] = it.sounds } } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
                 } }
                 sorted = true
-                kotlinx.coroutines.coroutineScope { for (s in sizes) from[s]?.let { f -> launch { store.streamBytes(f, s).takeIf { it > 0 }?.let { each[s] = it } } } }
+                kotlinx.coroutines.coroutineScope { for (s in sizes) from[s]?.let { f -> launch { store.streamBytes(f, s, soundsSet).takeIf { it > 0 }?.let { each[s] = it } } } }
             }
         } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
         sorted = true; measured = true
@@ -211,16 +223,22 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
         if (!a.reading) store.setPrefs { it.copy(downloadSize = wanted, downloadLarger = larger) }
         if (list.isEmpty()) return
         store.downloads.add(a.t, list, a.film, a.art, if (a.reading) 0 else wanted, langs = if (a.reading) null else langs, translate = translate, larger = larger, translateFrom = translateFrom,
-            readIn = store.downloads.readInFor(a.t))
+            readIn = store.downloads.readInFor(a.t), sounds = if (a.reading) null else sounds)
         close()
     }
+    // The one it would be downloaded from: a video that is one file has all its sound in it, whatever is chosen; else the languages it has, where it says.
+    val of = from[rowOf(wanted)]?.takeIf { sorted }
+    val oneFile = of != null && of.type == "VIDEO" && of.audio.isEmpty()
+    val heard = of?.let { s -> if (s.audio.isNotEmpty()) s.audio.map { it.lang } else insideSounds[s.url] }?.filter { it.isNotBlank() }?.map { spokenIn(it) ?: it }?.distinct().orEmpty()
     Drawer(::close, slide, 420.dp, .85f, fit = true, modifier = Modifier.padding(bottom = 24.dp), arrangement = Arrangement.spacedBy(10.dp)) {
         if (picking) EpisodePicker(a.pool, custom.orEmpty(), a.reading, a.hint, { e -> all.of(a.t, e.data) != null }, { e -> store.marks(a.t)[e.id] == 1f }, { custom = it }) { picking = false }
-        else if (choosingSubs) SubtitleChooser(nav, langs, has, inVideo.orEmpty(), sourceName(store, a.t), translate, translateFrom, { langs = it }, { translate = !translate }, { translateFrom = it }) {
+        else if (choosingSubs) SubtitleChooser(nav, langs, has, inVideo.orEmpty(), sourceName(store, a.t), translate, translateFrom, { langs = it }, { translate = !translate }, { translateFrom = it },
+            alone = { store.downloads.saveTexts(a.t, list, a.film, langs, translate, translateFrom, inVideo.orEmpty()); close() }.takeIf { list.isNotEmpty() && langs.isNotEmpty() && !all.savingTexts }) {
             // Remembered for the next download on this device; as the person's own language says while it is that and English.
             store.setPrefs { p -> p.copy(downloadSubs = langs.takeIf { it != downloadLangs(p.copy(downloadSubs = null)) }, downloadTranslate = translate, downloadTranslateFrom = translateFrom) }
             choosingSubs = false
         }
+        else if (choosingSounds) SoundChooser(nav, sounds, heard, oneFile, sourceName(store, a.t), { sounds = it }) { setSounds() }
         else {
         // Its wide picture; its poster where it has no other, or is read.
         val wide = a.art?.takeIf { !a.reading && it != a.t.poster }
@@ -265,6 +283,7 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
             }
             if (a.reading && (a.t.type == NovelParts.KIND || a.t.type == MangaParts.KIND && store.platform.readsPictures)) TranslateTooCard(a.t, nav)
             val more = listOfNotNull<MenuRow>(
+                if (!a.reading) MenuRow(tr("Audio"), PlayerIcons.audio, value = if (oneFile) tr("All in the video") else if (ALL_SOUNDS in sounds) tr("All languages") else if (sounds.isEmpty()) tr("As the video has it") else sounds.joinToString(", ") { tr(it) }, opens = true) { choosingSounds = true } else null,
                 if (!a.reading) MenuRow(tr("Subtitles"), Icons.captions, value = if (langs.isEmpty()) tr("None") else langs.joinToString(", ") { tr(it) }, opens = true) { choosingSubs = true } else null,
                 if (!a.reading && list.size == 1) MenuRow(tr("Stream"), Icons.lines, value = tr("Picked for you"), opens = true) { choosing = true; close(); chooseStream(store, nav, store.scope, a.t, list, a.film, a.art, found!!) { nav.downloadAsk = a } } else null,
                 // Over mobile data or not, where this device has it.
@@ -356,7 +375,7 @@ private const val LANGUAGES_SHOWN = 6
  * Where one isn't its source's, whether to translate it if it isn't found, and from what.
  */
 @Composable
-private fun ColumnScope.SubtitleChooser(nav: Nav, langs: List<String>, offered: List<String>?, inVideo: List<String>, source: String, translate: Boolean, from: String?, change: (List<String>) -> Unit, flip: () -> Unit, pickFrom: (String) -> Unit, done: () -> Unit) {
+private fun ColumnScope.SubtitleChooser(nav: Nav, langs: List<String>, offered: List<String>?, inVideo: List<String>, source: String, translate: Boolean, from: String?, change: (List<String>) -> Unit, flip: () -> Unit, pickFrom: (String) -> Unit, /** Keeps them as files, without the video; null where there is nothing to keep now. */ alone: (() -> Unit)?, done: () -> Unit) {
     val type = LocalType.current; val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { first.take() }
     val has = offered.orEmpty()
@@ -390,7 +409,43 @@ private fun ColumnScope.SubtitleChooser(nav: Nav, langs: List<String>, offered: 
                 if (has.size > 1) { val all = has.sortedBy { tr(it) }; nav.sheet = Sheet(tr("Translate from"), null, all.map { l -> tr(l) to { pickFrom(l) } }, chosen = all.indexOf(base)) }
             } else null))
     } }
-    Button(tr("Done"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }
+    Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
+        Button(tr("Done"), null, Look.Primary, Modifier.fillMaxWidth()) { done() }
+        if (alone != null) Button(tr("Save only the subtitles"), Icons.download, Look.Plain, Modifier.fillMaxWidth().border(1.dp, Ink.line, RoundedCornerShape(24.dp))) { alone() }
+    }
+}
+
+/**
+ * The languages of the sound to keep, in the download panel's place: the video's main one, every one, or those ticked, its source's ([has])
+ * saying so. A video that is [oneFile] comes with all of its own: that is said.
+ */
+@Composable
+private fun ColumnScope.SoundChooser(nav: Nav, sounds: List<String>, has: List<String>, oneFile: Boolean, source: String, change: (List<String>) -> Unit, done: () -> Unit) {
+    val type = LocalType.current; val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { first.take() }
+    val every = ALL_SOUNDS in sounds; val chosen = if (every) emptyList() else sounds
+    // Those chosen as it opened, and any added since, stay where they are when unticked.
+    val own = remember { mutableStateListOf<String>().apply { addAll(chosen) } }
+    val shown = own + has.filter { it !in own }.sortedBy { tr(it) }
+    Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Box(Modifier.size(36.dp).pressable(18.dp) { done() }.background(Ink.raised, CircleShape), Alignment.Center) { Icon(Icons.back, 16.dp, Ink.ivory) }
+        Txt(tr("Audio"), type.title.copy(fontSize = 20.sp, lineHeight = 25.sp))
+    }
+    Margins(40.dp, 40.dp) { val scroll = rememberScrollState(); Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = RING), Arrangement.spacedBy(12.dp)) {
+        // Above the lines: under them a television cut it off, and a remote has nothing there to go down to.
+        Txt(if (oneFile) tr("This video is one file: all the audio in it is downloaded, whatever is chosen here.") else tr("Where a video has none of the languages chosen, its main audio is downloaded. More languages make a larger download."), type.small, Modifier.padding(horizontal = 4.dp), 6)
+        MenuCard(listOf(
+            MenuRow(tr("As the video has it"), one = sounds.isEmpty(), focus = first) { change(emptyList()) },
+            MenuRow(tr("All languages"), one = every) { change(listOf(ALL_SOUNDS)) }))
+        MenuCard(shown.map { l ->
+            val on = l in chosen; val lacks = on && has.isNotEmpty() && l !in has
+            MenuRow(tr(l), tick = on, valueHue = if (lacks) Hue.amber else null, value = if (l in has) source else if (lacks) tr("Not in this video") else null) { change(if (on) chosen - l else chosen + l) }
+        } + MenuRow(tr("More languages"), Icons.plus, opens = true) {
+            val rest = languagesOf.keys.filter { it !in shown }.sortedBy { tr(it) }
+            nav.sheet = Sheet(tr("More languages"), null, rest.map { l -> tr(l) to { if (l !in own) own += l; change(chosen + l) } })
+        })
+    } }
+    Column(Modifier.padding(horizontal = 24.dp)) { Button(tr("Done"), null, Look.Primary, Modifier.fillMaxWidth()) { done() } }
 }
 
 /** Shows [sheet] and does [work] while it is open; closed, [work] is stopped and [after] done. */
@@ -400,11 +455,11 @@ private fun whileShown(nav: Nav, scope: CoroutineScope, sheet: Sheet, after: () 
     scope.launch { snapshotFlow { nav.sheet === sheet }.first { !it }; job.cancel(); after() }
 }
 
-/** How large [s] is to keep at [most]'s height: what its name says, else asked of its server; -1 where it can't be told (a torrent's link from the debrid service isn't asked for only for this). */
-suspend fun Store.streamBytes(s: Stream, most: Int): Long {
+/** How large [s] is to keep at [most]'s height, with the [sounds] chosen ([downloadSounds]): what its name says, else asked of its server; -1 where it can't be told (a torrent's link from the debrid service isn't asked for only for this). */
+suspend fun Store.streamBytes(s: Stream, most: Int, sounds: List<String> = downloadSounds(prefs)): Long {
     streamFace(s.name).bytes.takeIf { it > 0 }?.let { return it.toLong() }
     if (s.torrent || !s.url.startsWith("http")) return -1
-    return try { withTimeoutOrNull(25_000) { platform.keptSize(s, most) } ?: -1 } catch (e: CancellationException) { throw e } catch (_: Throwable) { -1 }
+    return try { withTimeoutOrNull(25_000) { platform.keptSize(s, most) { kind, l -> kind == "AUDIO" && wantsSound(sounds, l) } } ?: -1 } catch (e: CancellationException) { throw e } catch (_: Throwable) { -1 }
 }
 
 /**

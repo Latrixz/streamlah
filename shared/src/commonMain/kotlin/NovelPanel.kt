@@ -50,8 +50,8 @@ internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean
                             if (side) item("wide", SettingRow) { Dial(tr("Column width"), listOf(480, 560, 680, 800, 960, 1200), p.bookWide, { "$it" }, lead = tile(Icons.full, Hue.slate)) { x -> store.setPrefs { it.copy(bookWide = x) } } }
                             bookMargins(store, side, ::tile)
                             // Paper and letters as what they look like: "Aa" in each.
-                            item("paper", SettingRow) { PictureTiles(tr("Paper"), Paper.entries, p.paper, { it.label }, lead = tile(Icons.paper, Hue.amber), height = 44.dp, picture = { x, _ -> LettersPicture(Color(x.ground), Color(x.ink), p.bookSerif) }) { x -> store.setPrefs { it.copy(paper = x) } } }
-                            item("letters", SettingRow) { PictureTiles(tr("Letters"), listOf(true, false), p.bookSerif, { if (it) Letters.Serif.label else Letters.Plain.label }, lead = tile(Icons.book, Hue.violet), height = 36.dp, picture = { x, _ -> LettersPicture(Ink.base, Ink.ivory, x) }) { x -> store.setPrefs { it.copy(bookSerif = x) } } }
+                            item("paper", SettingRow) { PictureTiles(tr("Paper"), Paper.entries, p.paper, { it.label }, lead = tile(Icons.paper, Hue.amber), height = 44.dp, picture = { x, _ -> LettersPicture(Color(x.ground), Color(x.ink), bookFamily(p.bookLetters)) }) { x -> store.setPrefs { it.copy(paper = x) } } }
+                            bookLetters(store, ::tile)
                             item("tint", SettingRow) { Swatches(tr("Tint"), PageTint.entries, p.bookTint, { it.label }, { if (it == PageTint.None) null else Color(it.colour) }, note = tr("A colour over the pages, as a night light"), lead = tile(Icons.sparkle, Hue.amber)) { x -> store.setPrefs { it.copy(bookTint = x) } } }
                             if (p.bookTint != PageTint.None) item("strength", SettingRow) { NumberDial(tr("Tint strength"), p.bookTintStrength, 10..80, 10) { v -> store.setPrefs { it.copy(bookTintStrength = v) } } }
                         }
@@ -123,11 +123,11 @@ internal fun LazyListScope.bookGap(store: Store, lead: @Composable () -> Unit) =
     item("book gap", SettingRow) { NumberDial(tr("Paragraph spacing"), store.prefs.bookGap, BOOK_GAPS, 1, { MangaParts.number(it / 10.0) }, lead = lead, track = true) { v -> store.setPrefs { it.copy(ambience = it.ambience.copy(gap = v)) } } }
 
 /**
- * Novels' margins, in the reader's panel and in Settings: the room left and right of the words (0 to 48) and above and below them (0 to 80), each
+ * Novels' margins, in the reader's panel and in Settings: the room left and right of the words and above and below them (0 to [BOOK_MARGIN_MOST]), each
  * a number dragged along its track or stepped with its arrows (left and right on a remote), and a line that puts both back as they were.
  */
 internal fun LazyListScope.bookMargins(store: Store, wide: Boolean, tile: (androidx.compose.ui.graphics.vector.ImageVector, Color) -> @Composable () -> Unit) {
-    item("book sides", SettingRow) { NumberDial(tr("Side margins"), store.prefs.bookSidesOf(wide), 0..48, 2, { "$it" }, lead = tile(Icons.fit, Hue.slate), track = true) { v -> store.setPrefs { it.copy(bookSides = v) } } }
-    item("book ends", SettingRow) { NumberDial(tr("Top and bottom margins"), store.prefs.bookEnds, 0..80, 4, { "$it" }, lead = tile(Icons.fit, Hue.teal), track = true) { v -> store.setPrefs { it.copy(bookEnds = v) } } }
+    item("book sides", SettingRow) { NumberDial(tr("Side margins"), store.prefs.bookSidesOf(wide), 0..BOOK_MARGIN_MOST, 2, { "$it" }, lead = tile(Icons.fit, Hue.slate), track = true) { v -> store.setPrefs { it.copy(bookSides = v) } } }
+    item("book ends", SettingRow) { NumberDial(tr("Top and bottom margins"), store.prefs.bookEnds, 0..BOOK_MARGIN_MOST, 4, { "$it" }, lead = tile(Icons.fit, Hue.teal), track = true) { v -> store.setPrefs { it.copy(bookEnds = v) } } }
     item("book margins back", SettingRow) { Pick(tr("Reset margins"), false, opens = false, lead = tile(Icons.refresh, Hue.slate)) { store.setPrefs { it.copy(bookSides = -1, bookEnds = 0) } } }
 }

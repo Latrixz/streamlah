@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 fun titleCode(raw: String?): String? = packCode(raw?.trim()?.let { t -> val i = t.indexOf("/title/", ignoreCase = true); if (i >= 0) t.drop(i + 7).substringBefore('#') else t })
 
 /** Whether [t] can be sent by link: not a channel, a file or an address of the person's own, nor anything in a private space. */
-fun shareable(store: Store, t: Title) = store.space == null && t.name.isNotBlank() && t.type != "Live" && t.source != DIRECT && t.source != LIVE && t.source != TRAILER
+fun shareable(store: Store, t: Title) = store.space == null && t.name.isNotBlank() && t.type != "Live" && t.source != DIRECT && !t.ownBook && t.source != LIVE && t.source != TRAILER
 
 /** Where an add-on's posters may be sent from: elsewhere their address may carry the person's own key (a rating-poster service's). */
 private val openPosters = setOf("image.tmdb.org", "images.metahub.space", "live.metahub.space", "s4.anilist.co", "media.kitsu.io", "media.kitsu.app", "cdn.myanimelist.net", "m.media-amazon.com")
@@ -58,7 +58,7 @@ fun Store.linkedHere(l: TitleLink): Title? {
     if (l.url.isEmpty()) return null
     if (l.source == TMDB || l.source == ANILIST) return l.title()
     if (l.byId) return byIdHere(l.media()).firstOrNull()?.let { l.title(it.url, it.source) }
-    if (l.site != null) return saved.servers.firstOrNull { it.kind == ServerKind.Website && it.address.trimEnd('/') == l.site.trimEnd('/') }?.let { l.title(on = it.sourceId) }
+    if (l.site != null) return servers.firstOrNull { it.kind == ServerKind.Website && it.address.trimEnd('/') == l.site.trimEnd('/') }?.let { l.title(on = it.sourceId) }
     // Two extensions may each have a source of that name: the one it was sent from first.
     val named = sources.filter { it.addon == null && it.server == null && it.name == l.source }
     val s = named.firstOrNull { s -> l.plugin != null && saved.installed.any { it.key == s.plugin && it.info.internalName == l.plugin } } ?: named.firstOrNull() ?: return null

@@ -33,6 +33,18 @@ class FastestTest {
         assertEquals(listOf(2), racers(listOf(s("X Hindi"), s("Y English"), s("Z Hindi")), 0, emptySet(), RaceFor(0, sound = listOf("Hindi"))), "the language chosen for the sound")
         assertEquals(emptyList(), racers(listOf(s("RD+ A"), s("B")), 0, emptySet(), RaceFor(0, wanted = Wanted("RD+", ""))), "the person's own first")
     }
+    /** A 4K remux takes longer to open than a 1080p: where it was asked for, or picked before, none smaller takes over (a user: it "skips back to some plain 1080p"). */
+    @Test fun noneSmallerThanAskedFor() {
+        val l = listOf(s("Remux HDR 60 GB", 2160), s("Plain", 1080), s("Unsaid", 0), s("Web 15 GB", 2160))
+        assertEquals(listOf(3), racers(l, 0, emptySet(), RaceFor(2160, set = true)), "Start videos with 4K")
+        assertEquals(emptyList(), racers(l, 0, emptySet(), RaceFor(1080)), "picked by hand before, larger than the app begins with")
+        assertEquals(listOf(1, 2, 3), racers(l, 0, emptySet(), RaceFor(0)), "left to the app: the soonest")
+        val hd = listOf(s("A"), s("B", 720), s("C", 0), s("D"))
+        assertEquals(listOf(2, 3), racers(hd, 0, emptySet(), RaceFor(1080, set = true)))
+        assertEquals(listOf(1, 2, 3), racers(hd, 0, emptySet(), RaceFor(1080)))
+        fun by(size: FileSize) = racers(listOf(s("A 20 GB"), s("B 4 GB"), s("C 30 GB"), s("D")), 0, emptySet(), RaceFor(1080, wanted = Wanted("", "", size = size)))
+        assertEquals(listOf(2), by(FileSize.Largest)); assertEquals(listOf(1), by(FileSize.Smallest)); assertEquals(listOf(1, 2, 3), by(FileSize.Auto))
+    }
     /** An extension's own proxy gives all its servers one address: told apart by name, so one that fails takes none of the others with it. */
     @Test fun behindOneProxy() {
         val l = listOf(local("SweetFox • Cinezo"), local("SweetFox • Cinezo", 720), local("Vidrock • Lyra"), s("Else"))

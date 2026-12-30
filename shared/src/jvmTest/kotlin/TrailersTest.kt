@@ -29,6 +29,8 @@ class TrailersTest {
         override fun selectSubtitle(id: String?) {}; override fun selectAudio(id: String) {}; override fun selectHeight(height: Int) {}; override fun changeSpeed(to: Float) {}; override fun delaySubtitles(ms: Long) {}; override fun look(prefs: Prefs) {}
     }
     private var scenes = false
+    /** What Cinemeta says, by "series/tt….json". */
+    private val cinemeta = HashMap<String, String>()
     /** YouTube plays the Hindi ones on its own page alone; the pages opened. */
     private var closed = false; private val opened = ArrayList<String>()
     /** Those YouTube's player may show in the app; and that player, as the app drives it. */
@@ -51,7 +53,7 @@ class TrailersTest {
             override suspend fun tubePlayer(url: String, headers: Map<String, String>): TubePlayer = Shown(headers, url).also { tube = it }
             override suspend fun read(name: String): String? = files[name]
             override suspend fun write(name: String, text: String) { files[name] = text }
-            override suspend fun fetch(url: String): String { asked += url; throw java.io.IOException("HTTP 404") }
+            override suspend fun fetch(url: String): String { asked += url; return cinemeta[url.substringAfter("/meta/", "")] ?: throw java.io.IOException("HTTP 404") }
             override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
                 asked += url + " " + body.orEmpty()
                 if ("/oembed?" in url) return Answer(if (embeds.any { it in url }) 200 else 401, ByteArray(0))
@@ -328,6 +330,19 @@ class TrailersTest {
         // Nothing named anywhere: what YouTube finds for its name.
         val show = Title("Queen of Tears", "w", "Nowhere/Nowhere", type = "TvSeries", year = 2024)
         assertEquals("yt:qgN3YCu8NmU", store.trailer(show, Details(show, null, null, emptyList(), null, null, listOf(Episode(null, 1, 1, "e1", null, null, null)), emptyList())).data)
+        // Cinemeta, asked for a show as a film, tells of TMDB's film of the same number (genome, Discord): not that one's; the same name's is.
+        fun told(name: String) = """{"meta":{"name":"$name","trailerStreams":[{"title":"$name","ytId":"dQw4w9WgXcQ"}]}}"""
+        val numbered = show.copy(url = "x"); val its = Details(numbered, null, null, emptyList(), null, null, listOf(Episode(null, 1, 1, "e1", null, null, null)), emptyList(), ids = mapOf("imdb" to "tt0000003"))
+        cinemeta["movie/tt0000003.json"] = told("Scottish Mussel")
+        assertEquals("yt:qgN3YCu8NmU", store.trailer(numbered, its).data)
+        // Nor where Cinemeta has no episodes of it yet, and it could be a film.
+        val fresh = numbered.copy(url = "y"); val bare = Details(fresh, null, null, emptyList(), null, "y", emptyList(), emptyList(), ids = mapOf("imdb" to "tt0000003", "tmdb" to "346145"))
+        assertEquals("yt:qgN3YCu8NmU", store.trailer(fresh, bare).data)
+        cinemeta["movie/tt0000003.json"] = told("Queen of Tears")
+        assertEquals("yt:dQw4w9WgXcQ", store.trailer(fresh, bare).data)
+        assertEquals("yt:dQw4w9WgXcQ", store.trailer(numbered, its).data)
+        cinemeta["series/tt0000003.json"] = told("Another of its names")
+        assertEquals("yt:dQw4w9WgXcQ", store.trailer(numbered, its).data)
         // Nothing at all.
         val none = Title("Hidden Love", "z", "Nowhere/Nowhere", type = "TvSeries")
         val nothing = store.trailer(none, null)

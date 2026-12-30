@@ -196,7 +196,7 @@ private fun MediaTab(m: Media, on: Boolean, looked: Boolean, hidden: Boolean, ed
             alpha = p.coerceIn(0f, 1f); scaleX = .7f + .3f * p; scaleY = scaleX; rotationZ = tilt * (1f - p); translationY = (1f - p) * 16.dp.toPx()
         }.pointerInput(Unit) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Enter) onLook() } } }
             .pressable(12.dp, onFocus = onLook, onClick = onClick).height(70.dp)
-            .then(if (on) Modifier.background(Ink.raised, round).border(1.dp, Ink.line, round) else if (looked) Modifier.background(Ink.raised.copy(alpha = .45f), round) else Modifier)
+            .then(if (on) Modifier.background(Ink.raised, round).border(1.dp, Ink.line, round) else if (looked) Modifier.background(Ink.raisedAt(.45f), round) else Modifier)
             .padding(horizontal = 2.dp),
         Arrangement.Center, Alignment.CenterHorizontally,
     ) {

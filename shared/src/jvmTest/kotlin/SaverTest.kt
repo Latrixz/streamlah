@@ -18,17 +18,32 @@ class SaverTest {
     )
     @Volatile private var cut = 0
     private val busy = java.util.concurrent.atomic.AtomicInteger(); private val refusals = java.util.concurrent.atomic.AtomicInteger()
+    private val mostBusy = java.util.concurrent.atomic.AtomicInteger(); private val turns = java.util.concurrent.atomic.AtomicInteger(); @Volatile private var slow = 8L
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = java.util.concurrent.Executors.newCachedThreadPool()
         createContext("/") { x ->
             val path = x.requestURI.path; val range = x.requestHeaders.getFirst("Range"); asked += path + (range?.let { " $it" } ?: "")
             val t = texts[path]
             // A site that limits how fast it is read: more than two pieces at once, it says too many.
-            if (path.startsWith("/r/") && path.endsWith(".ts")) {
+            if ((path.startsWith("/r/") || path.startsWith("/q/")) && path.endsWith(".ts")) {
                 val n = busy.incrementAndGet(); try {
-                    if (n > 2) { refusals.incrementAndGet(); x.sendResponseHeaders(429, -1) }
+                    if (n > 2) { refusals.incrementAndGet(); x.sendResponseHeaders(if (path.startsWith("/q/")) 403 else 429, -1) }
                     else { Thread.sleep(40); val b = ("G" + path).toByteArray(); x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.write(b) }
                 } finally { busy.decrementAndGet() }
+            }
+            // Sites with files of several connections: /f/ok any; /f/one refuses a second one at once; /f/whole knows no parts; /f/some refuses every third.
+            else if (path.startsWith("/f/")) {
+                val n = busy.incrementAndGet(); mostBusy.accumulateAndGet(n, ::maxOf)
+                try {
+                    val no = path == "/f/one" && n > 1 || path == "/f/some" && turns.incrementAndGet() % 3 == 0 || path == "/f/late" && turns.incrementAndGet() <= 2
+                    if (no) { refusals.incrementAndGet(); x.sendResponseHeaders(403, -1) } else {
+                        val r = range.takeIf { path != "/f/whole" }?.removePrefix("bytes=")?.split('-')
+                        val from = r?.get(0)?.toInt() ?: 0; val to = r?.get(1)?.toIntOrNull() ?: (bytes.size - 1)
+                        if (r != null) x.responseHeaders.set("Content-Range", "bytes $from-$to/${bytes.size}")
+                        x.sendResponseHeaders(if (r != null) 206 else 200, (to - from + 1).toLong())
+                        var at = from; while (at <= to) { val k = minOf(4_000, to - at + 1); x.responseBody.write(bytes, at, k); x.responseBody.flush(); at += k; Thread.sleep(slow) }
+                    }
+                } catch (_: java.io.IOException) {} finally { busy.decrementAndGet() }
             }
             else if (path == "/gone.mp4") x.sendResponseHeaders(403, -1)
             else if (path == "/page") { x.responseHeaders.set("Content-Type", "text/html"); val b = "<html>".toByteArray(); x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.write(b) }
@@ -62,13 +77,29 @@ class SaverTest {
         assertEquals("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n\n00:00:05.000 --> 00:00:06.000\nAgain\n\n", File(dir, "A show S01E02.en.vtt").readText())
         asked.clear(); assertEquals(f, get("/j.m3u8", true)); assertEquals(emptyList(), asked.toList())
     }
+    /** A list's sounds beside its picture: the main one, those of the languages wanted, or every one, two of one language too; one inside the picture stays named. */
+    @Test fun soundsWanted() = runBlocking {
+        fun media(name: String, lang: String, url: String?, on: Boolean = false) = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"$name\",LANGUAGE=\"$lang\",DEFAULT=${if (on) "YES" else "NO"}" + (url?.let { ",URI=\"$it\"" } ?: "") + "\n"
+        val end = "#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO=\"a\"\nv.m3u8\n"
+        val apart = "#EXTM3U\n" + media("Korean", "ko", "ko.m3u8", true) + media("English", "en", "en.m3u8") + media("English commentary", "en", "en2.m3u8") + media("Hindi", "hi", "hi.m3u8") + end
+        val within = "#EXTM3U\n" + media("Korean", "ko", null, true) + media("English", "en", "en.m3u8") + end
+        suspend fun kept(top: String, vararg l: String): List<String> {
+            val p = hlsPlan("http://x/m", 0, { t, s -> t == "AUDIO" && wantsSound(l.toList(), s) }, { _, u -> "http://x/$u" }) { u -> u to if (u.endsWith("/m")) top else "#EXTM3U\n#EXTINF:4,\n${u.substringAfterLast('/')}.ts\n#EXT-X-ENDLIST\n" }
+            assertEquals(p.todo.size, p.writes.size - 1)
+            return p.writes.getValue("index.m3u8").lines().filter { "TYPE=AUDIO" in it }.map { attributes(it).getValue("NAME") }
+        }
+        assertEquals(listOf("Korean"), kept(apart)); assertEquals(listOf("Korean"), kept(apart, "Tamil"))
+        assertEquals(listOf("English", "Hindi"), kept(apart, "Hindi", "English"))
+        assertEquals(listOf("Korean", "English", "English commentary", "Hindi"), kept(apart, ALL_SOUNDS))
+        assertEquals(listOf("Korean"), kept(within)); assertEquals(listOf("Korean", "English"), kept(within, "English")); assertEquals(listOf("Korean", "English"), kept(within, ALL_SOUNDS))
+    }
     /** Many parts at once, as the person may choose: where the site says too many (429), it is all kept still. */
     @Test fun slowsWhereTooFast() {
         texts["/r.m3u8"] = "#EXTM3U\n" + (1..30).joinToString("") { "#EXTINF:4,\nr/$it.ts\n" } + "#EXT-X-ENDLIST\n"
         val f = get("/r.m3u8", true, parts = 8)
         assertEquals("A show S01E02.ts", f.name); assertEquals((1..30).joinToString("") { "G/r/$it.ts" }, f.readText())
         assertTrue(refusals.get() > 0)
-        assertEquals(2, downloadParts(0, true)); assertEquals(4, downloadParts(0, false)); assertEquals(16, downloadParts(16, true))
+        assertEquals(4, downloadParts(0, true)); assertEquals(8, downloadParts(0, false)); assertEquals(16, downloadParts(16, true))
     }
     /** Each time a site says too fast, one fewer at once, never fewer than one. */
     @Test fun gateSlows() = runBlocking {
@@ -125,6 +156,59 @@ class SaverTest {
         assertEquals(-1, savePiece("https://cdn.example.com/x.mp4"))
         assertEquals(10L shl 20, savePiece("https://rr3---sn-x.googlevideo.com/videoplayback?itag=137"))
     }
+    private fun inSpans(path: String, parts: Int = 4) = runBlocking { spanned(path, parts) }
+    private suspend fun spanned(path: String, parts: Int) = withTimeout(40_000) { Saver(OkHttpClient()) { null }.apply { spanOf = { _, _ -> 30_000 }; helpWait = 50 }.save("$base$path", false, emptyMap(), dir, "A film", 0, parts, { _, _ -> false }) { b, t, p -> assertTrue(p in 0f..1f && b <= t) } }
+    /** One long file over several connections at once, whole and in order; nothing of the work left beside it. */
+    @Test fun fileInParts() {
+        assertContentEquals(bytes, inSpans("/f/ok").readBytes()); assertTrue(mostBusy.get() in 3..4, "${mostBusy.get()}")
+        assertEquals(listOf("A film.mp4"), dir.list()!!.toList())
+    }
+    /** A site that refuses a second connection: the first goes on, asked for once, and it comes whole. */
+    @Test fun oneWhereRefused() { assertContentEquals(bytes, inSpans("/f/one").readBytes()); assertTrue(refusals.get() > 0); assertEquals(1, asked.count { it == "/f/one" }) }
+    /** A site that sends a file only from its start: one connection, nothing begun again. */
+    @Test fun oneWhereWhole() { assertContentEquals(bytes, inSpans("/f/whole").readBytes()); assertEquals(1, asked.count { it == "/f/whole" }) }
+    /** As many as can be chosen, on a site that allows one. */
+    @Test fun manyRefused() { assertContentEquals(bytes, inSpans("/f/one", 32).readBytes()); assertEquals(1, asked.count { it == "/f/one" }) }
+    /** One that refuses now and then, whichever it is. */
+    @Test fun someRefused() { turns.set(0); assertContentEquals(bytes, inSpans("/f/some").readBytes()); assertTrue(refusals.get() > 0) }
+    /** Refused at first, twice: asked again, and it comes. */
+    @Test fun refusedAtFirst() { turns.set(0); assertContentEquals(bytes, inSpans("/f/late").readBytes()); assertEquals(2, refusals.get()) }
+    /** One connection chosen is one. */
+    @Test fun oneChosen() { assertContentEquals(bytes, inSpans("/f/ok", 1).readBytes()); assertEquals(1, mostBusy.get()) }
+    /** Paused in the middle, it goes on with what is missing, over several or over one. */
+    @Test fun partsGoOn() { for (then in listOf(4, 1)) {
+        dir.deleteRecursively(); asked.clear(); slow = 30
+        runBlocking { val job = launch(Dispatchers.Default) { spanned("/f/ok", 4) }; delay(700); job.cancelAndJoin() }
+        val left = FileSpans.read(File(dir, "spans").readText()) { 30_000 }!!; assertTrue(left.got in 1 until bytes.size, "${left.got}")
+        while (busy.get() > 0) Thread.sleep(20)
+        slow = 0; assertContentEquals(bytes, inSpans("/f/ok", then).readBytes(), "$then")
+    } }
+    /** A list's piece refused (403) while several are asked for: fewer at once, and it is all kept. */
+    @Test fun listRefused() {
+        texts["/q.m3u8"] = "#EXTM3U\n" + (1..12).joinToString("") { "#EXTINF:4,\nq/$it.ts\n" } + "#EXT-X-ENDLIST\n"
+        assertEquals((1..12).joinToString("") { "G/q/$it.ts" }, get("/q.m3u8", true, parts = 6).readText()); assertTrue(refusals.get() > 0)
+    }
+    /** Who fetches what: given out in order, taken over by the first where nobody has it, the longest shared at the end. */
+    @Test fun spans() {
+        val s = FileSpans(10, 100, 30)
+        assertEquals(Stretch(10, 40), s.take(0)); assertEquals(Stretch(40, 70), s.take(1))
+        s.give(1); assertEquals(50, s.reach(0, 50, true)); s.wrote(0, 50); assertEquals(60, s.got); assertEquals(Stretch(60, 70), s.of(0))
+        assertEquals(10, s.reach(0, 50, false)); assertEquals(Stretch(70, 100), s.take(1)); s.proven(); s.wrote(0, 10); assertEquals(0, s.reach(0, 5, true)); s.give(0)
+        s.wrote(1, 10); assertEquals("100\n80-100", s.kept()); assertEquals(80, FileSpans.read(s.kept()) { 30 }!!.got)
+        assertNull(FileSpans.read("", { 1 })); s.wrote(1, 20); assertTrue(s.done)
+        val big = FileSpans(0, 64L shl 20, 64L shl 20); big.take(0); assertNull(big.take(1)); big.proven(); assertEquals(Stretch(32L shl 20, 64L shl 20), big.take(1)); assertEquals(32L shl 20, big.of(0)!!.to)
+        assertEquals(16L shl 20, FileSpans.pieceFor(1 shl 20, 16)); assertEquals(128L shl 20, FileSpans.pieceFor(60L shl 30, 4)); assertEquals(32L shl 20, FileSpans.pieceFor(60L shl 30, 16))
+    }
+    /** Live: FASTFILE=<a file's address> kept for 12 s over one connection, then over four; how fast each is. */
+    @Test fun fastLive() = runBlocking<Unit> {
+        val url = System.getenv("FASTFILE") ?: return@runBlocking
+        val agent = mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36")
+        for (n in listOf(1, 4, 1, 4)) {
+            dir.deleteRecursively(); var got = 0L; val t = System.currentTimeMillis()
+            val e = runCatching { withTimeoutOrNull(12_000) { Saver(OkHttpClient()) { null }.save(url, false, agent, dir, "A film", 0, n, { _, _ -> false }) { b, _, _ -> got = b } } }.exceptionOrNull()
+            println("FASTFILE $n: ${got * 10 / (System.currentTimeMillis() - t).coerceAtLeast(1) / 10_000.0} MB/s ${e?.message.orEmpty()}")
+        }
+    }
     @Test fun sizes() { val v = variants(texts.getValue("/m.m3u8")); assertEquals(1080, fit(v, 0)!!.height); assertEquals(720, fit(v, 720)!!.height); assertEquals(720, fit(v, 480)!!.height); assertEquals(1080, fit(v, 1000)!!.height) }
     @Test fun stops() = runBlocking<Unit> {
         val job = launch(Dispatchers.Default) { try { Saver(OkHttpClient()) { null }.save("$base/movie.mp4", false, emptyMap(), dir, "A film", 0, 2, { _, _ -> false }) { _, _, _ -> } } catch (e: CancellationException) { throw e } }
@@ -142,9 +226,9 @@ class SaverTest {
     /** What a list has to choose from: each height, or one 0 where it is one picture's own pieces. */
     @Test fun heightsInside(): Unit = runBlocking {
         val saver = Saver(OkHttpClient()) { null }
-        assertEquals(listOf(1080, 720), saver.heights("$base/m.m3u8", emptyMap()))
-        assertEquals(listOf(0), saver.heights("$base/lo.m3u8", emptyMap()))
-        assertFailsWith<SaveError> { saver.heights("$base/gone.mp4", emptyMap()) }
+        assertEquals(listOf(1080, 720), saver.inside("$base/m.m3u8", emptyMap()).heights); assertEquals(listOf("ko", "en"), saver.inside("$base/m.m3u8", emptyMap()).sounds)
+        assertEquals(listOf(0), saver.inside("$base/lo.m3u8", emptyMap()).heights)
+        assertFailsWith<SaveError> { saver.inside("$base/gone.mp4", emptyMap()).heights }
         assertEquals(listOf(1080, 1080, 720, 720), listOf(0, 1080, 720, 480).map { fitHeight(listOf(1080, 720), it) })
         assertEquals(listOf(0, 0, 0, 0), listOf(0, 1080, 720, 480).map { fitHeight(listOf(0), it) })
     }

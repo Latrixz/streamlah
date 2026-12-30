@@ -488,6 +488,7 @@ internal fun LibraryNothing(nav: Nav, kind: Media?) {
         }, popular) {
             Ivory(tr("Find something"), Icons.search, Modifier.focusRequester(nav.entry)) { findSomething(nav) }
             Button(tr("Import a list")) { store.pickText { store.importList(null, it, kind?.takeIf { k -> k == Media.Manga || k == Media.Novels }) } }
+            if ((kind == null || kind == Media.Novels) && store.ownBooks.can) Button(tr("Import EPUB books")) { importBooks(store) }
         }
         if (popular.isNotEmpty()) PlusRow(nav, tr("Popular now"), tr("My list"), popular, { findSomething(nav) }) { store.toggleSaved(it) }
     }
@@ -524,7 +525,7 @@ private fun PlusRow(nav: Nav, name: String, into: String, titles: List<Title>, s
     Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(Modifier.mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge, vertical = if (wide) 6.dp else 0.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         items(titles.take(20), key = { it.key }) { t ->
             Column(Modifier.width(w).pressable(r, onLong = if (tv) ({ nav.push(Screen.DetailsOf(t)) }) else null) { if (tv) put(t) else nav.push(Screen.DetailsOf(t)) }) {
-                Box { Poster(t, w, w * 1.5f, radius = r)
+                Box { WholePoster(t, w, w * 1.5f, r)
                     Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).then(if (tv) Modifier else Modifier.pressable(17.dp) { put(t) }).semantics { contentDescription = tr("Add to {1}", into) }.size(34.dp).background(Color.Black.copy(alpha = .66f), CircleShape), Alignment.Center) { Icon(Icons.plus, 16.dp, Color.White) } }
                 Txt(t.name, type.small.copy(color = Ink.ivory), Modifier.padding(top = 8.dp), 1)
                 t.year?.let { Txt(it.toString(), type.small, Modifier.padding(top = 1.dp)) }
