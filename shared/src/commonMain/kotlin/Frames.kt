@@ -11,10 +11,10 @@ private val framesJson = Json { ignoreUnknownKeys = true }
 // The frames are drawn in FrameArt.kt.
 
 enum class Rarity(val word: String) { Common("Common"), Epic("Epic"), Legendary("Legendary"), Mythic("Mythic"), Team("Team"); val label get() = tr(word) }
-enum class FrameGroup(val word: String) { Ranks("Ranks"), Seasons("Seasons"), Deeds("Things you do"), Supporters("Supporters"), Pictures("Moving pictures"), Team("Streamlah team"); val label get() = tr(word) }
+enum class FrameGroup(val word: String) { Ranks("Ranks"), Listening("Listening"), Seasons("Seasons"), Deeds("Things you do"), Supporters("Supporters"), Pictures("Moving pictures"), Team("Streamlah team"); val label get() = tr(word) }
 
 /** What a frame counts. */
-enum class Measure { Hours, Days, Nights, Sources, Hosted, Finished, Friends, Tips, Christmases, Season, DayOne, Team }
+enum class Measure { Hours, Heard, Days, Nights, Sources, Hosted, Finished, Friends, Tips, Christmases, Season, DayOne, Team }
 
 /** A season: the days of a year it is on, by the day of the year's own calendar (local dates, as epoch days). */
 enum class Season(val id: String, val word: String) {
@@ -90,6 +90,7 @@ class FrameKind(val id: String, val word: String, val group: FrameGroup, val rar
     /** How it is got, said. */
     val how: String get() = when (measure) {
         Measure.Hours -> tr("Watch {1} hours", groupedNumber(need))
+        Measure.Heard -> tr("Listen for {1} hours", groupedNumber(need))
         Measure.Days -> tr("Watch something on {1} different days", need)
         Measure.Nights -> tr("Watch after 2 am on {1} nights", need)
         Measure.Sources -> tr("Watch from {1} sources", need)
@@ -112,11 +113,15 @@ fun groupedNumber(n: Int) = n.toString().reversed().chunked(3).joinToString(",")
 private fun hours(id: String, word: String, r: Rarity, n: Int) = FrameKind(id, word, FrameGroup.Ranks, r, Measure.Hours, n)
 private fun season(s: Season, r: Rarity = Rarity.Epic) = FrameKind(s.id, s.word, FrameGroup.Seasons, r, Measure.Season, season = s)
 
+private fun heard(id: String, word: String, r: Rarity, n: Int) = FrameKind(id, word, FrameGroup.Listening, r, Measure.Heard, n)
+
 /** Every frame and moving picture, in the order they are shown. */
 val frameKinds: List<FrameKind> = listOf(
     hours("bronze", "Bronze", Rarity.Common, 10), hours("silver", "Silver", Rarity.Common, 50), hours("gold", "Gold", Rarity.Epic, 200),
     hours("platinum", "Platinum", Rarity.Epic, 500), hours("diamond", "Diamond", Rarity.Legendary, 1000), hours("mythic", "Mythic", Rarity.Mythic, 3000),
     hours("legend", "Legend", Rarity.Mythic, 5000),
+    // By music, radio and audiobooks heard; the ranks are of time watched alone, so music left on overnight gets none.
+    heard("vinyl", "Vinyl", Rarity.Common, 10), heard("headphones", "Headphones", Rarity.Common, 50), heard("equaliser", "Equaliser", Rarity.Epic, 200), heard("goldrecord", "Gold record", Rarity.Legendary, 1000),
     season(Season.Lunar), season(Season.Raya), season(Season.Songkran, Rarity.Common), season(Season.Sakura, Rarity.Common), season(Season.Moon),
     season(Season.Deepavali), season(Season.Halloween), season(Season.Christmas),
     FrameKind("frostbound", "Frostbound", FrameGroup.Seasons, Rarity.Legendary, Measure.Christmases, 3),
@@ -212,9 +217,11 @@ data class FrameFacts(val hours: Int = 0, val days: Int = 0, val nights: Int = 0
     /** The team frame the server's list gives this profile ("founder", "moderator"), if any. */
     val team: String? = null,
     /** Frames the owner gave this profile by hand (a season's out of its season, say): got as if done. Never a team frame. */
-    val given: Set<String> = emptySet()) {
+    val given: Set<String> = emptySet(),
+    /** Hours listened (music, radio, audiobooks). */
+    val heard: Int = 0) {
     fun count(k: FrameKind): Int = when (k.measure) {
-        Measure.Hours -> hours; Measure.Days -> days; Measure.Nights -> nights; Measure.Sources -> sources; Measure.Hosted -> hosted
+        Measure.Hours -> hours; Measure.Heard -> heard; Measure.Days -> days; Measure.Nights -> nights; Measure.Sources -> sources; Measure.Hosted -> hosted
         Measure.Finished -> finished; Measure.Friends -> friends; Measure.Tips -> tips
         Measure.Christmases -> seasons.count { it.startsWith(Season.Christmas.id + "-") }
         Measure.Season -> if (seasons.any { it.startsWith(k.season!!.id + "-") }) 1 else 0
@@ -237,10 +244,10 @@ fun seasonHeld(mark: String, today: Int): Boolean {
 }
 
 /** A profile's facts from all its devices' tallies, the time counted, and its friends; with [today], only the seasons that could be got by it. */
-fun factsOf(tallies: Collection<FrameTally>, watchedMs: Long, friends: Int, team: String? = null, given: Set<String> = emptySet(), today: Int? = null): FrameFacts {
+fun factsOf(tallies: Collection<FrameTally>, watchedMs: Long, friends: Int, team: String? = null, given: Set<String> = emptySet(), today: Int? = null, listenedMs: Long = 0): FrameFacts {
     val t = tallies.fold(FrameTally()) { a, b -> a + b }
     val seasons = if (today == null) t.seasons else t.seasons.filter { seasonHeld(it, today) }.toSet()
-    return FrameFacts(((watchedMs + t.baseMs) / 3_600_000L).toInt(), t.days.size, t.nights.size, t.sources.size, t.hosted.size, t.finished.size, friends, t.tips, seasons, t.dayOne, team, given)
+    return FrameFacts(((watchedMs + t.baseMs) / 3_600_000L).toInt(), t.days.size, t.nights.size, t.sources.size, t.hosted.size, t.finished.size, friends, t.tips, seasons, t.dayOne, team, given, (listenedMs / 3_600_000L).toInt())
 }
 
 /** What the history already says a profile did, read once on each device when frames came: days and nights it watched, sources, finished shows, and about how long. */

@@ -29,7 +29,8 @@ enum class Kindof(val word: String) { Films("Films"), Series("Series"), Anime("A
 /** What is being watched, as a tracker knows it. [ids]: imdb, tmdb, mal, anilist, simkl, mangabaka. */
 @Serializable data class Watch(val title: String, val film: Boolean, val anime: Boolean, val year: Int?, val season: Int?, val number: Int?, val ids: Map<String, String>,
     /** Read, not watched: [number] is the chapter. AniList, MyAnimeList and MangaBaka only. */ val manga: Boolean = false,
-    /** Of what is read, a novel: MangaBaka only. */ val novel: Boolean = false) {
+    /** Of what is read, a novel: MangaBaka only. */ val novel: Boolean = false,
+    /** A whole show marked watched: every episode it has, by season. Trakt and Simkl count each by itself; the others go by [number], the last. */ val all: Map<Int, List<Int>> = emptyMap()) {
     /** Sources list anime as series, too: an anime list's number tells. */
     val kind get() = if (anime || "mal" in ids || "anilist" in ids) Kindof.Anime else if (film) Kindof.Films else Kindof.Series
 }
@@ -66,6 +67,16 @@ internal fun trackerSecrets(profile: String) = listOf("trackers-$profile", "trac
 /** Each by itself: one this version doesn't know leaves the others. */
 internal fun loginsOf(text: String?): Map<Tracker, Login> = (text?.let { runCatching { lax.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: return emptyMap()).entries
     .mapNotNull { (k, v) -> Tracker.entries.firstOrNull { it.name == k }?.let { t -> runCatching { t to lax.decodeFromJsonElement(Login.serializer(), v) }.getOrNull() } }.toMap()
+
+/**
+ * Whether AniList says the sign-in itself is no good: "Invalid token" with a 400, or "Unauthorized." with a 401, in its own words.
+ * A 403 isn't that: it is given while AniList is closed for a time or its guard turns a network away, and the sign-in is good after.
+ */
+internal fun refusedByAniList(a: Answer): Boolean {
+    if (a.code != 400 && a.code != 401) return false
+    val errors = runCatching { (lax.parseToJsonElement(a.text) as? JsonObject)?.get("errors") as? JsonArray }.getOrNull().orEmpty()
+    return errors.any { e -> val said = ((e as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull.orEmpty(); said.startsWith("Invalid token", true) || said.startsWith("Unauthorized", true) }
+}
 
 /** Tells Trakt, Simkl, AniList, MyAnimeList, TMDB and MangaBaka what is watched and read. Each profile has its own logins, on this device alone. */
 class Trackers(private val platform: Platform, private val scope: CoroutineScope, private val profile: () -> String) {
@@ -209,7 +220,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
             // A session taken back there: signed out here, as nothing renews it.
             if (t == Tracker.Tmdb && a.code == 401) { keep(t, null); return null }
             if (a.code == 401 && go == 0 && t != Tracker.AniList) { if (!renew(t, token)) return null; continue }
-            if (t == Tracker.AniList && (a.code == 401 || a.code == 403)) { keep(t, null); return null }
+            if (t == Tracker.AniList && refusedByAniList(a)) { keep(t, null); return null }
             return a
         }
         return null
@@ -220,15 +231,19 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
     private class Ids(val all: Map<String, String>, /** Name the show, and not this season of it. */ val loose: Set<String>, val failed: Boolean)
     private var lastIds: Pair<Watch, Ids>? = null
     private suspend fun resolve(w: Watch): Ids {
-        val about = w.copy(season = null, number = null)
+        val about = w.copy(season = null, number = null, all = emptyMap())
         lastIds?.let { (of, ids) -> if (of == about) return ids }
         val ids = HashMap(w.ids); var failed = false
-        if (!w.novel && (Tracker.AniList in logins || Tracker.Mal in logins) && ("mal" !in ids || "anilist" !in ids)) {
+        // Simkl takes an anime by these numbers too, where its source gives none of a film's or a show's.
+        val simklBy = Tracker.Simkl in logins && !w.manga && "imdb" !in ids && "tmdb" !in ids && "mal" !in ids && "anilist" !in ids
+        if (!w.novel && (Tracker.AniList in logins || Tracker.Mal in logins || simklBy) && ("mal" !in ids || "anilist" !in ids)) {
             val found = animeIds(w, ids); if (found == null) failed = true else for ((k, v) in found) if (k !in ids) ids[k] = v
         }
         if (Tracker.MangaBaka in logins && w.manga && "mangabaka" !in ids) findBaka(platform, w.title, w.novel).let { f -> if (f.failed) failed = true; f.series?.let { ids["mangabaka"] = "${it.id}"; baka["${it.id}"] = it } }
         val loose = HashSet<String>()
-        if (Tracker.Simkl in logins && "simkl" !in ids && !w.manga) simklIds(w).forEach { (k, v) -> if (k !in ids) { ids[k] = v; if (k == "mal" || k == "anilist") loose += k } }
+        // A film known as an anime alone is asked for by that number; a series is told by it as it is ([simklNative]).
+        val by = if (w.film && "imdb" !in w.ids && "tmdb" !in w.ids) ids["mal"]?.let { "mal" to it } ?: ids["anilist"]?.let { "anilist" to it } else w.ids["imdb"]?.let { "imdb" to it } ?: w.ids["tmdb"]?.let { "tmdb" to it }
+        if (Tracker.Simkl in logins && "simkl" !in ids && !w.manga) simklIds(w, by).forEach { (k, v) -> if (k !in ids) { ids[k] = v; if (k == "mal" || k == "anilist") loose += k } }
         return Ids(ids, loose, failed).also { if (!failed) lastIds = about to it; lists.linked(ids, w.title) }
     }
     /** MangaBaka's series as they were found, by their numbers: how many chapters, and how it shows them. */
@@ -270,7 +285,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
 
     private fun theirs(t: Tracker, w: Watch, ids: Ids): Boolean {
         val western = "imdb" in w.ids || "tmdb" in w.ids
-        return when (t) { Tracker.Trakt -> western; Tracker.Simkl -> western || "simkl" in ids.all
+        return when (t) { Tracker.Trakt -> western; Tracker.Simkl -> western || "simkl" in ids.all || simklNative(w, ids) != null
             // Only a film is told: a series' episode has nowhere to go there.
             Tracker.Tmdb -> western && w.film && !w.manga
             // A show's number names its first season: a later one's episode there would overwrite the wrong place.
@@ -282,13 +297,47 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         // Told already: 409.
         return ask(Tracker.Trakt, "https://api.trakt.tv/scrobble/$action", body.toString(), JSON)?.let { it.ok || it.code == 409 } == true
     }
+    /**
+     * An anime series' own numbers, which Simkl takes as they are: its entries are AniList's and MyAnimeList's, episodes counted from
+     * one in each. Many sources give no other number, and such an anime was never told there (Psyren, on Telegram). Null where they
+     * aren't sure to be this season's, but the show's.
+     */
+    private fun simklNative(w: Watch, ids: Ids): Map<String, Int>? {
+        if (w.film || w.manga || (w.season ?: 1) > 1 && ("imdb" in w.ids || "tmdb" in w.ids)) return null
+        return listOf("mal", "anilist").mapNotNull { k -> ids.all[k]?.takeIf { k !in ids.loose }?.toIntOrNull()?.let { k to it } }.toMap().ifEmpty { null }
+    }
+    /** Where Simkl has it, as its lists were last read. */
+    private fun simklHas(w: Watch, ids: Ids): Listed? = lists.all[Tracker.Simkl]?.firstOrNull { x ->
+        x.ref != null && x.ref == ids.all["simkl"]?.let { (if (w.film) "movies:" else "shows:") + it } || x.title.source == ANILIST && x.title.url == simklNative(w, ids)?.get("anilist")?.toString()
+    }
     private suspend fun simkl(path: String, w: Watch, ids: Ids, list: String?): Boolean {
-        val body = buildJsonObject { put(if (w.film) "movies" else "shows", buildJsonArray { add(buildJsonObject {
+        val native = simklNative(w, ids); val own = ids.all["simkl"]
+        // Its number found by the show's is its first season's entry, where each season of an anime is one: a later one's goes by the show and the season.
+        val later = native == null && !w.film && ids.all["simklKind"] == "anime" && (w.season ?: 1) > 1 && ("imdb" in w.ids || "tmdb" in w.ids)
+        // Watched up to here, as AniList and MyAnimeList count it: an episode Simkl missed before isn't left out. What it has already changes nothing there.
+        val told = if (list != null || w.film) emptyMap() else if (native != null) { val n = w.number ?: 0; val had = simklHas(w, ids)?.seen ?: 0; mapOf(1 to if (had >= n - 1) listOf(n) else (1..n).toList()) }
+            else w.all.ifEmpty { mapOf((w.season ?: 1) to listOfNotNull(w.number)) }
+        val body = buildJsonObject { put(if (w.film) "movies" else if (native != null) "anime" else "shows", buildJsonArray { add(buildJsonObject {
             if (list != null) put("to", list)
-            val own = ids.all["simkl"]; if (own != null) put("ids", buildJsonObject { put("simkl", own) }) else western(w)
-            if (list == null && !w.film) put("episodes", buildJsonArray { add(buildJsonObject { put("season", w.season ?: 1); put("number", w.number) }) })
+            if (native != null) put("ids", buildJsonObject { for ((k, v) in native) put(k, v) }) else if (own != null && !later) put("ids", buildJsonObject { put("simkl", own) }) else western(w)
+            if (later) put("use_tmdb_seasons", true)
+            if (native != null && told.isNotEmpty()) put("episodes", numbers(told.getValue(1))) else if (told.isNotEmpty()) put("seasons", seasons(told))
         }) }) }
         return ask(Tracker.Simkl, "https://api.simkl.com/sync/$path?$simklName", body.toString(), JSON)?.ok == true
+    }
+    /**
+     * Every episode of [w] (a show marked watched) on Trakt but those it has: one told again would count as seen twice.
+     * Its own count of the show says which it has.
+     */
+    private suspend fun traktAll(w: Watch): Boolean {
+        val id = w.ids["imdb"] ?: w.ids["tmdb"]?.let { n ->
+            val a = ask(Tracker.Trakt, "https://api.trakt.tv/search/tmdb/${webEnc(n)}?type=show", null)?.takeIf { it.ok } ?: return false
+            runCatching { (lax.parseToJsonElement(a.text) as? JsonArray)?.firstOrNull().o()?.get("show").o()?.get("ids").o().n("trakt")?.toString() }.getOrNull()
+        } ?: return true
+        val has = traktProgress(id) ?: return false
+        val left = w.all.mapValues { (s, l) -> l.filter { has[s to it] != true } }.filterValues { it.isNotEmpty() }
+        if (left.isEmpty()) return true
+        return ask(Tracker.Trakt, "https://api.trakt.tv/sync/history", buildJsonObject { put("shows", buildJsonArray { add(buildJsonObject { western(w); put("seasons", seasons(left)) }) }) }.toString(), JSON)?.ok == true
     }
     /** A film's place, as Trakt has it: Simkl has no list for a film being watched, and one put on "watching" there it calls completed. */
     private suspend fun simklPlace(action: String, w: Watch, ids: Ids, progress: Float): Boolean {
@@ -364,9 +413,11 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         }
         if (!theirs(t, w, ids)) return if (ids.failed && t.reads && t.id !in ids.all) Told.No else Told.NotTheirs
         val ok = when (t) {
-            Tracker.Trakt -> trakt(if (what == "watched") "stop" else what, w, if (what == "watched") 1f else progress)
+            Tracker.Trakt -> if (what == "watched" && w.all.isNotEmpty()) traktAll(w) else trakt(if (what == "watched") "stop" else what, w, if (what == "watched") 1f else progress)
             Tracker.Tmdb -> if (what == "watched") tmdbSeen(w) else true
-            Tracker.Simkl -> when (what) { "watched" -> if (!w.film && w.number == null) true else simkl("history", w, ids, null); else -> if (w.film) simklPlace(what, w, ids, progress) else if (what == "start") simkl("add-to-list", w, ids, "watching") else true }
+            Tracker.Simkl -> when (what) { "watched" -> if (!w.film && w.number == null) true else simkl("history", w, ids, null); else -> if (w.film) simklPlace(what, w, ids, progress)
+                // Never over a place a person chose, nor off Completed for a second look; a later season's isn't the entry found.
+                else if (what == "start" && (simklHas(w, ids)?.shelf ?: OnList.Planning) in setOf(OnList.Planning, OnList.Paused) && (simklNative(w, ids) != null || ids.all["simklKind"] != "anime" || (w.season ?: 1) == 1)) simkl("add-to-list", w, ids, "watching") else true }
             else -> when (what) { "start" -> anime(t, w, ids, false); "watched" -> anime(t, w, ids, true); else -> true }
         }
         return if (ok) Told.Yes else Told.No
@@ -409,7 +460,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         fun at(ref: String, shelf: OnList? = null, seen: Int? = null, total: Int? = null): OnTracker {
             // On a list as last read, by its number: under another name here, or another year.
             val had = lists.all[t]?.firstOrNull { sameRef(t, it.ref, ref) && it.manga == w.manga }
-            return if (had != null) OnTracker(t, if (shelf != null) had.copy(shelf = shelf) else had, true) else OnTracker(t, Listed(title, shelf ?: OnList.Planning, w.manga, seen = seen, total = total, at = platform.now(), ref = ref, novel = w.novel), shelf != null)
+            return if (had != null) OnTracker(t, if (shelf != null) had.copy(shelf = shelf, seen = seen ?: had.seen, total = total ?: had.total) else had, true) else OnTracker(t, Listed(title, shelf ?: OnList.Planning, w.manga, seen = seen, total = total, at = platform.now(), ref = ref, novel = w.novel), shelf != null)
         }
         fun read(a: Answer?) = a?.takeIf { it.ok }?.let { runCatching { lax.parseToJsonElement(it.text) }.getOrNull() }
         val imdb = w.ids["imdb"] ?: ids.all["imdb"]; val tmdb = (w.ids["tmdb"] ?: ids.all["tmdb"])?.takeIf { it.toIntOrNull() != null }
@@ -467,6 +518,10 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
 }
 
 internal fun values(q: String) = q.split('&').filter { '=' in it }.associate { it.substringBefore('=') to it.substringAfter('=').let { v -> val out = ArrayList<Byte>(); var i = 0; while (i < v.length) { val h = if (v[i] == '%' && i + 2 < v.length) v.substring(i + 1, i + 3).toIntOrNull(16) else null; if (h != null) { out += h.toByte(); i += 3 } else { out += v[i].toString().encodeToByteArray().toList(); i++ } }; out.toByteArray().decodeToString() } }
+
+/** Episodes by season, as Simkl and Trakt take them. */
+internal fun seasons(all: Map<Int, List<Int>>) = buildJsonArray { for ((s, l) in all.entries.sortedBy { it.key }) add(buildJsonObject { put("number", s); put("episodes", numbers(l)) }) }
+internal fun numbers(all: List<Int>) = buildJsonArray { for (n in all) add(buildJsonObject { put("number", n) }) }
 
 // Which anime a title is: only an exact name counts, as what is picked gets written to someone's list.
 class Anime(val id: Int, val mal: Int?, val format: String?, val year: Int?, val names: List<String>)

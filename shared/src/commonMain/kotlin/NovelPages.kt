@@ -4,8 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerDefaults
-import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
@@ -123,7 +121,7 @@ class BookTurns {
 }
 
 /**
- * A chapter page by page, as a book's: each curled over as a paper is (slid where graphics are light), the
+ * A chapter page by page, as a book's: each curled over as a paper is (or as chosen, [PageTurn]), the
  * sides of a page turning it and its middle showing what is over it; in a wide window two side by side where the
  * person wants them so. Before the first page is the chapter before (its last page), after the last the next.
  */
@@ -140,7 +138,20 @@ internal fun BookPagesView(
     val small = type.small.copy(color = ink.copy(alpha = .6f))
     val big = words.copy(fontSize = words.fontSize * 1.35f, lineHeight = words.fontSize * 1.8f, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
     val (side, ends) = bookRoom(p, wide)
-    BoxWithConstraints(Modifier.fillMaxSize().clearOfTop().navigationBarsPadding().padding(top = 20.dp + ends, bottom = 6.dp + ends)) {
+    // Where on the screen a press began, across and down it (0 to 1): a paragraph tapped while it is read aloud
+    // turns the page as well where the person chose ([TapZones]), and is read from only in the middle.
+    val pressed = remember { floatArrayOf(.5f, .5f) }
+    fun side(x: Float, y: Float) = zones.at(x, y, rtl)
+    // Taps are told over the whole screen, not the page within its margins: with wide ones the zones moved in with
+    // the words, and a tap on a margin did nothing (Lims, Discord).
+    val taps = Modifier.pointerInput(Unit) {
+        awaitPointerEventScope { while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); if (e.type == PointerEventType.Press) e.changes.first().position.let { pressed[0] = it.x / size.width; pressed[1] = it.y / size.height } } }
+    }.then(chosen.watch()).pointerInput(rtl, zones, turns) {
+        // Where the person chose turns the page, the middle shows what is over it.
+        // Words chosen, a tap lets go of them first.
+        detectTapGestures { o -> if (chosen.tapLetsGo()) return@detectTapGestures; val by = side(o.x / size.width, o.y / size.height); if (by != 0) turns.turn(by) else onTap() }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().then(taps).clearOfTop().navigationBarsPadding().padding(top = 20.dp + ends, bottom = 6.dp + ends)) {
         // Two side by side in a window wider than high, where both have room enough.
         val two = p.twoPages && maxWidth > maxHeight && maxWidth >= 360.dp * 2 + side * 3
         val per = if (two) 2 else 1
@@ -158,6 +169,9 @@ internal fun BookPagesView(
         val spreads = (pages.size + per - 1) / per
         val pager = rememberPagerState(0) { spreads + if (next != null) 1 else 0 }
         val scope = rememberCoroutineScope()
+        // Curled, slid, or there at once (as it is where graphics are light, but for a finger's drag).
+        // Kept up with: a wheel's and a tap's turn were made before it was changed.
+        val way by rememberUpdatedState(p.ambience.turn.here(store.light, PageTurn.None)); val none by rememberUpdatedState(p.ambience.turn == PageTurn.None)
         // Placed for these pages: until then, where it is isn't said (the first page shown before it is turned to).
         var placedFor by remember { mutableStateOf<Any?>(null) }
         var openAtEnd by remember { mutableStateOf(atEnd) }
@@ -183,14 +197,16 @@ internal fun BookPagesView(
             val to = pager.currentPage + by
             if (to < 0) { onBefore(); return false }
             if (to >= pager.pageCount) return false
-            scope.launch { if (store.light) pager.scrollToPage(to) else pager.animateScrollToPage(to) }
+            // Gone to at once it may never be seen scrolling: the bars and the words chosen go here.
+            if (none) { onMove(); if (chosen.bar != null) chosen.letGo() }
+            scope.launch { pager.turnTo(to, way == PageTurn.None) }
             return true
         }
         turns.turn = ::turn
         turns.last = { pager.currentPage >= spreads - 1 }
         turns.page = { pager.currentPage }
         turns.go = { pager.scrollToPage(it.coerceIn(0, spreads - 1)) }
-        turns.show = { a, c -> val s = pageOf(pages, a, c) / per; if (s != pager.currentPage) scope.launch { pager.animateScrollToPage(s) } }
+        turns.show = { a, c -> val s = pageOf(pages, a, c) / per; if (s != pager.currentPage) scope.launch { pager.turnTo(s, none) } }
         // A trackpad's swipe or a wheel's turn is one page, as in the manga reader: a burst turns once, its tail let go.
         val wheel = Modifier.pointerInput(rtl) {
             var last = 0L; var across = 0f; var down = 0f; var turned = false
@@ -210,20 +226,10 @@ internal fun BookPagesView(
             }
         }
         HorizontalPager(pager, Modifier.fillMaxSize().then(wheel), key = { it }, beyondViewportPageCount = 1,
-            flingBehavior = PagerDefaults.flingBehavior(pager, pagerSnapDistance = PagerSnapDistance.atMost(1))) { s ->
+            flingBehavior = onePageFling(pager, none)) { s ->
             val ground = Color(p.paper.ground)
-            val turned = if (store.light) Modifier else Modifier.paperTurn(rtl, ground) { (pager.currentPage - s) + pager.currentPageOffsetFraction }
-            // Where on the page a press began, across and down it (0 to 1): a paragraph tapped while it is read aloud
-            // turns the page as well where the person chose ([TapZones]), and is read from only in the middle.
-            val pressed = remember { floatArrayOf(.5f, .5f) }
-            fun side(x: Float, y: Float) = zones.at(x, y, rtl)
-            Box(turned.fillMaxSize().background(ground).pointerInput(Unit) {
-                awaitPointerEventScope { while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); if (e.type == PointerEventType.Press) e.changes.first().position.let { pressed[0] = it.x / size.width; pressed[1] = it.y / size.height } } }
-            }.then(chosen.watch()).pointerInput(rtl, zones) {
-                // Where the person chose turns the page, the middle shows what is over it.
-                // Words chosen, a tap lets go of them first.
-                detectTapGestures { o -> if (chosen.tapLetsGo()) return@detectTapGestures; val by = side(o.x / size.width, o.y / size.height); if (by != 0) turn(by) else onTap() }
-            }) {
+            val turned = if (way != PageTurn.Curl) Modifier else Modifier.paperTurn(rtl, ground) { (pager.currentPage - s) + pager.currentPageOffsetFraction }
+            Box(turned.fillMaxSize().background(ground)) {
                 // Held, words are chosen, to copy or keep a bookmark at.
                 if (s >= spreads) {
                     // The next chapter, coming in as it is turned to.

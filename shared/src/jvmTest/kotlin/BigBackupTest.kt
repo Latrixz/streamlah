@@ -35,6 +35,43 @@ class BigBackupTest {
         then(store, nav)
     }
 
+    /**
+     * A phone's backup on a TV, its extensions and all (Deco, Discord: the shows came, the extensions didn't). It said nothing of the look
+     * a TV asks about, so that question came up in place of the page, and the restoring went with the page.
+     */
+    @Test fun extensionsOnATv() = runComposeUiTest {
+        val list = Repo("https://l/repo.json", "List", plugins = listOf(PluginInfo("Good", "Good", "https://l/good.cs3", 1), PluginInfo("Gone", "Gone", "https://l/gone.cs3", 1)))
+        val had = list.plugins.map { Installed(it, "/x/" + it.name, listOf(Source(it.name, it.internalName)), list.url) }
+        val b = Backup(version = "1.5.2", saved = Saved(library = listOf(Title("Kept film", "movie/1", TMDB, type = "Movie")), repos = listOf(list), installed = had, prefs = Prefs(graphics = Graphics.Full, buffer = 512, bold = false)))
+        val scope = CoroutineScope(Dispatchers.Unconfined); val go = CompletableDeferred<Unit>()
+        val real = P(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope))
+        real.file = File.createTempFile("backup", ".json").apply { deleteOnExit(); writeText(Json.encodeToString(Backup.serializer(), b)) }
+        val tv = object : Platform by real {
+            override val isTv = true
+            override suspend fun download(url: String, name: String): String { go.await(); if ("gone" in url) throw java.io.IOException("HTTP 404"); return "/tmp/none/$name" }
+        }
+        val store = Store(tv, scope); val nav = Nav(); var there by mutableStateOf(true)
+        runBlocking { store.start().join(); Lang.use("en") }
+        store.chooseLook(full = false); val before = store.prefs; assertFalse(store.asksLook)
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalNav provides nav, LocalType provides rememberType(true), LocalWide provides true) { Box(Modifier.size(960.dp, 540.dp)) { if (there) SettingPage(Part.Backup, nav) } } }
+        waitForIdle(); onNodeWithText("Restore").performClick()
+        waitUntil("it didn't ask", 30_000) { nav.sheet?.title == "Install its extensions too?" }
+        runOnIdle { nav.sheet!!.actions.first().second() }
+        waitUntil("its lists didn't come", 30_000) { store.saved.library.isNotEmpty() }
+        assertFalse(store.asksLook, "the look is asked again, over the restoring")
+        // Left while they install: they come all the same, and what didn't is said.
+        there = false; waitForIdle(); nav.sheet = null; go.complete(Unit)
+        waitUntil("it never ended", 30_000) { nav.sheet?.title == "Restore" }
+        assertEquals(listOf("Good"), store.saved.installed.map { it.info.name })
+        assertTrue("These couldn't be installed: Gone." in nav.sheet!!.note.orEmpty(), nav.sheet!!.note)
+        // What suits this screen stays its own; how the person has subtitles comes.
+        assertEquals(before.graphics, store.prefs.graphics); assertEquals(before.buffer, store.prefs.buffer); assertFalse(store.prefs.bold)
+        // One made on a TV brings all of it.
+        val own = runBlocking { parseBackup(store.backup())!! }; assertEquals(true, own.tv)
+        assertEquals(Graphics.Full, Prefs(graphics = Graphics.Full).takenOn(before, same = true).graphics)
+        scope.cancel()
+    }
+
     /** Du5ht: Back up and Restore open in the folder last used, not Downloads each time. */
     @Test fun sameFolderAgain() {
         val dir = kotlin.io.path.createTempDirectory("places").toFile(); val kept = File(dir, "My backups").apply { mkdirs() }

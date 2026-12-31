@@ -78,7 +78,7 @@ fun Store.remoteAsk(s: Screen.Play): RemoteAsk? {
 fun Store.sendAsk(s: Screen.Play, at: Long): RemoteAsk? {
     val e = s.episodes[s.index]; val line = if (s.feed?.inside == false) listOf(e) else s.episodes
     val m = partyMedia(s.title, e, line.size == 1 && e.number == null) ?: run { notice = tr("This can't be played on another device"); return null }
-    val c = Screen.Play(s.title, line, line.indexOf(e), at.coerceAtLeast(0), s.art, s.partial); c.whose = if (s.unkept) s.whose else whose
+    val c = Screen.Play(s.title, line, line.indexOf(e), at.coerceAtLeast(0), s.art, s.partial); c.whose = if (s.unkept) s.whose else whose; c.preview = s.preview
     return RemoteAsk(c, m, s.unkept || space != null || saved.installed.any { i -> i.info.forAdults && i.sources.any { it.id == s.title.source } })
 }
 /** Whether the player's button for it asks which device: there is another with Streamlah to choose. A TV shows the button only then. */
@@ -116,7 +116,7 @@ internal fun BoxScope.RemoteLayer(nav: Nav, wide: Boolean) {
                 override fun stop() { clear(); if (nav.stack.lastOrNull() is Screen.Play) nav.pop(); nav.mini = null }
                 override fun home() { clear(); nav.stack.clear(); nav.tab = Tab.Home }
                 override fun search() { clear(); nav.stack.clear(); nav.tab = Tab.Search }
-                override val canBack get() = nav.stack.isNotEmpty() || nav.tab != Tab.Home || nav.sheet != null || nav.party != null || nav.visiting != null || nav.mediaOpen || nav.profileMenu != null || nav.saveTo != null || nav.placesFor != null || nav.moveFor != null
+                override val canBack get() = nav.stack.isNotEmpty() || nav.tab != Tab.Home || nav.sheet != null || nav.party != null || nav.visiting != null || nav.mediaOpen || nav.profileMenu != null || nav.saveTo != null || nav.tracking != null || nav.placesFor != null || nav.moveFor != null
                 override fun ask(title: String, note: String, yes: () -> Unit, no: () -> Unit): () -> Unit { val s = Sheet(title, note, listOf(tr("Allow") to yes, tr("Not now") to no)); nav.sheet = s; return { if (nav.sheet === s) nav.sheet = null } }
             }
             host.stage = stage; onDispose { if (host.stage === stage) host.stage = null }

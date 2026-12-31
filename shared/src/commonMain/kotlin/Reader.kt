@@ -77,7 +77,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     val chapter = r.chapters[r.index]
     // Kept for whom it was opened by: a private space that locks under it (the app put away, or closed) had its chapter in the profile's Keep watching.
     remember(r) { if (r.whose == null) r.whose = store.whose }
-    fun left(e: Episode, at: Long, of: Long, within: Float) = store.keepsFor(r.whose, r.title.key + "|" + e.id) { store.watched(r.title, e, at, of, within) }
+    fun left(e: Episode, at: Long, of: Long, within: Float) = if (r.preview) Unit else store.keepsFor(r.whose, r.title.key + "|" + e.id) { store.watched(r.title, e, at, of, within) }
+    fun opened() { if (!r.preview) store.keepsFor(r.whose, "open|" + r.title.key) { store.opened(r.title, chapter) } }
     val look = store.prefs.reader
     // From Keep watching only the chapter is known: the rest come with the title.
     LaunchedEffect(r) {
@@ -87,12 +88,17 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         // Where its chapters are from more than one group, it goes on with this one's.
         if (at >= 0) { val e = d.episodes[at]; val line = if (e.dub == null) d.episodes else d.episodes.filter { it.dub == e.dub }; r.chapters = line; r.index = line.indexOf(e) }
     }
-    var pages by remember(chapter.data) { mutableStateOf<List<MangaPage>?>(null) }
+    // What each chapter in the strip has, by its address: one, but where the strip goes straight on into the next ([ReaderLook.flow]).
+    val strung = remember(r) { HashMap<String, ChapterHeld>() }
+    val own = remember(chapter.data) { strung[chapter.data] ?: ChapterHeld() }
+    var pages by own::pages
     var error by remember(chapter.data) { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     LaunchedEffect(chapter.data, attempt) {
         error = null
-        try { pages = store.mangaPages(r.title, chapter); store.keepsFor(r.whose, "open|" + r.title.key) { store.opened(r.title, chapter) } }
+        // Come to down the strip: here already.
+        if (own.pages != null) { opened(); return@LaunchedEffect }
+        try { pages = store.mangaPages(r.title, chapter); opened() }
         catch (e: CancellationException) { throw e } catch (t: Throwable) { error = t.message ?: tr("This chapter could not be opened") }
     }
     val opening = remember(r) { r.chapters[r.index].data }
@@ -111,7 +117,9 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     val keptHere = store.space == null && kept.any { it.page == at }
     var shown by remember { mutableStateOf(true) }
     val next = r.chapters.getOrNull(r.index + 1); val before = r.chapters.getOrNull(r.index - 1)
-    fun go(to: Int, spot: Spot? = null) { if (to in r.chapters.indices) { landing = spot; r.index = to; shown = false } }
+    // The chapters one after another in the strip, the one read among them; empty, that one alone. Gone to another way, it begins again with it.
+    var line by remember(r) { mutableStateOf<List<Episode>>(emptyList()) }
+    fun go(to: Int, spot: Spot? = null) { if (to in r.chapters.indices) { line = emptyList(); strung.clear(); landing = spot; r.index = to; shown = false } }
     // A page or a chapter gone to straight, and where it was read before the first of such jumps: Back to goes there.
     var jump by remember(chapter.data) { mutableStateOf<Spot?>(null) }
     var back by remember(r) { mutableStateOf<Spot?>(null) }
@@ -135,12 +143,22 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     DisposableEffect(chapter.data, count) { onDispose { if (count > 0) left(chapter, (at + 1).toLong(), count.toLong(), within) } }
     // AniList, MyAnimeList and MangaBaka: reading as a chapter opens, its number once its last page is reached.
     val told = remember(chapter.data) { mutableStateOf(false) }
-    LaunchedEffect(chapter.data, count) {
+    LaunchedEffect(chapter.data, count, r.preview) {
+        if (r.preview) return@LaunchedEffect
         val n = chapter.number ?: MangaParts.numberIn(chapter.name)?.takeIf { it == kotlin.math.floor(it) }?.toInt() ?: return@LaunchedEffect
         if (count == 0 || !store.trackers.any) return@LaunchedEffect
         val w = readAs(r.title, n)
         store.trackers.now(w, "start", 0f)
         snapshotFlow { at }.collect { p -> if (!told.value && p >= count - 1) { told.value = true; store.trackers.owe("m|" + r.title.key + "|" + chapter.data.hashCode(), w, true, 1f) } }
+    }
+    // Read to its end and on into the next down the strip: finished, however fast its last page went by.
+    fun finished(e: Episode, of: Int) {
+        if (r.preview || of == 0) return
+        left(e, of.toLong(), of.toLong(), 1f)
+        if (e.data == chapter.data && told.value || !store.trackers.any) return
+        if (e.data == chapter.data) told.value = true
+        val n = e.number ?: MangaParts.numberIn(e.name)?.takeIf { it == kotlin.math.floor(it) }?.toInt() ?: return
+        store.trackers.owe("m|" + r.title.key + "|" + e.data.hashCode(), readAs(r.title, n), true, 1f)
     }
     // Shown on Discord, where it runs beside the app: from when the reader opened, a chapter at a time.
     if (store.platform.tellsDiscord) {
@@ -177,25 +195,27 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         else if (unreadable) offerLens(store, nav)
     }
     // Pictures as files, the ones ahead asked for first: each shown as it comes, its translation drawn over it as it comes.
-    val files = remember(chapter.data) { mutableStateMapOf<Int, String>() }
-    // What each page says in [into], by its file ([lettered]); the pages still being translated, by their number.
-    val letters = remember(chapter.data, into, by, online) { mutableStateMapOf<String, Lettered>() }
-    val translating = remember(chapter.data, into, by, online) { mutableStateMapOf<Int, Boolean>() }
+    val files = own.files
+    // Going on down the strip, what is known of the pages stays with them: those of the chapter before are still in sight.
+    val stays: Any = if (line.isEmpty() && !look.flow) chapter.data else r
+    // What each page says in [into], by its file ([lettered]); the pages still being translated, by their file.
+    val letters = remember(stays, into, by, online) { mutableStateMapOf<String, Lettered>() }
+    val translating = remember(stays, into, by, online) { mutableStateMapOf<String, Boolean>() }
     // Another language or chapter chosen: what was being translated for the last one let go.
-    val translations = remember(chapter.data, into, by, online) { kotlinx.coroutines.SupervisorJob() }
+    val translations = remember(stays, into, by, online) { kotlinx.coroutines.SupervisorJob() }
     DisposableEffect(translations) { onDispose { translations.cancel() } }
-    var untranslated by remember(chapter.data, into, by, online) { mutableStateOf(false) }
+    var untranslated by remember(stays, into, by, online) { mutableStateOf(false) }
     // Each page's width over its height, once drawn: a page that comes back into sight keeps its room, so the strip
     // doesn't jump under the finger as one scrolls back up.
-    val shapes = remember(chapter.data) { mutableStateMapOf<String, Float>() }
-    val failed = remember(chapter.data) { mutableStateMapOf<Int, String>() }
-    val room = remember(chapter.data) { Semaphore(3) }
+    val shapes = remember(stays) { mutableStateMapOf<String, Float>() }
+    val failed = own.failed
+    val room = remember(stays) { Semaphore(3) }
     val scope = rememberCoroutineScope()
     // Each page's translation, once its picture is here: shown a band at a time as it comes (a long page's top first).
-    fun translate(i: Int, f: String) {
+    fun translate(f: String) {
         val to = into ?: return
-        if (translating.containsKey(i) || letters.containsKey(f)) return
-        translating[i] = true
+        if (translating.containsKey(f) || letters.containsKey(f)) return
+        translating[f] = true
         scope.launch(translations) {
             try {
                 var t = translatePage(store.platform, f, to, spoken, online) { letters[f] = it }
@@ -209,17 +229,15 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                     t = translatePage(store.platform, f, to, spoken, online) {} ?: break
                     letters[f] = t
                 }
-            } finally { translating.remove(i) }
+            } finally { translating.remove(f) }
         }
     }
-    // Asked for only to be looked at on the bar: not translated unless it is come to.
-    val peeked = remember(chapter.data) { mutableSetOf<Int>() }
-    fun want(i: Int, peek: Boolean = false) {
-        val p = pages?.getOrNull(i) ?: return
+    fun want(c: ChapterHeld, i: Int, /** Asked for only to be looked at on the bar: not translated unless it is come to. */ peek: Boolean = false) {
+        val p = c.pages?.getOrNull(i) ?: return; val files = c.files; val failed = c.failed; val peeked = c.peeked
         if (!peek) peeked -= i else if (!files.containsKey(i)) peeked += i
         // Its file gone from under it (an engine's that gave one still coming): fetched again, not left a blank page.
         files[i]?.takeIf { it.isNotEmpty() && !store.platform.fileThere(it) }?.let { files.remove(i) }
-        if (!peek) files[i]?.takeIf { it.isNotEmpty() }?.let { translate(i, it) }
+        if (!peek) files[i]?.takeIf { it.isNotEmpty() }?.let { translate(it) }
         if (files.containsKey(i)) return
         failed.remove(i); files[i] = ""
         scope.launch {
@@ -229,11 +247,12 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                 // guess that grows under the finger once its picture is read (the long strip jumped as it was scrolled).
                 if (f !in shapes) pageDims(f)?.let { (w, h) -> if (w > 0 && h > 0 && f !in shapes) shapes[f] = w.toFloat() / h }
                 files[i] = f
-                if (i !in peeked) translate(i, f)
+                if (i !in peeked) translate(f)
             }
             catch (e: CancellationException) { if (files[i].isNullOrEmpty()) files.remove(i); throw e } catch (t: Throwable) { files.remove(i); failed[i] = t.message ?: tr("This page could not be loaded") }
         }
     }
+    fun want(i: Int, peek: Boolean = false) = want(own, i, peek)
     // Translation turned on or off: the pages in sight asked for again, as they are now to be.
     LaunchedEffect(pages, at, into, by, online) { if (pages != null) for (i in (at - 1).coerceAtLeast(0) until at + 5) want(i) }
     // Near the chapter's end, the next one's pages translated ahead, kept beside them: shown at once as it opens.
@@ -253,6 +272,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     // As the person chose for this title, else as its kind is read.
     val guessed = readingFor(store.known(r.title)?.tags.orEmpty(), store.source(r.title.source)?.lang)
     val chosen = store.prefs.readingOf[r.title.key] ?: guessed
+    // Read another way from here, or not straight on any more: the chapter it is at alone.
+    LaunchedEffect(chosen, look.flow) { if (line.isNotEmpty() && (chosen != Reading.Strip && !look.stripWhenLong || !look.flow)) { line = emptyList(); strung.clear() } }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.take() }
     val keys = remember { mutableStateOf<((Key) -> Boolean)?>(null) }
@@ -262,8 +283,30 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     // are drawn and most are that, it is read as the person chose, a long strip or one page at a time.
     val slices by remember(chapter.data) { derivedStateOf { webtoon((0 until minOf(count, 6)).mapNotNull { files[it]?.let(shapes::get) }) } }
     // Slices read as a long strip, where the person asked for that, however the title is read otherwise.
-    val mode = if (look.stripWhenLong && slices) Reading.Strip else chosen
+    val mode = if (look.stripWhenLong && (slices || line.isNotEmpty())) Reading.Strip else chosen
     val two = mode != Reading.Strip && wide && store.prefs.twoPages && !slices
+    // Straight on ([ReaderLook.flow]): near the end of the last chapter in the strip, the next is put after it, its first pages asked for.
+    LaunchedEffect(chapter.data, look.flow, mode == Reading.Strip, count > 0 && at >= count - FLOW_AHEAD, next?.data) {
+        val on = next ?: return@LaunchedEffect
+        if (!look.flow || mode != Reading.Strip || count == 0 || at < count - FLOW_AHEAD || (line.lastOrNull() ?: chapter).data != chapter.data) return@LaunchedEffect
+        val got = try { store.mangaPages(r.title, on) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        // Not to be had: the chapter ends as it always did, with its button and its pull.
+        if (got.isNullOrEmpty()) return@LaunchedEffect
+        val c = ChapterHeld().also { it.pages = got }
+        strung[chapter.data] = own; strung[on.data] = c
+        line = line.ifEmpty { listOf(chapter) } + on
+        for (i in 0 until minOf(3, got.size)) want(c, i)
+    }
+    // Where the strip is: in this chapter, or gone on into another of its line.
+    fun onStrip(data: String, page: Int, down: Float) {
+        if (data == chapter.data) { onAt(page, down); return }
+        val to = r.chapters.indexOfFirst { it.data == data }; val was = line.indexOfFirst { it.data == chapter.data }; val now = line.indexOfFirst { it.data == data }
+        if (to < 0 || was < 0 || now < 0) return
+        // Gone there already, not yet drawn anew.
+        if (r.index == to) { landing = Spot(data, page, down); return }
+        if (now > was) { if (count > 0) onAt(count - 1, 1f); for (e in line.subList(was, now)) finished(e, strung[e.data]?.pages?.size ?: 0) }
+        landing = Spot(data, page, down); r.index = to
+    }
     // A strip, one page or two: changed to another while reading (chosen, or found to be slices), it goes on from the
     // page it is at, and how far down it; opened, from where the chapter was left.
     val layout = when { mode == Reading.Strip -> 0; two -> 2; else -> 1 }
@@ -336,7 +379,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                     }
                     list == null -> Busy(Modifier.align(Alignment.Center))
                     list.isEmpty() -> Txt(tr("This chapter has no pages"), type.body.copy(color = ink), Modifier.align(Alignment.Center))
-                    mode == Reading.Strip -> Strip(list, from.page, from.within, goTo, files, failed, { want(it) }, next, shapes, ::onAt, keys, auto, look.speed, look.width, look.tapZones, stop, ::moving, { shown = !shown }) { next?.let { go(r.index + 1) } }
+                    // Not ::onStrip: one function reference is another's equal whatever chapter it was made in, and the page read stayed the first one's.
+                    mode == Reading.Strip -> Strip(line.mapNotNull { e -> strung[e.data]?.let { StripPart(e, it) } }.ifEmpty { listOf(StripPart(chapter, own)) }, from.page, from.within, goTo, { c, i -> want(c, i) }, next, shapes, { d, p, w -> onStrip(d, p, w) }, keys, auto, look.speed, look.width, look.tapZones, stop, ::moving, { shown = !shown }) { next?.let { go(r.index + 1) } }
                     two -> Physical { Spreads(list, from.page, goTo, mode == Reading.Right, files, failed, { want(it) }, next, shapes, ::onAt, keys, auto, look.speed, look.tapZones, stop, ::moving, { shown = !shown }) { next?.let { go(r.index + 1) } } }
                     else -> Physical { Paged(list, from.page, from.within, goTo, mode == Reading.Right, look.fit, files, failed, { want(it) }, next, shapes, ::onAt, keys, auto, look.speed, look.tapZones, stop, ::moving, { shown = !shown }) { next?.let { go(r.index + 1) } } }
                 }
@@ -357,7 +401,7 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
             }
         }
         // The page in sight still being translated: said, as it is shown as it is meanwhile.
-        if (translating[at] == true && error == null) Row(Modifier.align(Alignment.TopCenter).then(if (shown) Modifier.padding(top = 76.dp) else Modifier).clearOfTop().padding(top = 10.dp)
+        if (files[at]?.let { translating[it] } == true && error == null) Row(Modifier.align(Alignment.TopCenter).then(if (shown) Modifier.padding(top = 76.dp) else Modifier).clearOfTop().padding(top = 10.dp)
             .background(Color(0xE6000000), RoundedCornerShape(20.dp)).padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             Busy(Modifier.size(28.dp, 16.dp), width = 28.dp, blob = 16.dp)
             Txt(tr("Translating…"), type.small.copy(color = Color.White))
@@ -366,7 +410,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         if (!shown && !panel && look.pageNumber && !look.clock.on && count > 0) Txt("${minOf(at + 1, count)} / $count", type.small.copy(color = Color.White),
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 6.dp).background(Color(0x99000000), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 3.dp))
         if (shown) {
-            Row(Modifier.fillMaxWidth().onFocusChanged { topIn = it.hasFocus }.background(Color(0xCC000000)).clearOfTop().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            Column(Modifier.fillMaxWidth().onFocusChanged { topIn = it.hasFocus }) {
+            Row(Modifier.fillMaxWidth().background(Color(0xCC000000)).clearOfTop().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 BackKey(nav)
                 // The chapter's name opens the list of them, to go to any.
                 Box(Modifier.weight(1f)) { Row(Modifier.focusRequester(barFirst).pressable(10.dp) {
@@ -385,6 +430,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                 // The chapter's (or the title's) own page on the source's site, where its comments are.
                 // In the app's own browser too (Mihon's Open in WebView): a check passed there counts for the source, and what failed is asked for again.
                 PlayerKey(Icons.globe, tr("Open the site"), 40, Color.White) { openOnSite(store, nav, scope, r.title, chapter) { if (error != null || pages == null) attempt++ else failed.keys.toList().forEach { failed.remove(it); want(it) } } }
+            }
+            if (r.preview) ReaderPreview(r.title, chapter, nav, { if (store.platform.keyed) toBar++ }) { r.preview = false; opened(); if (count > 0) left(chapter, (at + 1).toLong(), count.toLong(), within) }
             }
             // Back to and the keys alike: a remote's OK presses what it is on.
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onFocusChanged { bottomIn = it.hasFocus }) {
@@ -446,6 +493,30 @@ private fun openOnSite(store: Store, nav: Nav, scope: kotlinx.coroutines.Corouti
 @Composable
 private fun Physical(content: @Composable () -> Unit) = CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr, content = content)
 
+/** How many pages before a chapter's end the next is asked for, where the strip goes straight on. */
+private const val FLOW_AHEAD = 5
+
+/** What the reader has of a chapter: its pages, their pictures as files, those that failed, and those asked for only to be looked at. */
+@Stable
+internal class ChapterHeld {
+    var pages by mutableStateOf<List<MangaPage>?>(null)
+    val files = mutableStateMapOf<Int, String>()
+    val failed = mutableStateMapOf<Int, String>()
+    val peeked = mutableSetOf<Int>()
+}
+
+/** A chapter in the strip. */
+internal class StripPart(val chapter: Episode, val held: ChapterHeld) { val size get() = held.pages?.size ?: 0 }
+
+/** Where each chapter's pages begin among the strip's items: after the first, each has its name before them. */
+internal fun stripStarts(sizes: List<Int>): List<Int> { var at = 0; return sizes.mapIndexed { i, n -> if (i > 0) at++; at.also { at += n } } }
+
+/** The chapter (its place in [starts]) whose pages are across [mid] of the strip; a chapter's name before its pages is still the one before's. */
+internal fun stripChapter(items: List<StripItem>, mid: Int, starts: List<Int>): Int {
+    val i = (items.lastOrNull { it.top <= mid } ?: items.firstOrNull())?.index ?: return 0
+    return starts.indexOfLast { it <= i }.coerceAtLeast(0)
+}
+
 /** Something in the long strip, as it is laid out: a page, or (past the last) the chapter's end. */
 internal class StripItem(val index: Int, val top: Int, val size: Int)
 
@@ -466,10 +537,13 @@ internal fun stripPlace(items: List<StripItem>, top: Int, bottom: Int, pages: In
 /** One under another, as webtoons are read. */
 @Composable
 private fun Strip(
-    pages: List<MangaPage>, start: Int, startWithin: Float, jump: Spot?, files: Map<Int, String>, failed: Map<Int, String>, want: (Int) -> Unit, next: Episode?,
-    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, /** [ReaderLook.width]. */ width: Int, zones: TapZones, onAutoEnd: () -> Unit, onMove: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
+    /** Its chapters, one after another: one, but where it goes straight on into the next. */ parts: List<StripPart>, start: Int, startWithin: Float, jump: Spot?, want: (ChapterHeld, Int) -> Unit, next: Episode?,
+    shapes: MutableMap<String, Float>, /** The chapter it is in, the page and how far down it. */ onAt: (String, Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, /** [ReaderLook.width]. */ width: Int, zones: TapZones, onAutoEnd: () -> Unit, onMove: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
 ) {
-    val list = rememberLazyListState(start)
+    val list = rememberLazyListState(start); val type = LocalType.current
+    // Only ever added to at its end, so what is in sight stays where it is.
+    val strung by rememberUpdatedState(parts); val at by rememberUpdatedState(onAt)
+    fun starts() = stripStarts(strung.map { it.size })
     // Whether it is still going from a fling: a touch then only stops it, and is no tap.
     var flinging by remember { mutableStateOf(false) }
     val flings = androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
@@ -499,39 +573,47 @@ private fun Strip(
     val scope = rememberCoroutineScope()
     // Gone to straight (a page chosen, Back to): its point there across the middle of the screen once it is drawn.
     var moved by remember { mutableStateOf(false) }
-    suspend fun within(page: Int, down: Float) {
+    suspend fun within(part: Int, page: Int, down: Float) {
         if (down <= 0f) return
-        withTimeoutOrNull(20_000) { snapshotFlow { files[page]?.takeIf { it.isNotEmpty() }?.let { shapes[it] } }.filterNotNull().first() } ?: return
+        val held = strung.getOrNull(part)?.held ?: return
+        withTimeoutOrNull(20_000) { snapshotFlow { held.files[page]?.takeIf { it.isNotEmpty() }?.let { shapes[it] } }.filterNotNull().first() } ?: return
         withFrameNanos { }
         val l = list.layoutInfo
-        val item = l.visibleItemsInfo.firstOrNull { it.index == page } ?: return
+        val item = l.visibleItemsInfo.firstOrNull { it.index == starts()[part] + page } ?: return
         // From where it is: a page near the end can't be brought to the top.
         list.scrollBy(item.offset + down * item.size - (l.viewportStartOffset + l.viewportEndOffset) / 2f)
     }
     LaunchedEffect(jump) {
         val j = jump ?: return@LaunchedEffect
+        val part = strung.indexOfFirst { it.chapter.data == j.data }.takeIf { it >= 0 } ?: return@LaunchedEffect
         moved = true
-        list.scrollToItem(j.page)
-        within(j.page, j.within)
+        list.scrollToItem(starts()[part] + j.page)
+        within(part, j.page, j.within)
     }
     // The page being read ([stripPlace]), and how far down it the middle of the screen is; nothing is said until the
     // strip has been moved, or where the whole chapter is in sight and there is nothing to move.
     LaunchedEffect(list) {
         // Tall as it will be: its picture's shape known, or it couldn't be had.
-        fun settled(i: Int) = failed[i] != null || files[i]?.let { shapes[it] } != null
-        fun place() = list.layoutInfo.let { l -> stripPlace(l.visibleItemsInfo.map { StripItem(it.index, it.offset, it.size) }, l.viewportStartOffset, l.viewportEndOffset, pages.size, ::settled) }
+        fun settled(h: ChapterHeld, i: Int) = h.failed[i] != null || h.files[i]?.let { shapes[it] } != null
+        fun place(): Triple<String, Int, Float>? = list.layoutInfo.let { l ->
+            val items = l.visibleItemsInfo.map { StripItem(it.index, it.offset, it.size) }; val from = starts()
+            val k = stripChapter(items, (l.viewportStartOffset + l.viewportEndOffset) / 2, from); val part = strung.getOrNull(k) ?: return null
+            val its = items.filter { it.index >= from[k] && (k == strung.lastIndex || it.index < from[k] + part.size) }.map { StripItem(it.index - from[k], it.top, it.size) }
+            stripPlace(its, l.viewportStartOffset, l.viewportEndOffset, part.size) { settled(part.held, it) }?.let { (p, w) -> Triple(part.chapter.data, p, w) }
+        }
         snapshotFlow {
-            list.isScrollInProgress || moved || !list.canScrollForward && !list.canScrollBackward && list.layoutInfo.totalItemsCount > 0 && pages.indices.all(::settled)
+            list.isScrollInProgress || moved || !list.canScrollForward && !list.canScrollBackward && list.layoutInfo.totalItemsCount > 0 && strung.all { part -> (0 until part.size).all { settled(part.held, it) } }
         }.first { it }
-        snapshotFlow { place() }.filterNotNull().collect { (p, w) -> onAt(p, w) }
+        snapshotFlow { place() }.filterNotNull().collect { (c, p, w) -> at(c, p, w) }
     }
     // Back where it was left inside its page, once that page is drawn and so as tall as it will be: its point there
     // across the middle of the screen. Not if the strip was moved meanwhile.
     LaunchedEffect(list) {
         if (startWithin <= 0f) return@LaunchedEffect
-        withTimeoutOrNull(20_000) { snapshotFlow { files[start]?.takeIf { it.isNotEmpty() }?.let { shapes[it] } }.filterNotNull().first() } ?: return@LaunchedEffect
+        val held = strung[0].held
+        withTimeoutOrNull(20_000) { snapshotFlow { held.files[start]?.takeIf { it.isNotEmpty() }?.let { shapes[it] } }.filterNotNull().first() } ?: return@LaunchedEffect
         if (moved || list.firstVisibleItemIndex != start || list.firstVisibleItemScrollOffset != 0) return@LaunchedEffect
-        within(start, startWithin)
+        within(0, start, startWithin)
     }
     // A page at the top of the screen, partly scrolled past, that changes height (still coming, then drawn): what is under
     // it kept where it is on the screen, not pushed down or pulled up all at once, as the strip jumped while scrolled.
@@ -546,7 +628,7 @@ private fun Strip(
     }
     // Pages not here yet are as tall as the chapter's others are (a webtoon's slices are mostly alike), not a guess of
     // their own that changes as each comes.
-    val usual by remember { derivedStateOf { pages.indices.mapNotNull { i -> files[i]?.let { shapes[it] } }.sorted().let { it.getOrNull(it.size / 2) } } }
+    val usual by remember { derivedStateOf { strung.last().held.let { h -> h.files.values.mapNotNull { shapes[it] } }.ifEmpty { strung[0].held.files.values.mapNotNull { shapes[it] } }.sorted().let { it.getOrNull(it.size / 2) } } }
     var height by remember { mutableIntStateOf(1000) }
     keys.value = { k ->
         val by = when (k) { Key.DirectionDown, Key.DirectionRight, Key.Spacebar, Key.PageDown -> .8f; Key.DirectionUp, Key.DirectionLeft, Key.PageUp -> -.8f; else -> 0f }
@@ -559,7 +641,10 @@ private fun Strip(
         { x, y -> zones.at(x, y).let { if (it != 0) { onMove(); scope.launch { list.animateScrollBy(.8f * it * height) } } else onTap() } }, strip = true, stopping = { flinging }) { BoxWithConstraints(Modifier.fillMaxSize()) {
         val column = if (width < 0) maxWidth else if (width > 0) minOf(maxWidth, width.dp) else readingColumn(maxWidth, maxHeight)
         LazyColumn(Modifier.fillMaxSize().onSizeKnown { height = it }.scrollBar(list), list, horizontalAlignment = Alignment.CenterHorizontally, flingBehavior = fling) {
-            items(pages.size, key = { it }) { i -> LaunchedEffect(Unit) { want(i) }; PagePicture(files[i], failed[i], true, Modifier.width(column), shapes, guess = usual) { want(i) } }
+            parts.forEachIndexed { k, part -> val h = part.held
+                if (k > 0) item(key = "name " + part.chapter.data) { Txt(part.chapter.label, type.label.copy(color = LocalPageLook.current.ink.copy(alpha = .75f), textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.width(column).padding(horizontal = 24.dp, vertical = 26.dp), 2) }
+                items(part.size, key = { if (k == 0) "$it" else "$it " + part.chapter.data }) { i -> LaunchedEffect(Unit) { want(h, i) }; PagePicture(h.files[i], h.failed[i], true, Modifier.width(column), shapes, guess = usual) { want(h, i) } }
+            }
             item(key = "end") { ChapterEnd(next, onNext) }
         }
     } }
@@ -580,7 +665,9 @@ private fun Paged(
 ) {
     val pager = rememberPagerState(start) { pages.size + 1 }
     val ground = LocalPageLook.current.ground; val paper = LocalPageLook.current.paper
-    val light = LocalStore.current.light; val density = LocalDensity.current
+    val store = LocalStore.current; val density = LocalDensity.current
+    // Curled, slid (as it is where graphics are light), or there at once.
+    val way = store.prefs.reader.turn.here(store.light, PageTurn.Slide); val atOnce by rememberUpdatedState(way == PageTurn.None)
     val scope = rememberCoroutineScope()
     // Each page as wide as the screen: one taller than it scrolls down before the next is turned to.
     val scrolls = remember { mutableStateMapOf<Int, ScrollState>() }
@@ -600,7 +687,7 @@ private fun Paged(
         val s = withTimeoutOrNull(20_000) { snapshotFlow { scrolls[j.page]?.takeIf { it.maxValue in 1 until Int.MAX_VALUE } }.filterNotNull().first() } ?: return@LaunchedEffect
         s.scrollTo((j.within * s.maxValue).toInt())
     }
-    fun turn(by: Int) { scope.launch { pager.animateScrollToPage((pager.currentPage + by).coerceIn(0, pages.size)) } }
+    fun turn(by: Int) { scope.launch { pager.turnTo((pager.currentPage + by).coerceIn(0, pages.size), atOnce) } }
     var height by remember { mutableIntStateOf(1000) }
     // By itself: down a tall page, then the next, a step at a time, sooner the faster it is.
     LaunchedEffect(auto, speed) {
@@ -612,7 +699,7 @@ private fun Paged(
                 when {
                     s != null && s.canScrollForward -> s.animateScrollBy(height * .8f)
                     pager.currentPage >= pages.size - 1 -> { onAutoEnd(); break }
-                    else -> pager.animateScrollToPage(pager.currentPage + 1)
+                    else -> pager.turnTo(pager.currentPage + 1, atOnce)
                 }
             } catch (e: CancellationException) { if (!isActive) throw e }
         }
@@ -674,9 +761,9 @@ private fun Paged(
     }
     HorizontalPager(pager, Modifier.fillMaxSize().onSizeChanged { width = it.width; height = it.height }.then(turns), reverseLayout = backwards, key = { it }, beyondViewportPageCount = 1,
         // A fling, however hard, turns one page.
-        flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(pager, pagerSnapDistance = androidx.compose.foundation.pager.PagerSnapDistance.atMost(1))) { i ->
-        // A page turned as in a book, curled over as the novel reader's is (Lims, Discord); slid where graphics are light.
-        val turned = if (light) Modifier else Modifier.paperTurn(backwards, ground, paper,
+        flingBehavior = onePageFling(pager, way == PageTurn.None)) { i ->
+        // A page turned as in a book, curled over as the novel reader's is (Lims, Discord), where it curls.
+        val turned = if (way != PageTurn.Curl) Modifier else Modifier.paperTurn(backwards, ground, paper,
             { room -> sheetAt(i, room)?.let { maxOf(it.width, sheetAt(i + 1, room)?.width ?: 0f) } ?: room.width }, { room -> sheetAt(i, room) }) { (pager.currentPage - i) + pager.currentPageOffsetFraction }
         if (i == pages.size) Box(turned.fillMaxSize().background(ground), Alignment.Center) { ChapterEnd(next, onNext) }
         else {
@@ -742,7 +829,9 @@ private fun Spreads(
     shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, zones: TapZones, onAutoEnd: () -> Unit, onMove: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
 ) {
     val ground = LocalPageLook.current.ground
-    val light = LocalStore.current.light; val density = LocalDensity.current
+    val store = LocalStore.current; val density = LocalDensity.current
+    // Curled, slid (as it is where graphics are light), or there at once.
+    val way = store.prefs.reader.turn.here(store.light, PageTurn.Slide); val atOnce by rememberUpdatedState(way == PageTurn.None)
     fun shapeAt(i: Int) = files[i]?.let { shapes[it] }
     // Which pages are wider than high is known as they are drawn: the pairs after one change then.
     val spreads by remember(pages) { derivedStateOf { spreadsOf(pages.size) { i -> (shapeAt(i) ?: 0f) > 1f } } }
@@ -761,14 +850,14 @@ private fun Spreads(
     LaunchedEffect(jump) { val j = jump ?: return@LaunchedEffect; shownPage = j.page; pager.scrollToPage(spreadOf(j.page)) }
     // The two spreads ahead of what is shown as well.
     LaunchedEffect(pager.currentPage, spreads) { spreads.getOrNull(pager.currentPage + 1)?.forEach(want); spreads.getOrNull(pager.currentPage + 2)?.forEach(want) }
-    fun turn(by: Int) { scope.launch { pager.animateScrollToPage((pager.currentPage + by).coerceIn(0, spreads.size)) } }
+    fun turn(by: Int) { scope.launch { pager.turnTo((pager.currentPage + by).coerceIn(0, spreads.size), atOnce) } }
     // By itself: the next two, a while apart, sooner the faster it is.
     LaunchedEffect(auto, speed) {
         if (!auto) return@LaunchedEffect
         while (true) {
             delay((16 - speed) * 1000L * 3 / 2)
             if (pager.currentPage >= spreads.size - 1) { onAutoEnd(); break }
-            try { pager.animateScrollToPage(pager.currentPage + 1) } catch (e: CancellationException) { if (!isActive) throw e }
+            try { pager.turnTo(pager.currentPage + 1, atOnce) } catch (e: CancellationException) { if (!isActive) throw e }
         }
     }
     keys.value = { k ->
@@ -798,7 +887,7 @@ private fun Spreads(
         }
     }
     HorizontalPager(pager, Modifier.fillMaxSize().then(turns), reverseLayout = backwards, beyondViewportPageCount = 1,
-        flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(pager, pagerSnapDistance = androidx.compose.foundation.pager.PagerSnapDistance.atMost(1))) { s ->
+        flingBehavior = onePageFling(pager, way == PageTurn.None)) { s ->
         val pair = spreads.getOrNull(s)
         // Turned as one page is, the paper their margins and all.
         fun sheetAt(n: Int, room: Size) = spreads.getOrNull(n)?.let { p -> with(density) {
@@ -806,7 +895,7 @@ private fun Spreads(
             val high = minOf(room.height - around, (room.width - around - seams) / shape)
             Size(high * shape + seams + around, high + around)
         } }
-        val turned = if (light) Modifier else Modifier.paperTurn(backwards, ground, Color.White,
+        val turned = if (way != PageTurn.Curl) Modifier else Modifier.paperTurn(backwards, ground, Color.White,
             { room -> sheetAt(s, room)?.let { maxOf(it.width, sheetAt(s + 1, room)?.width ?: 0f) } ?: room.width }, { room -> sheetAt(s, room) }) { (pager.currentPage - s) + pager.currentPageOffsetFraction }
         if (pair == null) Box(turned.fillMaxSize().background(ground), Alignment.Center) { ChapterEnd(next, onNext) }
         else Zoomed(turned.fillMaxSize().background(ground), { x, y -> zones.at(x, y, backwards).let { if (it != 0) { onMove(); turn(it) } else onTap() } }) {

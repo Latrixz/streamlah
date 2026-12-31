@@ -178,14 +178,14 @@ internal fun ColumnScope.PhonePlanner(nav: Nav, id: String, next: NextOf, week: 
     var now by remember { mutableLongStateOf(store.platform.now()) }
     LaunchedEffect(Unit) { while (true) { delay(60_000); now = store.platform.now() } }
     val thisDay = (now + zoneOffsetMs(now)).floorDiv(DAY_MS)
-    val days = remember(airing, store.airing, thisDay) { week(airing, store.airing, thisDay - 1, thisDay + 5) }
+    val days = remember(airing, store.airing, thisDay) { week(airing, store.airing, thisDay - 1, thisDay + WEEKS_ON) }
     // Whatever is in the list, all of it seen: said, in place of the big picture. A collection keeps those seen; My list's leaves them out.
     val caught = remember(next.titles, store.saved.history, store.saved.marks) { next.titles.none { t -> store.progress(t)?.caughtUp?.not() ?: (store.marks(t).values.none { it >= 1f } || t.read && store.unread(t) > 0) } }
     val first = next.titles.firstOrNull().takeIf { !caught }
     ViewRow(false, { store.pickView(id, it) }, order ?: (next.sort?.label ?: tr("Your own order")).takeIf { next.titles.size > 1 }, { sortSheet(nav, next) }.takeIf { next.sortBy != null })
     val (pulls, pullMark) = rememberPull(store.updating != null) { store.scope.launch { store.updateLibrary(true, week.filter { it.forReading }) } }
     Box(Modifier.fillMaxWidth().weight(1f)) {
-        Margins(14.dp, 90.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().then(if (reading) pulls else Modifier).scrollBar(barred), barred, contentPadding = PaddingValues(top = 8.dp, bottom = 120.dp)) {
+        Margins(14.dp, 90.dp) { val barred = rememberLazyListState(); val weeks = rememberWeekScroll(barred); LazyColumn(Modifier.fillMaxSize().then(if (reading) pulls else Modifier).scrollBar(barred), barred, contentPadding = PaddingValues(top = 8.dp, bottom = 120.dp)) {
             item(key = " first") {
                 if (first != null) NextCard(nav, next, first, nextWordOf(store, next.titles))
                 else EmptyPage(Icons.check, tr("All caught up"),
@@ -207,10 +207,10 @@ internal fun ColumnScope.PhonePlanner(nav: Nav, id: String, next: NextOf, week: 
                 PlannedChapters(nav, week.filter { it.forReading }, EDGE)
             }
             if (!books && airing.isNotEmpty()) item(key = " week") {
-                Heading(tr("This week"), null, EDGE, Modifier.padding(top = 26.dp))
+                Heading(tr("This week"), null, EDGE, Modifier.padding(top = 26.dp), tr("Month"), { nav.push(Screen.Calendar(planMedia(id) ?: libraryOwn(store))) })
                 if (days.none { it.second.isNotEmpty() }) Txt(if (store.airingBusy) tr("Looking for this week's episodes") else tr("Nothing new is due this week"), LocalType.current.body, Modifier.padding(horizontal = EDGE, vertical = 4.dp), 2)
-                else PhoneWeek(nav, days, thisDay, now)
             }
+            if (!books && days.any { it.second.isNotEmpty() }) phoneWeek(nav, weeks, days, thisDay, now)
         } }
         if (reading) pullMark()
     }
@@ -388,41 +388,6 @@ private const val BOOKS_MOST = 8
 internal fun RoundKey(icon: ImageVector, tip: String, modifier: Modifier = Modifier, onClick: () -> Unit) =
     Box(modifier.pressable(20.dp, onClick = onClick).semantics { contentDescription = tip }.size(40.dp).background(Ink.raised, CircleShape), Alignment.Center) { Icon(icon, 16.dp, Ink.ivory) }
 
-/** The week on a phone: its days in a strip, today's lit, a dot under one that brings something; then those days, each with its episodes. A day pressed shows it alone, and again all of them. */
-@Composable
-private fun PhoneWeek(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisDay: Long, now: Long) {
-    val store = LocalStore.current; val type = LocalType.current
-    var only by remember(thisDay) { mutableStateOf<Long?>(null) }
-    Row(Modifier.padding(horizontal = EDGE - 6.dp).fillMaxWidth().focusGroup()) {
-        for ((day, dues) in days) {
-            val today = day == thisDay; val lit = only == day || only == null && today
-            Column(Modifier.weight(1f).then(if (dues.isNotEmpty()) Modifier.pressable(14.dp) { only = if (only == day) null else day } else Modifier)
-                .background(if (lit) Ink.ivory.copy(alpha = .1f) else Color.Transparent, RoundedCornerShape(14.dp)).padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Txt(dayWord(day), type.small.copy(fontSize = 11.sp, color = if (today) Ink.pandan else Ink.mute), maxLines = 1)
-                Txt(today(day * DAY_MS)[2].toString(), type.row.copy(color = if (dues.isNotEmpty() || today) Ink.ivory else Ink.mute), Modifier.padding(top = 2.dp))
-                Box(Modifier.padding(top = 5.dp).size(5.dp).background(if (dues.isNotEmpty()) Ink.pandan else Color.Transparent, CircleShape))
-            }
-        }
-    }
-    Column(Modifier.padding(horizontal = EDGE).focusGroup()) {
-        for ((day, dues) in days) {
-            if (dues.isEmpty() || only != null && only != day) continue
-            Txt(if (day == thisDay) tr("Today") else tr("{1} {2}", dayWord(day), today(day * DAY_MS)[2]), type.small.copy(fontSize = 13.sp), Modifier.padding(top = 16.dp, bottom = 4.dp))
-            for (d in dues) key(d.title.key) {
-                val out = d.aired.out(now); val p = store.progress(d.title)
-                Row(Modifier.fillMaxWidth().pressable(12.dp) { nav.push(Screen.DetailsOf(d.title)) }.padding(vertical = 6.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-                    WidePicture(d.title, p)
-                    Column(Modifier.weight(1f)) {
-                        Txt(d.title.name, type.label, maxLines = 2)
-                        Txt(dueLine(d, now), type.small.copy(color = if (out) Ink.pandan else Ink.mute), Modifier.padding(top = 2.dp), 2)
-                    }
-                    if (out && p != null && !p.caughtUp) RoundKey(Icons.play, tr("Play")) { playNext(nav, store, d.title) }
-                }
-            }
-        }
-    }
-}
-
 /** A show's wide picture for a line of the week; its poster whole, over its own colours, where it has none. */
 @Composable
 internal fun WidePicture(t: Title, p: Progress?, w: Dp = 112.dp, h: Dp = 63.dp, radius: Dp = 12.dp) {
@@ -476,7 +441,9 @@ internal fun LibraryNothing(nav: Nav, kind: Media?) {
             else -> emptyList()
         } } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
     }
-    PhoneScroll(nav) {
+    val wide = LocalWide.current
+    val watched = rememberWatchedWeek(kind)
+    val invite: @Composable () -> Unit = {
         EmptyPage(Icons.library, tr("Your list starts here"), when (kind) {
             null, Media.Films -> tr("Save a film or show and it waits here, with its new episodes.")
             Media.Anime -> tr("Save an anime and it waits here, with its new episodes.")
@@ -490,7 +457,17 @@ internal fun LibraryNothing(nav: Nav, kind: Media?) {
             Button(tr("Import a list")) { store.pickText { store.importList(null, it, kind?.takeIf { k -> k == Media.Manga || k == Media.Novels }) } }
             if ((kind == null || kind == Media.Novels) && store.ownBooks.can) Button(tr("Import EPUB books")) { importBooks(store) }
         }
+        if (wide) WideWatchedWeek(nav, kind, watched)
         if (popular.isNotEmpty()) PlusRow(nav, tr("Popular now"), tr("My list"), popular, { findSomething(nav) }) { store.toggleSaved(it) }
+    }
+    // What they watch comes first on a phone, its weeks scrolled as the planner's; the way to save after them.
+    if (wide || !watched.any) PhoneScroll(nav) { invite() }
+    else { val list = rememberLazyListState(); val weeks = rememberWeekScroll(list)
+        Margins(14.dp, 90.dp) { LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 120.dp)) {
+            item(key = " week") { Heading(tr("This week"), null, EDGE, Modifier.padding(top = 8.dp), tr("Month"), { nav.push(Screen.Calendar(kind)) }) }
+            phoneWeek(nav, weeks, watched.days, watched.thisDay, watched.now)
+            item(key = " invite") { Column(Modifier.padding(top = 26.dp)) { invite() } }
+        } }
     }
 }
 

@@ -40,7 +40,9 @@ data class Ambience(val on: Boolean = false, val scene: String = Scene.Cosy.key,
     /** Nor this, and here for the same reason: the time and the battery at the bottom of a novel ([ReadClock]). */
     val clock: ReadClock = ReadClock(),
     /** Nor this: a novel's letters ([BookLetters.key]), "" the serif or plain of [Prefs.bookSerif]. */
-    val letters: String = "") {
+    val letters: String = "",
+    /** Nor this: how a novel's page goes over to the next, page by page. */
+    val turn: PageTurn = PageTurn.Curl) {
     /** The scene that plays: one that isn't known here, or a mix of the person's own with nothing in it, is the first ready one. */
     val now get() = Scene.of(scene).let { if (it == Scene.Mine && own.isEmpty()) Scene.Cosy else it }
     val own: Map<NatureSound, Int> get() = mine.entries.mapNotNull { (k, v) -> NatureSound.of(k)?.let { it to v.coerceIn(5, 100) } }.sortedBy { it.first }.toMap()

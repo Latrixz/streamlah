@@ -117,9 +117,9 @@ fun ColumnScope.CollectionPlanner(nav: Nav, c: OwnList, /** In a kind's Library,
 fun ColumnScope.MyListPlanner(nav: Nav, id: String, shown: List<Title>) {
     val store = LocalStore.current
     val next = rememberNextOf(nav, id, shown) ?: return
-    // All's week has the trackers' shows too, each once.
-    val lists = store.trackers.lists.all
-    val week = remember(shown, lists, id) { if (id == MY_PLAN) withTracked(shown, lists.values) else shown }
+    // All's week has the trackers' shows too, each once; and every one of them what is watched of it, saved or not.
+    val lists = store.trackers.lists.all; val lately = rememberLately()
+    val week = remember(shown, lists, id, lately) { withWatched(if (id == MY_PLAN) withTracked(shown, lists.values) else shown, planMedia(id).let { m -> if (m == null) lately else lately.filter { store.kindOf(it) == m } }) }
     Planner(nav, id, next, week) { nav.stack.clear(); nav.searchHere = false; nav.searchExplore = false; nav.tab = Tab.Search }
 }
 
@@ -135,8 +135,11 @@ fun ColumnScope.TrackerPlanner(nav: Nav, t: Tracker) {
 
 /** Next to watch ([next]), then This week (of [week]'s shows), as this screen has them: a phone's, or a wide one's. [top]: the goal. */
 @Composable
-private fun ColumnScope.Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, /** A word on its order where it isn't the person's (a tracker's). */ order: String? = null, top: (@Composable () -> Unit)? = null, add: (() -> Unit)?) =
-    if (LocalWide.current) WidePlanner(nav, id, next, week, order, top, add) else PhonePlanner(nav, id, next, week, order, top, add)
+private fun ColumnScope.Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, /** A word on its order where it isn't the person's (a tracker's). */ order: String? = null, top: (@Composable () -> Unit)? = null, add: (() -> Unit)?) {
+    val store = LocalStore.current; val off = store.prefs.orders.offCalendar
+    val shown = remember(week, off) { if (off.isEmpty()) week else week.filter { !store.offCalendar(it) } }
+    if (LocalWide.current) WidePlanner(nav, id, next, shown, order, top, add) else PhonePlanner(nav, id, next, shown, order, top, add)
+}
 
 /**
  * Next to watch's sort ([PlanSort]): the person's own order or one kept sorted, chosen from a sheet (a remote goes through it as any).
@@ -155,13 +158,13 @@ internal fun sortSheet(nav: Nav, next: NextOf) {
 
 /** "See all", at a part's name. */
 @Composable
-internal fun SeeAll(modifier: Modifier = Modifier, onClick: () -> Unit) = Row(modifier.pressable(16.dp, onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("See all"), LocalType.current.small, maxLines = 1); Icon(Icons.forward, 14.dp, Ink.mute) }
+internal fun SeeAll(modifier: Modifier = Modifier, word: String = tr("See all"), onClick: () -> Unit) = Row(modifier.pressable(16.dp, onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(word, LocalType.current.small, maxLines = 1); Icon(Icons.forward, 14.dp, Ink.mute) }
 
 /** A part's name, and a word on it: beside it where there is room, under it on a phone (a long language's is whole there). */
 @Composable
-internal fun Heading(text: String, note: String?, edge: Dp, modifier: Modifier = Modifier, see: (() -> Unit)? = null) {
+internal fun Heading(text: String, note: String?, edge: Dp, modifier: Modifier = Modifier, /** What [see] is called, where it isn't See all. */ word: String? = null, see: (() -> Unit)? = null) {
     val type = LocalType.current
-    @Composable fun See() = see?.let { SeeAll(onClick = it) }
+    @Composable fun See() = see?.let { SeeAll(word = word ?: tr("See all"), onClick = it) }
     if (LocalWide.current) Row(modifier.padding(start = edge, end = edge, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.Bottom) {
         Txt(text, type.row)
         if (note != null) Txt(note, type.small, Modifier.weight(1f).padding(bottom = 1.dp)) else Spacer(Modifier.weight(1f))
@@ -281,6 +284,7 @@ internal fun dayWord(day: Long) = when (weekday(day)) { 0 -> tr("Mon"); 1 -> tr(
 
 /** An episode as a day lists it: which, and when (an hour where AniList says one), or that it is out. */
 internal fun dueLine(d: DueEpisode, now: Long): String {
+    if (d.title.isFilm) return tr("Film")
     // A first season goes without saying: E10, not S1 E10.
     val which = place(d.aired.season?.takeIf { it > 1 }, d.aired.episode).orEmpty() + (d.until?.let { "–$it" } ?: "")
     val at = d.aired.at + zoneOffsetMs(d.aired.at)

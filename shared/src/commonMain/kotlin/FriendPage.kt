@@ -94,6 +94,7 @@ fun FriendPage(nav: Nav, key: String) {
                 if (shown.hours != null && shown.titles != null) Box(Modifier.padding(horizontal = 12.dp, vertical = 4.dp).width(1.dp).fillMaxHeight().background(Ink.line))
                 shown.titles?.let { Figure(Icons.film, it.toString(), tr("Titles watched"), false, Modifier.weight(1f)) }
             } } }
+            shown.heard?.let { h -> item { ShownCard { Row(Modifier.fillMaxWidth()) { Figure(MusicIcons.note, groupedNumber(h), tr("Hours listened"), true, Modifier.weight(1f)) } } } }
             shown.taste?.takeIf { it.isNotEmpty() }?.let { t -> item { Taste(t.map { it.kind to it.share }, theirs = true) } }
             shown.recent?.let { r -> item { ShownCard(Modifier, PaddingValues(top = 16.dp, bottom = 16.dp)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Chip(Icons.clock); Txt(tr("Watched lately"), type.row, Modifier.weight(1f), 1) }
@@ -295,7 +296,7 @@ private fun NothingShared(c: Contact) {
                 }
         }
         Txt(tr("{1} hasn't shared more yet.", c.label), type.row, Modifier.padding(start = 4.dp, top = 18.dp), 2)
-        Txt(tr("What they choose to share shows here: hours watched, taste, what they watched lately and their list."), type.small, Modifier.padding(start = 4.dp, top = 4.dp), 3)
+        Txt(tr("What they choose to share shows here: hours watched and listened, taste, what they watched lately and their list."), type.small, Modifier.padding(start = 4.dp, top = 4.dp), 3)
     }
 }
 

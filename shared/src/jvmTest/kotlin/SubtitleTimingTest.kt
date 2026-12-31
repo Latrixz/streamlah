@@ -71,6 +71,27 @@ class SubtitleTimingTest {
         assertEquals(2_000 + 147_456, Timing(2_000, 9.0, 25 / 23.976).at(3_600_000))
     }
 
+    private fun talk(seed: Int): ArrayList<Said> {
+        val r = Random(seed); val lines = ArrayList<Said>(); var t = 5_000L
+        while (t < 600_000) { val len = 800L + r.nextLong(3500); lines += Said(t, t + len); t += len + 200 + r.nextLong(if (r.nextInt(5) == 0) 15_000 else 2500) }
+        return lines
+    }
+    /** Other videos' lines are never taken, however many are tried (Mr. Human, Discord: moved by 44 seconds). */
+    @Test fun neverAnothers() {
+        val heard = sound(talk(7), Random(7))
+        for (seed in 100 until 140) for ((a, b) in listOf(0L to 120_000L, 60_000L to 300_000L, 60_000L to 540_000L))
+            assertNull(Timer.time(heard, talk(seed), a, b), "seed $seed, $a to $b")
+    }
+    /** After an advert or a cut the lines are timed by what is heard now, not by the minutes before it. */
+    @Test fun byWhatIsNear() {
+        val lines = talk(7); val heard = sound(lines, Random(7))
+        val cut = lines.map { val d = if (it.fromMs < 300_000) 9_000L else 2_000L; Said(it.fromMs + d, it.toMs + d) }
+        for ((near, want) in listOf(540_000L to -2_000L, 60_000L to -9_000L)) {
+            val found = assertNotNull(Timer.time(heard, cut, 60_000, 540_000, nearMs = near), "near $near")
+            assertTrue(abs(found.delayMs - want) <= 100, "near $near: ${found.delayMs}")
+        }
+    }
+
     private fun sound(lines: List<Said>, r: Random): Heard {
         val heard = Heard(); val ear = Ear(heard)
         val rate = 16000; val total = 600 * rate
@@ -127,19 +148,17 @@ class SubtitleTimingNoise {
         var at = 0
         while (at < shorts.size) { val n = minOf(4096, shorts.size - at); ear.hear16(shorts.copyOfRange(at, at + n), n, 1, 16000, at * 1_000_000L / 16000); at += n }
         val r = Random(1)
-        val sures = ArrayList<Double>()
+        var taken = 0
         repeat(200) {
             // The same lines' lengths and gaps, in another order: as a subtitle of something else would be.
             val lens = lines.map { it.toMs - it.fromMs }.shuffled(r); val gaps = lines.zipWithNext { a, b -> b.fromMs - a.toMs }.shuffled(r)
             var t = lines.first().fromMs; val fake = ArrayList<Said>()
             for (i in lens.indices) { fake += Said(t, t + lens[i]); t += lens[i] + (gaps.getOrNull(i) ?: 1000) }
             val (a, b) = listOf(0L to 240_000L, 120_000L to 420_000L, 300_000L to 600_000L, 0L to 734_000L)[it % 4]
-            val found = Timer.time(heard, fake, a, b, least = 0.0)
-            sures += found?.sure ?: 0.0
+            if (Timer.time(heard, fake, a, b) != null) taken++
         }
-        sures.sort()
-        println("wrong: max ${sures.last()} p99 ${sures[197]} p95 ${sures[190]} median ${sures[100]}")
-        assertTrue(sures.last() < Timer.SURE, "another video's subtitle taken: ${sures.last()}")
+        println("wrong: $taken of 200 taken")
+        assertTrue(taken <= 5, "another video's subtitle taken $taken times of 200")
         for ((a, b) in listOf(0L to 240_000L, 120_000L to 420_000L, 300_000L to 600_000L, 0L to 734_000L, 400_000L to 734_000L, 0L to 120_000L)) println("right ${a/1000}-${b/1000}: ${Timer.time(heard, lines, a, b, least = 0.0)}")
     }
 }
@@ -236,7 +255,11 @@ class SubtitleTimingStalls {
 /** Each subtitle's timing is its own, starts anew with each episode, and one set by hand stays (Neko Daioh, Discord). */
 class SubtitleTimingKept {
     /** Speaks where its subtitle's lines are, [late] ms later and at [pace]. */
-    private class Speaks(var late: Long = 0, var pace: Double = 1.0) : Player {
+    private class Speaks(var late: Long = 0, var pace: Double = 1.0, val taps: Boolean = false) : Player {
+        /** What it plays is heard, where it [taps] (Android). */
+        var ear: Ear? = null; var read = 0L
+        override fun listen(ear: Ear?): Boolean { this.ear = ear; return taps }
+        suspend fun plays(toMs: Long) { say(positionMs, toMs, ear!!); positionMs = toMs }
         override var positionMs = 0L; override val durationMs = 3_600_000L; override val bufferedMs = 0L
         override val playing = true; override val buffering = false; override val ended = false; override val failure: Failure? = null; override val height = 1080; override val showing = true
         override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {}
@@ -248,7 +271,8 @@ class SubtitleTimingKept {
         val lines = java.util.Random(7).let { r -> var t = 1_000L; List(400) { val a = t; val b = a + 700 + r.nextInt(2_500); t = b + 300 + r.nextInt(4_000); Said(a, b) } }
         private fun clock(ms: Long) = "%02d:%02d:%02d,%03d".format(ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
         override suspend fun subtitleFile() = lines.withIndex().joinToString("") { (i, l) -> "${i + 1}\n${clock(l.fromMs)} --> ${clock(l.toMs)}\nLine\n\n" }
-        override suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear): Boolean {
+        override suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear): Boolean { read += toMs - fromMs; return say(fromMs, toMs, ear) }
+        private fun say(fromMs: Long, toMs: Long, ear: Ear): Boolean {
             val rate = 8_000; val said = lines.map { (it.fromMs * pace + late).toLong()..(it.toMs * pace + late).toLong() }
             for (sec in fromMs / 1000 until toMs / 1000) {
                 val near = said.filter { it.last >= sec * 1000 && it.first <= sec * 1000 + 1000 }
@@ -302,5 +326,30 @@ class SubtitleTimingKept {
         c.press(); assertTrue(abs(c.delay - 8_000) <= 200, "${c.delay}")
         assertEquals(400L, (c.t.state as TimingState.Moved).beforeMs)
         c.t.undo(); assertEquals(400L, c.delay); assertEquals(400L, c.p.given)
+    }
+
+    /** Pressed where they look wrong though what is past matches: what comes next is heard before they are said to be right. */
+    @Test fun rightOnlyByWhatIsNext() = runBlocking {
+        val c = Case(this, Speaks())
+        c.t.shown("s0", "English", "e1"); c.press(); assertEquals(TimingState.Right, c.t.state)
+        val read = c.p.read
+        // An advert since: the sound ahead is 8 s on.
+        c.p.positionMs = read; c.p.late = 8_000
+        c.press(); assertTrue(c.p.read > read, "nothing more was heard")
+        assertTrue(abs(c.delay - 8_000) <= 200, "${c.delay} ${c.t.state}")
+    }
+
+    /** Once pressed, kept in time as it plays past an advert, where the sound is heard (Android); not once moved by hand. */
+    @Test fun keptInTime() = runBlocking {
+        val c = Case(this, Speaks(late = 3_000, taps = true)); c.t.everyMs = 50
+        val following = launch { c.t.follow { false } }; yield()
+        c.t.shown("s0", "English", "e1")
+        c.p.plays(300_000); delay(1_000); assertEquals(0L, c.delay)
+        c.press(); assertTrue(abs(c.delay - 3_000) <= 200, "${c.delay}")
+        c.p.late = 9_000
+        for (at in 330_000L..780_000L step 30_000) { c.p.plays(at); delay(300) }
+        assertTrue(abs(c.delay - 9_000) <= 200, "${c.delay}"); assertTrue((c.t.state as TimingState.Moved).byItself)
+        c.t.byHand(500); c.p.plays(1_000_000); delay(1_000); assertEquals(500L, c.delay)
+        following.cancel()
     }
 }

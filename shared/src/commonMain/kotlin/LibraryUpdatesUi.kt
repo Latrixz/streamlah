@@ -226,7 +226,7 @@ private fun lineKey(n: NewChapter) = n.key + "|" + n.id
 
 /** Being chosen: a tick on a round where it is, an empty round where it isn't. */
 @Composable
-private fun PickMark(chosen: Boolean, size: Dp) =
+internal fun PickMark(chosen: Boolean, size: Dp) =
     Box(Modifier.size(size).semantics { selected = chosen }.background(if (chosen) Ink.pandan else Color(0x33000000), CircleShape)
         .border(2.dp, if (chosen) Ink.pandan else Ink.ivory.copy(alpha = .7f), CircleShape), Alignment.Center) {
         if (chosen) Icon(Icons.check, size * .6f, Ink.on)

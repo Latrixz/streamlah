@@ -34,6 +34,8 @@ class DownloadsTest {
     @Volatile private var mute = 0
     /** Android's leave to see videos: not given yet, given when asked, and how often it was asked for. */
     @Volatile private var asks = false; @Volatile private var leave = false; @Volatile private var askedToFind = 0
+    /** The files here are another app's, as Android sees it: not deleted, unless the person lets it when asked. */
+    @Volatile private var notOurs = false; @Volatile private var lets = false; private val askedToDelete = java.util.Collections.synchronizedList(ArrayList<String>())
     private fun store(scope: CoroutineScope = this.scope): Store {
         val real = DesktopPlatform(dir, dir, scope)
         val p = object : Platform by real {
@@ -55,6 +57,9 @@ class DownloadsTest {
             override val asksToFind get() = asks
             override suspend fun mayFind(): Boolean { askedToFind++; if (leave) { asks = false; dir.walkTopDown().forEach { it.setReadable(true) } }; return leave }
             override fun saveFiles(files: List<Pair<String, ByteArray>>, onFailed: () -> Unit, place: FilePlace?, onSaved: () -> Unit): Boolean { if (files.size > saveAsks) return false; asked += files.map { it.first }; onSaved(); return true }
+            override suspend fun delete(path: String) { if (!notOurs) real.delete(path) }
+            override suspend fun deleteTree(dir: String) { if (!notOurs) real.deleteTree(dir) }
+            override suspend fun askToDelete(paths: List<String>) { askedToDelete += paths.map { File(it).name }; if (lets) paths.forEach { File(it).delete() } }
             override suspend fun moveFile(from: String, to: String) = if (noRename) false else real.moveFile(from, to)
             // YouTube's own name of a video (oEmbed).
             override suspend fun fetch(url: String) = if ("youtube.com/oembed" in url) (if ("kJQP7kiw5Fk" in url) """{"title":"Luis Fonsi - Despacito ft. Daddy Yankee (Official Video)","author_name":"LuisFonsiVEVO"}""" else """{"title":"YouTube"}""") else real.fetch(url)
@@ -288,6 +293,20 @@ class DownloadsTest {
         sound.delete(); assertNull(d.local(mine, "d1"))
     }
     /** YUMENOVA (Discord): a file that is there but may not be read. The leave is asked for; refused, that is said and its source plays it, not the other sources unsaid. */
+    /** A file Android won't delete for the app (YUMENOVA, Discord: gone from the list, still in the folder): the person is asked, once for all; refused, that is said; never asked over what plays. */
+    @Test fun fileThatStays() = on {
+        val s = ready(); val d = s.downloads; val mine = t.copy(source = s.sources[0].id)
+        suspend fun keep(n: Int): File { begun.clear(); d.add(mine, listOf(e(n)), false, null, 0); until("begun") { begun.size == 1 }; gates.getValue(d.of(mine, "d$n")!!.dir).complete(Unit); until("done") { d.of(mine, "d$n")!!.state == Saved2.Done }; return File(d.of(mine, "d$n")!!.path!!) }
+        val files = (1..5).map { keep(it) }; s.notice = null
+        // Its own: gone, nothing asked.
+        d.remove(listOf(d.of(mine, "d1")!!.id)); until("gone") { !files[0].exists() }; delay(100); assertTrue(askedToDelete.isEmpty()); assertNull(s.notice)
+        notOurs = true; lets = true
+        d.remove(listOf("d2", "d3").map { d.of(mine, it)!!.id }); until("let") { !files[1].exists() && !files[2].exists() }; delay(100)
+        assertEquals(2, askedToDelete.size); assertNull(s.notice)
+        lets = false; askedToDelete.clear(); d.remove(listOf(d.of(mine, "d4")!!.id)); until("said") { s.notice != null }
+        assertEquals(1, askedToDelete.size); assertTrue("still in the folder" in s.notice!!); assertTrue(files[3].exists())
+        askedToDelete.clear(); s.notice = null; d.remove(listOf(d.of(mine, "d5")!!.id), ask = false); until("said") { s.notice != null }; assertTrue(askedToDelete.isEmpty())
+    }
     @Test fun fileThatWontOpen() = on {
         val s = ready(); val d = s.downloads; val mine = t.copy(source = s.sources[0].id)
         d.add(mine, listOf(e(1)), false, null, 0); until("begun") { begun.size == 1 }; gates.getValue(d.all[0].dir).complete(Unit); until("done") { d.all[0].state == Saved2.Done }

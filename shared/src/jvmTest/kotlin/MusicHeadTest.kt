@@ -92,6 +92,18 @@ class MusicHeadTest {
         }
     }; page("head-liked", On.Phone, before = { s -> repeat(4) { s.music.like(song(it)) } }, page = { n -> OwnMusicScreen(remember { Screen.OwnMusic(LIKED) }, n) }) }
 
+    /** A playlist of many covers: a wall of them over its top, small Shuffle and a pin that puts it first; graphics light, one cover. */
+    @Test fun wall() { for ((lang, on) in listOf("en" to On.Phone, "ta" to On.Phone, "zh" to On.Phone, "ar" to On.Phone, "en" to On.Computer, "ta" to On.Computer, "ar" to On.Computer, "en" to On.Tv, "ta" to On.Tv)) {
+        var id = ""; val many = (0..13).map { i -> song(i).copy(id = "w$i", art = cover(i, 300 + i)) }; assertEquals(14, wallOf(many).size); assertTrue(wallOf(many.take(5)).isEmpty())
+        page("head-wall-$lang-$on", on, lang, before = { s -> if (on == On.Tv && lang == "en") s.setPrefs { it.copy(graphics = Graphics.Full) }; done(s, 0..1); s.music.newList("Gym", listOf(song(1))); id = s.music.newList("Evening drive", many); s.music.newList("Last", listOf(song(2))) }, page = { n -> OwnMusicScreen(remember { Screen.OwnMusic(id) }, n) }) { s, _ ->
+            onNodeWithText(tr("Shuffle")).assertDoesNotExist(); onNodeWithContentDescription(tr("Shuffle")).assertExists()
+            val play = onNodeWithText(tr("Play")).getBoundsInRoot(); assertTrue(play.top < 480.dp, "Play is at $play")
+            if (on == On.Tv) onNodeWithText(tr("Play")).assert(isFocused())
+            onNodeWithContentDescription(tr("Pin playlist")).performClick(); settle(3); assertEquals(listOf(id), s.music.saved.pinned); assertEquals(id, s.music.saved.listsShown.first().id)
+            if (lang == "en" && on == On.Phone) { save("head-wall-pinned"); runOnIdle { s.music.deleteList(id) }; assertTrue(s.music.saved.pinned.isEmpty()) } else onNodeWithContentDescription(tr("Unpin playlist")).assertExists()
+        }
+    } }
+
     /** Arranged: a song dragged by its handle, one moved by keys; what came in meanwhile stays; the playlist keeps the order. */
     @Test fun arranging() {
         for ((lang, on) in listOf("en" to On.Phone, "ta" to On.Phone, "en" to On.Tv)) {
@@ -113,7 +125,7 @@ class MusicHeadTest {
                 // A song added on another device while this is open stays.
                 runOnIdle { val was = s.music.saved.lists.single { it.id == id }.songs; s.music.addTo(id, listOf(song(7))); s.music.arrange(id, was.reversed()) }
                 assertEquals(listOf("s4", "s3", "s0", "s2", "s1", "s7"), order())
-                onNodeWithText(tr("Done")).performClick(); settle(4); onNodeWithText(tr("Shuffle")).assertExists()
+                onNodeWithText(tr("Done")).performClick(); settle(4); onNodeWithContentDescription(tr("Shuffle")).assertExists()
             }
         }
     }
@@ -136,6 +148,23 @@ class MusicHeadTest {
             page("head-old-album", On.Phone, lang, Fake().apply { down = true }, p, page = { n -> MusicPageScreen(remember { Screen.MusicOf(album) }, n) }) { _, _ -> onNodeWithText(tr("This is how it was last time"), substring = true).assertExists(); onAllNodesWithText(song(0).title).onFirst().assertExists() }
         }
     }
+    /** YouTube Music's page on the 31st of December: two rows of one name, and a card twice in one. It closed the app (fak0785, Discord). */
+    @Test fun rowsOfOneName() {
+        val card = MusicItem(MusicKind.Playlist, "p1", "Countdown", "fake")
+        val source = object : MusicSource by Fake() { override suspend fun home() = listOf(MusicShelf("New Year's Eve", (0..3).map(::song)), MusicShelf("New Year's Eve", items = listOf(card, card))) }
+        for (on in On.entries) page("head-one-name-$on", on, before = { s -> s.music.sources.adding(source) }, page = { MusicScreen(it) }) { _, _ ->
+            onAllNodesWithText("New Year's Eve").assertCountEquals(2); onAllNodesWithText("Countdown").assertCountEquals(2) }
+    }
+
+    /** A source's home with two rows of one name, and someone twice in a cast. */
+    @Test fun homeRowsAndCastApart() {
+        fun row(n: String) = Row(n, emptyList())
+        assertEquals(listOf("Movies", "Movies (3)", "Shows", "Movies (2)", "Movies (4)"), listOf("Movies", "Movies", "Shows", "Movies (2)", "Movies").map(::row).apart().map { it.name })
+        val fine = listOf(row("Movies"), row("Shows")); assertSame(fine, fine.apart())
+        val who = Person("Nadia Rahman", null, "Mei")
+        page("cast-twice", On.Phone, page = { CastRow(listOf(who, who.copy(role = "Director")), Title("Harbour", "h", "fake"), 20.dp) }) { _, _ -> onAllNodesWithText("Nadia Rahman").assertCountEquals(2) }
+    }
+
     @Test fun keptPagesAreFew() = runBlocking {
         val gone = mutableListOf<String>(); val p = P(false); var hidden = false
         val pages = MusicPages(object : Platform by p { override fun dataPath(name: String) = name; override fun fileThere(path: String) = true; override suspend fun delete(path: String) { gone += path; p.files.remove(path) } }, { !hidden }, most = 3)

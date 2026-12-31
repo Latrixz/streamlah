@@ -7,7 +7,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.SaverScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -55,6 +60,8 @@ internal class ChosenWords : TextToolbar {
     private var mouse by mutableStateOf<Rect?>(null)
     /** Where the bar goes: over the words, or at the mouse. None while nothing is chosen. */
     val bar get() = at ?: mouse?.takeIf { by() != null }
+    /** The words themselves, for a card under them: Compose tells of a finger's with room for the handles, [HANDLES] of it. */
+    val spot get() = at?.let { it.copy(bottom = (it.bottom - HANDLES).coerceAtLeast(it.top + 1f)) } ?: bar
     private fun by() = states.firstOrNull { it.selectedTexts.isNotEmpty() }
     /** Copied: as Compose does it, or with a mouse, by [put] with the words. */
     fun copy(put: (String) -> Boolean): Boolean {
@@ -63,7 +70,11 @@ internal class ChosenWords : TextToolbar {
         return by()?.let { put(it.selectedTexts.joinToString("\n") { t -> t.text }) } == true
     }
     fun all() { if (at != null) all?.invoke() else by()?.selectAll() }
-    fun letGo() { at = null; mouse = null; cleared++ }
+    fun letGo() { at = null; mouse = null; card = null; cleared++ }
+    /** What a word chosen means, or words translated: a card at them, in the bar's place ([WordCard]). */
+    var card by mutableStateOf<WordAsk?>(null)
+    /** The words chosen, as they are drawn. */
+    fun words() = by()?.selectedTexts?.joinToString("\n") { it.text }.orEmpty()
 
     /** What each page composed has chosen (the pages beside the one read are there too, with nothing chosen). */
     private val states = mutableStateListOf<SelectionState>()
@@ -101,7 +112,9 @@ internal class ChosenWords : TextToolbar {
         return Modifier.onGloballyPositioned { here[0] = it }.pointerInput(Unit) {
             awaitPointerEventScope { while (true) {
                 val e = awaitPointerEvent(PointerEventPass.Initial); val p = e.changes.firstOrNull() ?: continue
-                if (e.type == PointerEventType.Press) { held = bar != null; mouse = null }
+                if (e.type == PointerEventType.Press) { held = bar != null || card != null; mouse = null
+                    // Pressed beside a word's card, it goes at once (what is chosen may take the tap for itself), and its bar doesn't come back.
+                    if (card != null) { card = null; at = null } }
                 else if (e.type == PointerEventType.Release && p.type == PointerType.Mouse) here[0]?.takeIf { it.isAttached }?.localToRoot(p.position)?.let { mouse = Rect(it, it).inflate(MOUSE_ROOM) }
             } }
         }
@@ -109,7 +122,7 @@ internal class ChosenWords : TextToolbar {
     /** The bars are up and moved about in with keys: the focus goes past the page to them, not onto its words (Down from the chapter's name stopped there). */
     var passed by mutableStateOf(false)
     /** A tap that only lets go of the words chosen: true where it was one. */
-    fun tapLetsGo(): Boolean { if (!held && bar == null) return false; held = false; letGo(); return true }
+    fun tapLetsGo(): Boolean { if (!held && bar == null && card == null) return false; held = false; letGo(); return true }
 
     /** The passage the chosen words begin in, on [page]: the one their top is in, else the last above it. */
     fun passage(page: Int): Int? {
@@ -142,15 +155,24 @@ internal fun Choosable(chosen: ChosenWords, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalTextToolbar provides chosen, androidx.compose.foundation.text.selection.LocalTextSelectionColors provides lit) { key(chosen.cleared) { SelectionContainer(chosen.state(), Modifier.focusProperties { canFocus = !chosen.passed || chosen.bar != null }) { content() } } }
 }
 
-/** The bar over the chosen words (under them where there's no room over), in the window [origin] is the top of. */
+/** What the bar over the chosen words can do besides copying them: each null where it can't. */
+internal class ChosenDoes(
+    /** Highlighted in a colour, or in another, or not any more: the one they have already (null: none), and what pressing one does. */ val pen: Pen? = null, val mark: ((Pen) -> Unit)? = null,
+    /** One word, or a name of a few: what it means, and into the novel's glossary. */ val define: (() -> Unit)? = null, val glossary: (() -> Unit)? = null, val translate: (() -> Unit)? = null)
+
+/** The bar over the chosen words (under them where there's no room over), in the window [origin] is the top of: the pens' colours, and what can be done with the words. */
 @Composable
-internal fun ChosenBar(chosen: ChosenWords, origin: Offset, /** What [onBookmark]'s key says of the words chosen. */ says: () -> String, onBookmark: (() -> Unit)?) {
+internal fun ChosenBar(chosen: ChosenWords, origin: Offset, does: ChosenDoes) {
     val at = chosen.bar ?: return
+    if (chosen.card != null) return
     val store = LocalStore.current; val type = LocalType.current
-    @Composable fun RowScope.key(label: String, tag: String, does: () -> Unit) =
+    // A word's bar has more than fits: the rest behind its dots, until another is chosen.
+    var more by remember(at) { mutableStateOf(false) }
+    @Composable fun RowScope.key(label: String, tag: String, run: () -> Unit) =
         // Pressed without taking the focus: the words keep it, and stay chosen (a remote never chooses words).
-        Box(Modifier.weight(1f, fill = false).testTag(tag).clip(RoundedCornerShape(18.dp)).pointerInput(does) { detectTapGestures { does() } }.padding(horizontal = 14.dp, vertical = 9.dp)) { Txt(label, type.label.copy(color = Color.White), maxLines = 1) }
-    Row(Modifier.layout { m, c ->
+        // Cut short only where they are more than fit, the longest having the most room.
+        Box(Modifier.weight(label.length + 5f, fill = false).testTag(tag).clip(RoundedCornerShape(18.dp)).pointerInput(run) { detectTapGestures { run() } }.padding(horizontal = 14.dp, vertical = 9.dp)) { Txt(label, type.label.copy(color = Color.White), maxLines = 1) }
+    Column(Modifier.layout { m, c ->
         val edge = 8.dp.roundToPx(); val gap = 12.dp.roundToPx()
         // As wide as its words, the window's at most (each key's words cut short there).
         val p = m.measure(c.copy(minWidth = 0, minHeight = 0, maxWidth = (c.maxWidth - 2 * edge).coerceAtLeast(0)))
@@ -162,15 +184,30 @@ internal fun ChosenBar(chosen: ChosenWords, origin: Offset, /** What [onBookmark
             val y = if (over >= 48.dp.roundToPx()) over else (r.bottom.toInt() + 36.dp.roundToPx()).coerceAtMost(c.maxHeight - p.height - edge)
             p.place(x, y)
         }
-    }.background(Color(0xF0000000), RoundedCornerShape(22.dp)).padding(4.dp), Arrangement.spacedBy(2.dp)) {
-        key(tr("Copy"), "chosen-copy") { if (chosen.copy(store.platform::copy)) store.notice = tr("Copied") }
-        key(tr("Select all"), "chosen-all") { chosen.all() }
-        if (onBookmark != null) key(says(), "chosen-bookmark") { onBookmark(); chosen.letGo() }
+    }.background(Color(0xF0000000), RoundedCornerShape(22.dp)).padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        does.mark?.let { mark ->
+            Row(Modifier.padding(horizontal = 6.dp)) { for (p in Pen.entries) {
+                val on = does.pen == p; val name = if (on) tr("Remove highlight") else p.label
+                Box(Modifier.testTag(if (p == Pen.Orange) "chosen-bookmark" else "chosen-ink-" + p.key).semantics { contentDescription = name; role = Role.Button }.size(42.dp, 40.dp)
+                    .pointerInput(on) { detectTapGestures { mark(p) } }, Alignment.Center) { PenDot(p, on, 24) }
+            } }
+            Box(Modifier.width(236.dp).height(1.dp).background(Color.White.copy(alpha = .14f)))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            val word = does.define != null || does.glossary != null
+            if (!word || more) does.translate?.let { key(tr("Translate"), "chosen-translate", it) }
+            if (!more) { does.define?.let { key(tr("Define"), "chosen-define", it) }; does.glossary?.let { key(tr("Glossary"), "chosen-glossary", it) } }
+            if (!word || !more) key(tr("Copy"), "chosen-copy") { if (chosen.copy(store.platform::copy)) store.notice = tr("Copied") }
+            if (!word || more) key(tr("Select all"), "chosen-all") { chosen.all() }
+            else { val name = tr("More"); Box(Modifier.testTag("chosen-more").semantics { contentDescription = name; role = Role.Button }.size(40.dp, 38.dp).pointerInput(Unit) { detectTapGestures { more = true } }, Alignment.Center) { Icon(Icons.dots, 18.dp, Color.White) } }
+        }
     }
 }
 
 /** About a line's half, around the mouse: the bar doesn't cover the words it ends in. */
 private const val MOUSE_ROOM = 14f
+/** What Compose adds under words chosen by a finger: four times its handles' height, in pixels whatever the screen. */
+private const val HANDLES = 100f
 
 /** Where this is in the window, for the bar to be placed against. */
 internal fun Modifier.origin(set: (Offset) -> Unit) = onGloballyPositioned { set(it.positionInRoot()) }

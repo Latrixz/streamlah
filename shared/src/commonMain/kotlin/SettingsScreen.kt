@@ -527,6 +527,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     switch(tr("Keep what I watch"), p.history,
                         // Off, it was only said what isn't kept in lists: videos starting over looked like a fault (issue 62).
                         if (p.history) tr("Keep watching, and the marks on episodes") else tr("Off: every video starts from the beginning, and nothing goes in Keep watching"), Modifier.focusRequester(first), Icons.clock, Hue.green) { it.copy(history = !it.history) }
+                    switch(tr("Ask before moving my place"), p.orders.askPlace, tr("Opening an episode or chapter out of order asks first: preview it, or go on from there"), icon = eyeOn, hue = Hue.violet) { it.copy(orders = it.orders.copy(askPlace = !it.orders.askPlace)) }
                     switch(tr("From your trackers too"), p.orders.trackers, tr("What AniList, Trakt and the others say you are partway through, in Keep watching and Keep reading"), icon = Icons.pulse, hue = Hue.pink) { it.copy(orders = it.orders.copy(trackers = !it.orders.trackers)) }
                     switch(tr("Look for new episodes"), p.checkNew, tr("Of shows you are caught up with, at most every six hours"), icon = Icons.refresh, hue = Hue.blue) { it.copy(checkNew = !it.checkNew) }
                     // Notifications of what is new (NewNotices.kt): where the device shows them.
@@ -539,6 +540,9 @@ fun SettingPage(page: Part, nav: Nav) {
                     item { SlidingChoice(listOf(tr("Each their own"), tr("Shared")), if (p.profileSettings) 0 else 1, Modifier.fillMaxWidth(), fill = true) { i -> store.setPrefs { it.copy(profileSettings = i == 0) } } }
                     aside(if (p.profileSettings) tr("Every profile keeps its own sound and subtitle languages, autoplay, speed, reader, Home, Live TV favourites, app language and NSFW. Each still syncs to all its devices.")
                         else tr("One set for every profile: a change in any profile changes them all."), top = 6.dp)
+                    heading(tr("Library"))
+                    if (p.categories) switch(tr("Every kind in one Library"), p.orders.oneLibrary, tr("Films, anime, manga and novels side by side, whichever category you are in"), icon = Icons.library, hue = Hue.violet) { it.copy(orders = it.orders.copy(oneLibrary = !it.orders.oneLibrary)) }
+                    item(contentType = SettingRow) { Pick(tr("Shelves of the Library"), false, value = shelvesShown(store), note = tr("Hide and rearrange kinds, trackers and collections"), modifier = mark("shelves"), lead = tile(Icons.lines, Hue.blue)) { opened = "shelves"; nav.libraryShelves = true } }
                     // The library's update (LibraryUpdate.kt): this device's, as it asks the sources.
                     heading(tr("New chapters"))
                     choice(tr("Update the library"), libraryEvery, p.libraryEvery, ::everyLabel, about = if (store.platform.checksClosed && p.notifyNew) tr("Saved manga and novels are checked for new chapters, also while the app is closed. Their unread count shows on their poster, the new chapters under Library, Updates.")
@@ -561,7 +565,8 @@ fun SettingPage(page: Part, nav: Nav) {
                         val plan = b?.let { store.planRestore(it) }
                         if (plan == null) nav.sheet = Sheet(tr("Restore"), tr("That isn't a Streamlah backup"), listOf(tr("Done") to {}))
                         else {
-                            fun finish(install: Boolean) = scope.launch {
+                            // The app's own to finish, not this page's: left meanwhile (Back, Home, a question over it), the lists were in and the extensions never came.
+                            fun finish(install: Boolean) = store.scope.launch {
                                 store.notice = tr("Restoring…")
                                 val said = store.restore(plan, install)
                                 store.notice = null
@@ -626,34 +631,46 @@ fun SettingPage(page: Part, nav: Nav) {
                         store.pickText { text ->
                             store.notice = tr("Importing…")
                             scope.launch {
-                                val plan = store.planCloudStream(text)
-                                if (plan == null) { store.notice = null; nav.sheet = Sheet(tr("Import from CloudStream"), tr("That isn't a CloudStream backup"), listOf(tr("Done") to {})); return@launch }
-                                fun finish(install: Boolean) = scope.launch {
-                                    if (install) store.installAll(plan.install)
+                                val found = withContext(Dispatchers.Default) { parseCloudStreamBackup(text) }
+                                if (found == null) { store.notice = null; nav.sheet = Sheet(tr("Import from CloudStream"), tr("That isn't a CloudStream backup"), listOf(tr("Done") to {})); return@launch }
+                                fun bring(b: CloudStreamBackup) = scope.launch {
                                     store.notice = tr("Importing…")
-                                    val said = store.importCloudStream(plan)
-                                    store.notice = null
-                                    nav.sheet = Sheet(tr("Import from CloudStream"), said, listOf(tr("Done") to {}))
+                                    val plan = store.planCloudStream(b)
+                                    fun finish(install: Boolean) = store.scope.launch {
+                                        if (install) store.installAll(plan.install)
+                                        store.notice = tr("Importing…")
+                                        val said = store.importCloudStream(plan)
+                                        store.notice = null
+                                        nav.sheet = Sheet(tr("Import from CloudStream"), said, listOf(tr("Done") to {}))
+                                    }
+                                    if (plan.install.isEmpty()) finish(false)
+                                    else {
+                                        store.notice = null
+                                        // One question: the extensions its titles come from, from the lists it uses.
+                                        nav.sheet = Sheet(tr("Install the sources it needs?"),
+                                            tr("Your CloudStream backup uses sources that aren't installed here yet: {1}", plan.install.joinToString(", ") { it.second.name }),
+                                            listOf(tr("Install and import") to { finish(true) }, tr("Import without them") to { finish(false) }))
+                                    }
                                 }
-                                if (plan.install.isEmpty()) finish(false)
+                                // Only the account in use was brought, and nothing said of the others.
+                                if (found.accounts.size < 2) bring(found)
                                 else {
                                     store.notice = null
-                                    // One question: the extensions its titles come from, from the lists it uses.
-                                    nav.sheet = Sheet(tr("Install the sources it needs?"),
-                                        tr("Your CloudStream backup uses sources that aren't installed here yet: {1}", plan.install.joinToString(", ") { it.second.name }),
-                                        listOf(tr("Install and import") to { finish(true) }, tr("Import without them") to { finish(false) }))
+                                    nav.sheet = Sheet(tr("Which CloudStream accounts?"), tr("This backup has more than one account with titles in it. What you choose is added to this profile."),
+                                        listOf(tr("All accounts") to { bring(found.of(found.accounts)); Unit }) + found.accounts.map { a -> "${a.name} · ${counted(a.titles, "title")}" to { bring(found.of(listOf(a))); Unit } })
                                 }
                             }
                         }
                     } }
-                    item(contentType = SettingRow) { Pick(tr("Import from Mihon, Aniyomi or Kototoro"), false, modifier = mark("mihon"), note = tr("Your library, its categories and what you read or watched, from a backup of one of these or an app made from it. Make one in Mihon or Aniyomi: Settings, Data and storage, Create backup. In Kototoro: Settings, Backup and restore, Backup")) {
-                        opened = "mihon"
+                    /** Another app's library, from its backup: read, then shown on its own page. */
+                    fun library(line: String, ends: Set<String>, not: String) {
+                        opened = line
                         // One under way, or waiting for the space's password: its page again.
-                        if (store.mihon?.phase.let { it == MihonPhase.Working || it == MihonPhase.Asking }) { nav.push(Screen.FromMihon); return@Pick }
-                        val picking = store.platform.pickBytes(setOf(".tachibk", ".aniyomibk", ".proto.gz", ".zip")) { bytes ->
+                        if (store.mihon?.phase.let { it == MihonPhase.Working || it == MihonPhase.Asking }) { nav.push(Screen.FromMihon); return }
+                        val picking = store.platform.pickBytes(ends) { bytes ->
                             store.notice = tr("One moment")
                             scope.launch {
-                                val (plan, why) = try { store.planMihon(bytes) to tr("That isn't a backup of Mihon, Aniyomi or Kototoro") } catch (e: EngineError) { null to (e.message ?: "") }
+                                val (plan, why) = try { store.planMihon(bytes) to not } catch (e: EngineError) { null to (e.message ?: "") }
                                 store.notice = null
                                 if (plan == null) { nav.sheet = Sheet(tr("Import your library"), why, listOf(tr("Done") to {})); return@launch }
                                 // What it holds, on its own page, before anything is added.
@@ -662,6 +679,12 @@ fun SettingPage(page: Part, nav: Nav) {
                             }
                         }
                         if (!picking) store.notice = tr("This device has nothing to choose a file with")
+                    }
+                    item(contentType = SettingRow) { Pick(tr("Import from Mihon, Aniyomi or Kototoro"), false, modifier = mark("mihon"), note = tr("Your library, its categories and what you read or watched, from a backup of one of these or an app made from it. Make one in Mihon or Aniyomi: Settings, Data and storage, Create backup. In Kototoro: Settings, Backup and restore, Backup")) {
+                        library("mihon", setOf(".tachibk", ".aniyomibk", ".proto.gz", ".zip"), tr("That isn't a backup of Mihon, Aniyomi or Kototoro"))
+                    } }
+                    item(contentType = SettingRow) { Pick(tr("Import from QuickNovel"), false, modifier = mark("quicknovel"), note = tr("Your novels, their shelves and the chapter you were at, from a QuickNovel backup. Make one in QuickNovel: Settings, Backup data")) {
+                        library("quicknovel", setOf(".txt", ".json"), tr("That isn't a QuickNovel backup"))
                     } }
                     item(contentType = SettingRow) {
                         LaunchedEffect(store.saved.profile) { store.loadNuvio() }
@@ -745,7 +768,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("Search results"), listOf(false, true), p.orders.rowsSearch, { if (it) tr("A row for each source") else tr("Each title once") }, about = tr("Each title once asks your best sources first, then the others. A row for each source is Search as it was before")) { x -> store.setPrefs { it.copy(orders = it.orders.copy(rowsSearch = x)) } }
                     // Streamlah TV's own: a remote's keys on its Search, and the categories in its Home's top line.
                     if (Lite.on) switch(tr("Keys on the Search page"), p.orders.tvKeys, tr("Letters to press with the remote. Off, only the search box, for the TV's own keyboard or a remote app's")) { it.copy(orders = it.orders.copy(tvKeys = !it.orders.tvKeys)) }
-                    if (Lite.on && p.categories) switch(tr("Categories on Home"), p.orders.homeKinds, tr("Movies, Shorts and Anime at the top. Off, press Home's button while on Home to change")) { it.copy(orders = it.orders.copy(homeKinds = !it.orders.homeKinds)) }
+                    if (Lite.on && p.categories) switch(tr("Categories on Home"), p.orders.homeKinds, tr("Your categories at the top. Off, press Home's button while on Home to change")) { it.copy(orders = it.orders.copy(homeKinds = !it.orders.homeKinds)) }
                     // Wide screens: Home as it is, or the title in focus filling its top (Spotlight), where the banner has no place.
                     if (wide && store.platform.spotlights && !Lite.on) choice(tr("Home style"), HomeStyle.entries, p.homeStyle, { it.label }, about = tr("Spotlight: the title you are on fills the top of Home, and the rows step up under it one at a time")) { x -> store.setPrefs { it.copy(homeStyle = x) } }
                     // Big, low, or none.
@@ -934,6 +957,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     heading(tr("While reading"))
                     // Scrolled down, or a page at a time turned as a book's (two side by side in a wide window, as manga's).
                     item(contentType = SettingRow) { Pick(tr("How chapters are read"), p.bookPages, value = if (p.bookPages) tr("Page by page") else tr("Scrolling"), lead = tile(Icons.book, Hue.violet)) { store.setPrefs { it.copy(bookPages = !it.bookPages) } } }
+                    if (p.bookPages) pageTurn(store, p.ambience.turn, PageTurn.None) { x -> store.setPrefs { it.copy(ambience = it.ambience.copy(turn = x)) } }
                     if (p.bookPages && wide) item(contentType = SettingRow) { Pick(tr("Two pages side by side"), p.twoPages, value = if (p.twoPages) tr("On") else tr("Off"), note = tr("In a wide window, as a book lies open"), lead = tile(Icons.book, Hue.violet)) { store.setPrefs { it.copy(twoPages = !it.twoPages) } } }
                     item(contentType = SettingRow) { NumberDial(tr("Speed of scrolling by itself"), p.bookSpeed, 1..10, 1, { "$it" }, lead = tile(Icons.speed, Hue.red)) { v -> store.setPrefs { it.copy(bookSpeed = v) } } }
                     switch(tr("Keep the screen on"), p.bookAwake, icon = Icons.sparkle, hue = Hue.teal) { it.copy(bookAwake = !it.bookAwake) }
@@ -1020,9 +1044,19 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("At once"), listOf(1, 2, 3, 4), p.downloadsAtOnce, { "$it" }) { x -> store.setPrefs { it.copy(downloadsAtOnce = x) }; store.downloads.pump() }
                     choice(tr("Connections per download"), (listOf(0, 4, 8, 16, 32) + p.downloadParts).distinct().sorted(), p.downloadParts, { if (it == 0) tr("Auto") else "$it" }, about = tr("Each file is split into parts that download at the same time. Auto uses {1} ({2} on low-memory devices). A site that refuses parts gets one connection.", downloadParts(0, false), downloadParts(0, true))) { x -> store.setPrefs { it.copy(downloadParts = x) } }
                     switch(tr("Remove what is watched"), p.downloadsGo, tr("As the next episode begins, or at its end")) { it.copy(downloadsGo = !it.downloadsGo) }
+                    choice(tr("Keep the next ones ready"), listOf(0, 1, 2, 3, 5), p.downloadsAhead, { if (it == 0) tr("Off") else "$it" }, about = tr("As an episode you downloaded is watched, this many after it download too")) { x -> store.setPrefs { it.copy(downloadsAhead = x) } }
+                    heading(tr("Manga and novels"))
+                    choice(tr("Save manga as"), listOf(false, true), p.turning.mangaFolders, { if (it) tr("Pictures in a folder") else tr("CBZ") }, about = tr("CBZ is one file for each chapter, which other comic apps open. For chapters downloaded from now on.")) { x -> store.setPrefs { it.copy(turning = it.turning.copy(mangaFolders = x)) } }
+                    choice(tr("Save novels as"), listOf(false, true), p.turning.novelPages, { if (it) tr("Web pages") else tr("EPUB") }, about = tr("One book of all your chapters, for any e-book app")) { x -> store.setPrefs { it.copy(turning = it.turning.copy(novelPages = x)) } }
+                    val old = store.downloads.oldWay; val changing = store.downloads.changing
+                    if (old.isNotEmpty() || changing != null) item(contentType = SettingRow) {
+                        Pick(tr("Change the ones you have"), false, value = if (changing != null) tr("{1} of {2}", changing.first, changing.second) else tr("Change"), note = if (changing != null) tr("Making files of your chapters") else tr("Saved the old way: {1}", counted(old.size, "chapter")), modifier = mark("change old")) {
+                            if (changing == null) { opened = "change old"; nav.sheet = Sheet(tr("Change the ones you have?"), counted(old.size, "chapter") + "\n" + tr("They become CBZ and EPUB files. Nothing is downloaded again, and the old files go once each new one is whole."),
+                                listOf(tr("Change them") to { store.downloads.changeOld() }, tr("Leave them as they are") to {})) }
+                        }
+                    }
                     choice(tr("Download new chapters"), NewDownloads.entries, p.downloadNew, { it.label }, about = tr("As the library's update finds them. Of titles you're reading: one with a chapter read.")) { x -> store.setPrefs { it.copy(downloadNew = x) } }
                     switch(tr("Translate chapters as they download"), p.turning.readDownloads, tr("Of manga and novels: into the language and with the translator their reader uses, where it translates them. Read so with no connection.")) { it.copy(turning = it.turning.copy(readDownloads = !it.turning.readDownloads)) }
-                    choice(tr("Keep the next ones ready"), listOf(0, 1, 2, 3, 5), p.downloadsAhead, { if (it == 0) tr("Off") else "$it" }, about = tr("As an episode you downloaded is watched, this many after it download too")) { x -> store.setPrefs { it.copy(downloadsAhead = x) } }
                     heading(tr("While they download"))
                     switch(tr("Downloading bar"), p.downloadsBar, tr("What is downloading, over the pages. Downloads in Library still show it.")) { it.copy(downloadsBar = !it.downloadsBar) }
                     switch(tr("Say when one is done"), p.downloadsSay, tr("A moment at the foot of the screen")) { it.copy(downloadsSay = !it.downloadsSay) }
@@ -1287,7 +1321,7 @@ fun SettingPage(page: Part, nav: Nav) {
                             } }
                         }
                         choice(tr("Lock when I leave the app"), listOf(0, 5, 15, 30), sp.lockAfter, { if (it == 0) tr("At once") else tr("After {1} minutes", it) }, icon = Icons.clock, hue = Hue.blue) { store.setSpace(lockAfter = it) }
-                        item(contentType = SettingRow) { Pick(tr("Pause when I leave the app"), sp.pauseAway, value = if (sp.pauseAway) tr("On") else tr("Off"), note = tr("A video or music pauses when another window is chosen, or the app is put away"), modifier = mark("pauseaway"), lead = tile(Icons.pause, Hue.amber)) { store.setSpace(pauseAway = !sp.pauseAway) } }
+                        item(contentType = SettingRow) { Pick(tr("Pause when I leave the app"), sp.pauseAway, value = if (sp.pauseAway) tr("On") else tr("Off"), note = if (store.platform.hasWindow) tr("A video or music pauses when another window is chosen, or the app is put away") else tr("A video or music pauses when the app is put away"), modifier = mark("pauseaway"), lead = tile(Icons.pause, Hue.amber)) { store.setSpace(pauseAway = !sp.pauseAway) } }
                         heading(tr("What's in it"))
                         val mine = store.outsideExtensions
                         if (mine.isNotEmpty()) item(contentType = SettingRow) { Pick(tr("Move extensions in"), false, value = "${mine.size}", note = tr("From your profile into this space: they're taken out of the profile"), modifier = mark("movein"), lead = tile(Icons.puzzle, Hue.green)) {
@@ -1303,6 +1337,7 @@ fun SettingPage(page: Part, nav: Nav) {
                                 opened = "titlesin"
                                 if (n == 0) store.notice = tr("No NSFW titles in your library") else scope.launch { store.bringNsfwIn() }
                             } }
+                        item(contentType = SettingRow) { Pick(tr("Choose titles to move in"), false, note = tr("Any titles, a whole kind or a collection"), modifier = mark("choosein"), lead = tile(Icons.selectAll, Hue.violet)) { opened = "choosein"; nav.bringingIn = true } }
                         item(contentType = SettingRow) { Pick(tr("Move them in by themselves"), sp.own.bringNsfw, value = if (sp.own.bringNsfw) tr("On") else tr("Off"), note = tr("Each time this space opens, NSFW titles saved outside it are moved in"), modifier = mark("bringin"), lead = tile(Icons.refresh, Hue.green)) {
                             opened = "bringin"; val on = !sp.own.bringNsfw
                             store.setSpace(own = sp.own.copy(bringNsfw = on)); if (on) scope.launch { store.bringNsfwIn() } } }

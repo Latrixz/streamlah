@@ -51,7 +51,7 @@ fun Store.homeShelf(media: Media, want: String, watching: Set<String>): HomeShel
     fun List<Title>.row() = asSequence().filter(::waits).take(SHELF_ROW).toList()
     val all = outOfHidden(libraryAll(this), saved.collections).row()
     if (all.isEmpty()) return null
-    val some = saved.collections.filter { c -> !c.hidden && c.items.any(::waits) }
+    val some = saved.collections.filter { c -> !c.hidden && !c.away && c.items.any(::waits) }
     val chosen = some.firstOrNull { it.id == want }
     return HomeShelf(some, chosen, chosen?.items?.row() ?: all)
 }

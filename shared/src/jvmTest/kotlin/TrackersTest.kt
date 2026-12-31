@@ -176,8 +176,56 @@ class TrackersTest {
         val n = net(); val t = made(n, Tracker.Simkl, Tracker.AniList)
         n.on("/search/id") { """[{"type":"anime","ids":{"simkl":77}}]""" }; n.on("/anime/77") { """{"ids":{"simkl":77,"mal":10,"anilist":20}}""" }; n.list(null, 0, 12)
         // The show's number is its first season's: a second season's episode isn't written to AniList by it.
-        t.owe("k", ep.copy(anime = false), true, 1f); delay(80); assertTrue(n.sent.any { "sync/history" in it && """"simkl":"77"""" in it && """"number":7""" in it }); assertTrue(n.sent.none { "SaveMediaListEntry" in it }); assertEquals(0, t.waiting)
+        t.owe("k", ep.copy(anime = false), true, 1f); delay(80); assertTrue(n.sent.any { "sync/history" in it && """"shows":[{"ids":{"imdb":"tt2"},"use_tmdb_seasons":true,"seasons":[{"number":2,"episodes":[{"number":7}]}]}]""" in it }, n.sent.joinToString("\n")); assertTrue(n.sent.none { "SaveMediaListEntry" in it }); assertEquals(0, t.waiting)
         n.sent.clear(); t.owe("l", ep.copy(title = "Another", season = 1), true, 1f); delay(80); assertTrue(n.sent.any { "SaveMediaListEntry" in it })
+    }
+    /** An anime whose source gives only anime numbers was told to AniList and never to Simkl (Psyren, on Telegram): told by those, with what Simkl missed before it. */
+    @Test fun simklByAnimeNumbers() = runBlocking<Unit> {
+        val n = net(); val t = made(n, Tracker.Simkl, Tracker.AniList); n.list("CURRENT", 6, 10)
+        val psyren = Watch("Psyren", false, true, 2026, 1, 7, mapOf("mal" to "10"))
+        suspend fun told(f: () -> Unit): List<String> { n.sent.clear(); f(); delay(80); assertEquals(0, t.waiting); return n.sent.filter { "simkl.com" in it } }
+        fun eps(all: IntRange) = """"anime":[{"ids":{"mal":10,"anilist":20},"episodes":[${all.joinToString(",") { """{"number":$it}""" }}]}]"""
+        val first = told { t.owe("a", psyren, true, 1f) }.single(); assertTrue("sync/history" in first && eps(1..7) in first, first)
+        assertTrue(n.sent.any { "SaveMediaListEntry" in it && """"progress":7""" in it })
+        // It has the ones before: this one alone.
+        fun has(shelf: OnList, seen: Int) { t.lists.all = mapOf(Tracker.Simkl to listOf(Listed(Title("PSYREN", "20", ANILIST, type = "Anime"), shelf, seen = seen, total = 10, ref = "shows:5"))) }
+        has(OnList.Watching, 7); assertTrue(eps(8..8) in told { t.owe("b", psyren.copy(number = 8), true, 1f) }.single())
+        // Begun: put on Watching, but never off what the person chose, nor off Completed for a second look.
+        assertTrue(told { t.now(psyren, "start", .1f) }.isEmpty()); has(OnList.Completed, 10); assertTrue(told { t.now(psyren, "start", .1f) }.isEmpty())
+        has(OnList.Planning, 0); assertTrue(""""anime":[{"to":"watching","ids":{"mal":10,"anilist":20}}]""" in told { t.now(psyren, "start", .1f) }.single())
+        // Known by its name alone, with Simkl the only tracker.
+        val m = net(); val alone = made(m, Tracker.Simkl); m.on("query(\$search") { """{"data":{"Page":{"media":[{"id":20,"idMal":10,"format":"TV","seasonYear":2026,"title":{"english":"Psyren"}}]}}}""" }
+        alone.owe("c", psyren.copy(ids = emptyMap(), number = 1), true, 1f); delay(80); assertTrue(m.sent.any { "sync/history" in it && eps(1..1) in it }, m.sent.joinToString("\n"))
+        // A series' own season and episode, in the form Simkl reads them in.
+        val o = net(); val s = made(o, Tracker.Simkl); s.owe("d", ep, true, 1f); delay(80); assertTrue(""""seasons":[{"number":2,"episodes":[{"number":7}]}]""" in o.sent.last(), o.sent.last())
+    }
+    /** A show marked completed: Trakt and Simkl count each episode, and heard of the last alone. Trakt is told of none it has. */
+    @Test fun wholeShow() = runBlocking<Unit> {
+        val n = net(); val t = made(n, Tracker.Simkl, Tracker.Trakt); val all = ep.copy(season = 2, number = 2, all = mapOf(1 to listOf(1, 2), 2 to listOf(1, 2)))
+        n.on("search/imdb") { """[{"type":"show","show":{"genres":["drama"]}}]""" }
+        n.on("shows/tt2/progress") { """{"aired":4,"completed":2,"seasons":[{"number":1,"episodes":[{"number":1,"completed":true},{"number":2,"completed":true}]},{"number":2,"episodes":[{"number":1,"completed":false},{"number":2,"completed":false}]}]}""" }
+        t.owe("w", all, true, 1f); delay(80); assertEquals(0, t.waiting)
+        assertTrue(n.sent.any { "simkl.com/sync/history" in it && """{"number":1,"episodes":[{"number":1},{"number":2}]},{"number":2,"episodes":[{"number":1},{"number":2}]}""" in it }, n.sent.joinToString("\n"))
+        val trakt = n.sent.single { "trakt.tv/sync/history" in it }; assertTrue(""""seasons":[{"number":2,"episodes":[{"number":1},{"number":2}]}]""" in trakt, trakt); assertTrue(n.sent.none { "scrobble" in it })
+        // It didn't say what it has: later, not twice.
+        n.on("shows/tt2/progress", 503) { "" }; n.sent.clear(); t.owe("x", all, true, 1f); delay(80); assertEquals(1, t.waiting); assertTrue(n.sent.none { "trakt.tv/sync/history" in it })
+    }
+    /** What Trakt and Simkl have as watched is marked here only where they count as the source does. */
+    @Test fun seenThere() {
+        fun e(s: Int?, n: Int?) = Episode(null, s, n, "d$s-$n", null, null, null)
+        fun d(vararg e: Episode, name: String = "A show") = Details(Title(name, "x", "s"), null, null, emptyList(), null, null, e.toList(), emptyList())
+        val show = Title("A show", "x", "s"); val two = d(e(0, 1), e(2, 1), e(1, 1), e(1, 2), e(2, 2)); val order = orderOf(show, two)
+        assertEquals(listOf(1 to 1, 1 to 2, 2 to 1, 2 to 2), order)
+        fun x(seen: Int, s: Int?, n: Int?, total: Int? = null, shelf: OnList = OnList.Watching) = Listed(show, shelf, season = s, number = n, seen = seen, total = total)
+        assertEquals(3, seenIn(order, x(3, 2, 2))); assertNull(seenIn(order, x(3, 2, 1))); assertNull(seenIn(order, x(9, 2, 1))); assertNull(seenIn(order, x(0, 1, 1)))
+        assertEquals(4, seenIn(order, x(4, null, null, 4, OnList.Completed))); assertNull(seenIn(order, x(3, null, null, 3, OnList.Completed)))
+        val one = orderOf(show, d(e(null, 1), e(null, 2), e(null, 3))); assertEquals(2, seenIn(one, x(2, null, 3, 10)))
+        assertEquals(listOf(two.episodes[3]), unmarked(two, order, 2, mapOf(two.episodes[2].id to 1f)))
+        // A later season listed alone, its episodes numbered from one with no season: not the show's first.
+        assertTrue(orderOf(show.copy(name = "A show Season 2"), d(e(null, 1))).isEmpty()); assertTrue(orderOf(show, d(e(1, null))).isEmpty())
+        // Completed on one is only what was watched on another that has more.
+        val done = Edit(OnList.Completed, 12, 8)
+        assertEquals(OnList.Watching, done.on(Tracker.Trakt, x(0, null, null, 24)).shelf); assertEquals(OnList.Watching, done.on(Tracker.Trakt, x(0, null, null)).shelf); assertEquals(OnList.Completed, done.on(Tracker.Mal, x(0, null, null, 12)).shelf)
     }
     @Test fun signsIn() = runBlocking<Unit> {
         val n = net(); val t = Trackers(n, scope) { "p1" }; t.start()
@@ -216,5 +264,17 @@ class TrackersTest {
         n.sent.clear(); t.owe("h", ep, true, 1f); t.now(film, "start", 0f); delay(60); assertTrue(n.sent.none { "themoviedb" in it }); assertEquals(0, t.waiting)
         // Taken back there: signed out here.
         n.on("/watchlist", 401) { """{"status_code":3}""" }; t.owe("i", film.copy(title = "Another"), true, 1f); delay(60); assertFalse(Tracker.Tmdb in t.logins)
+    }
+    /** AniList closed for a time, or its guard in the way (403): still signed in, and told after. Only a sign-in it says is no good ends. */
+    @Test fun aniListClosedForATime() = runBlocking<Unit> {
+        val n = net(); val t = made(n, Tracker.AniList)
+        n.on("graphql.anilist.co", 403) { """{"data":null,"errors":[{"message":"The AniList API has been temporarily disabled due to severe stability issues.","status":403}]}""" }
+        t.owe("a", ani, true, 1f); delay(60); assertTrue(Tracker.AniList in t.logins); assertEquals(1, t.waiting)
+        n.on("graphql.anilist.co", 403) { "<html>Attention Required! | Cloudflare</html>" }; assertNotNull(t.ask(Tracker.AniList, "https://graphql.anilist.co", "{}")); assertTrue(Tracker.AniList in t.logins)
+        n.on("graphql.anilist.co", 400) { """{"data":null,"errors":[{"message":"validation","status":400}]}""" }; t.ask(Tracker.AniList, "https://graphql.anilist.co", "{}"); assertTrue(Tracker.AniList in t.logins)
+        for ((code, said) in listOf(400 to "Invalid token", 401 to "Unauthorized.")) {
+            val m = net(); val u = made(m, Tracker.AniList); m.on("graphql.anilist.co", code) { """{"data":null,"errors":[{"message":"$said","status":$code}]}""" }
+            assertNull(u.ask(Tracker.AniList, "https://graphql.anilist.co", "{}")); assertFalse(Tracker.AniList in u.logins)
+        }
     }
 }

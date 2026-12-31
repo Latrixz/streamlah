@@ -151,6 +151,8 @@ data class FriendMe(
     val showStats: Boolean = false, val showTaste: Boolean = false, val showList: Boolean = false,
     /** On its page too (off until turned on): what it watched lately, each title once, with the episode last at. */
     val showRecent: Boolean = false,
+    /** And how many hours it has listened: a choice of its own, as those who show the hours watched never said so of their music. */
+    val showHeard: Boolean = false,
     /** Friends' rows on this profile's Home, in their order, and which are on (Friends online always first, then Live TV and Keep watching). */
     val homeOrder: List<FriendRow> = FriendRow.entries, val homeOn: Set<FriendRow> = setOf(FriendRow.Plans),
     /** Where on Home they go. */
@@ -183,14 +185,15 @@ data class Contact(
     val face get() = Profile(id = key, name = label, avatar = avatar)
 }
 /** [this] as sent by someone else: no more than a page shows. */
-fun Shown.clean() = copy(v = v.take(20), hours = hours?.coerceIn(0, 1_000_000), titles = titles?.coerceIn(0, 1_000_000), taste = taste?.take(5)?.map { it.copy(kind = it.kind.take(30), share = it.share.coerceIn(0f, 1f)) },
+fun Shown.clean() = copy(v = v.take(20), hours = hours?.coerceIn(0, 1_000_000), heard = heard?.coerceIn(0, 1_000_000), titles = titles?.coerceIn(0, 1_000_000), taste = taste?.take(5)?.map { it.copy(kind = it.kind.take(30), share = it.share.coerceIn(0f, 1f)) },
     list = list?.take(12)?.map { ShownTitle(it.name.take(80), it.poster?.takeIf { p -> p.startsWith("https://") || p.startsWith("http://") }?.take(300), it.type?.take(30)) }, listCount = listCount?.coerceIn(0, 100_000),
     recent = recent?.distinctBy { it.name.trim().lowercase() }?.take(8)?.map { ShownWatch(it.name.take(80), it.poster?.takeIf { p -> p.startsWith("https://") || p.startsWith("http://") }?.take(300), it.type?.take(30), it.place?.take(30), it.at.coerceAtLeast(0)) })
 /** What a friend shows on their page, as they last sent it: each part only if they turned it on. [v] names this version (the card says the newest). */
 @Serializable
 data class Shown(val v: String = "", val hours: Int? = null, val titles: Int? = null, val taste: List<ShownKind>? = null, val list: List<ShownTitle>? = null, val listCount: Int? = null,
     /** Watched lately, newest first. */ val recent: List<ShownWatch>? = null,
-    /** Finished (Completed), newest first, with watched lately; how many in all. */ val done: List<ShownTitle>? = null, val doneCount: Int? = null)
+    /** Finished (Completed), newest first, with watched lately; how many in all. */ val done: List<ShownTitle>? = null, val doneCount: Int? = null,
+    /** Hours listened (music, radio, audiobooks). */ val heard: Int? = null)
 /** A title watched lately: where in it ("S1 E3"), and about when (to the hour). */
 @Serializable data class ShownWatch(val name: String, val poster: String? = null, val type: String? = null, val place: String? = null, val at: Long = 0)
 @Serializable data class ShownKind(val kind: String, val share: Float)
@@ -544,14 +547,16 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
     /** What the profile in use shows friends now, or null for nothing. */
     fun shownNow(): Shown? {
         val me = book().me
-        if (!me.showStats && !me.showTaste && !me.showList && !me.showRecent) return null
+        if (!me.showStats && !me.showTaste && !me.showList && !me.showRecent && !me.showHeard) return null
         val s = store.saved
         val stats = me.showStats; val taste = me.showTaste; val list = me.showList
         var titles = if (list) s.library.take(12).map { ShownTitle(it.name.take(80), it.poster?.takeIf { p -> p.startsWith("http") && p.length <= 300 }, it.type?.take(30)) } else null
         // Kept small enough for one letter: without pictures when they make it too big.
         if (titles != null && titles.sumOf { it.name.length + (it.poster?.length ?: 0) } > 2600) titles = titles.map { it.copy(poster = null) }
         val x = Shown("", if (stats) (store.watchedMs(store.profile.id) / 3_600_000L).toInt() else null, if (stats) titlesWatched(s.marks) else null,
-            if (taste) tasteOf(s.library + s.history.map { it.title }).map { (k, f) -> ShownKind(k.take(30), (f * 100).toInt() / 100f) } else null,
+            if (taste) tasteOf(s.library + s.history.map { it.title }).map { (k, f) -> ShownKind(k.take(30), (f * 100).toInt() / 100f) }
+                // None of 0: a friend's app of 1.5.2 or before closes on one.
+                .filter { it.share > 0f } else null,
             titles, if (list) s.library.size else null,
             // To the hour, so a video playing doesn't make a new version every few seconds.
             if (me.showRecent) s.history.sortedByDescending { it.at }.distinctBy { it.title.key }.filter { it.title.type != "Live" }
@@ -559,7 +564,8 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
                 .distinctBy { it.title.name.trim().lowercase() }.take(8).map { h ->
                 ShownWatch(h.title.name.take(80), h.title.poster?.takeIf { p -> p.startsWith("http") && p.length <= 300 }, h.title.type?.take(30), place(h.season, h.number), h.at / 3_600_000L * 3_600_000L) } else null,
             if (me.showRecent) store.completed().take(8).map { ShownTitle(it.title.name.take(80), it.title.poster?.takeIf { p -> p.startsWith("http") && p.length <= 300 }, it.title.type?.take(30)) } else null,
-            if (me.showRecent) store.completed().size else null)
+            if (me.showRecent) store.completed().size else null,
+            if (me.showHeard) (store.listenedMs(store.profile.id) / 3_600_000L).toInt() else null)
         // One letter holds it all (the server takes 7000 characters, sealed): without pictures where it would be more.
         var y = x
         if (whole.encodeToString(Shown.serializer(), y).length > 4000) y = y.copy(recent = y.recent?.map { it.copy(poster = null) })

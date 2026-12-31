@@ -61,6 +61,10 @@ class OnlineVoice(private val system: Voice?, private val player: SoundPlayer, p
         } finally { file.delete() }
     }
 
+    /** Longer than a sentence, so given longer; one that takes too long has failed, it isn't called off. */
+    override suspend fun record(text: String, voice: String): ByteArray =
+        try { OnlineVoices.say(text, voice, 1f, "audio-24khz-48kbitrate-mono-mp3", 150_000).sound } catch (e: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); throw java.io.IOException("timeout") }
+
     override fun stop() { player.stop(); system?.stop() }
     override fun more() = system?.more() ?: false
 }

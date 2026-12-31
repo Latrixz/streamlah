@@ -7,12 +7,18 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -102,6 +108,15 @@ fun Room.palette(accent: Accent): Palette {
  */
 fun Modifier.ground(): Modifier = if (!Ink.glass || Lite.on) background(Ink.base) else drawBehind { glassLight() }
 
+/** The page's ground again behind a part of it that stays while the rest goes under it (a strip at the top of a list): the same lights, where they are on the page. */
+@Composable
+fun Modifier.groundHere(): Modifier {
+    if (!Ink.glass || Lite.on) return background(Ink.base)
+    var at by remember { mutableStateOf(Offset.Zero) }; var page by remember { mutableStateOf(Size.Zero) }
+    return onGloballyPositioned { at = it.positionInRoot(); page = it.findRootCoordinates().size.let { s -> Size(s.width.toFloat(), s.height.toFloat()) } }
+        .drawBehind { clipRect { inset(-at.x, -at.y, size.width + at.x - page.width, size.height + at.y - page.height) { glassLight() } } }
+}
+
 fun DrawScope.glassLight() {
     drawRect(Ink.base)
     val w = size.width; val h = size.height; val r = maxOf(w, h)
@@ -142,17 +157,15 @@ class Type(display: FontFamily, body: FontFamily, ivory: Color, mute: Color, at:
 
 val LocalType = staticCompositionLocalOf<Type> { error("no type") }
 val LocalStore = staticCompositionLocalOf<Store> { error("no store") }
-/** TV and desktop: rail and stage. Phones: bottom bar. */
+/** TV and desktop: rail and stage. Phones and tablets: a bar at the bottom. */
 val LocalWide = staticCompositionLocalOf { false }
 /**
- * A phone on its side: wide, but its tabs are in a bar at the bottom, in the middle, small while a page is scrolled down, and no rail
- * is beside the page (jeckson, Discord; the owner chose C of three drawn). A tablet, a computer and a TV keep the rail.
+ * A phone on its side, and a tablet (Android's and an iPad): wide, but the tabs are in a bar at the bottom, in the middle, small while a
+ * page is scrolled down, the profile is at the top's far end, and no rail is beside the page (jeckson, Discord). A computer and a TV keep the rail.
  */
 val LocalTabsBelow = staticCompositionLocalOf { false }
 /** The rail is beside the tabs' pages. */
 @Composable fun railed() = LocalWide.current && !LocalTabsBelow.current
-/** Lower than any tablet on its side, higher than any phone on its. */
-val PHONE_LOW = 500.dp
 
 @Composable
 fun rememberType(big: Boolean = false, letters: AppLetters = AppLetters.Own): Type {
@@ -287,6 +300,7 @@ object Icons {
     val options = huge("M2.99982 12.0002H10.9998", "M13.9998 5.00015L20.9998 5.00015", "M11.9998 19.0002L20.9998 19.0002", "M2.99982 5.00015H9.99982M9.99982 5.00015V3.00015M9.99982 5.00015V7.00015", "M2.99982 19.0002H7.99982M7.99982 19.0002V17.0002M7.99982 19.0002V21.0002", "M14.9998 12.0002L20.9998 12.0002M14.9998 12.0002V10.0002M14.9998 12.0002V14.0002") // SlidersHorizontal
     val captions = huge("M2 12C2 8.02033 2 6.03049 3.0528 4.70201C3.22119 4.48953 3.40678 4.29302 3.60746 4.11473C4.86213 3 6.74142 3 10.5 3H13.5C17.2586 3 19.1379 3 20.3925 4.11473C20.5932 4.29302 20.7788 4.48953 20.9472 4.70201C22 6.03049 22 8.02033 22 12C22 15.9797 22 17.9695 20.9472 19.298C20.7788 19.5105 20.5932 19.707 20.3925 19.8853C19.1379 21 17.2586 21 13.5 21H10.5C6.74142 21 4.86213 21 3.60746 19.8853C3.40678 19.707 3.22119 19.5105 3.0528 19.298C2 17.9695 2 15.9797 2 12Z", "M10.5 9H10C9.06812 9 8.60218 9 8.23463 9.15224C7.74458 9.35523 7.35523 9.74458 7.15224 10.2346C7 10.6022 7 11.0681 7 12C7 12.9319 7 13.3978 7.15224 13.7654C7.35523 14.2554 7.74458 14.6448 8.23463 14.8478C8.60218 15 9.06812 15 10 15H10.5M17 9H16.5C15.5681 9 15.1022 9 14.7346 9.15224C14.2446 9.35523 13.8552 9.74458 13.6522 10.2346C13.5 10.6022 13.5 11.0681 13.5 12C13.5 12.9319 13.5 13.3978 13.6522 13.7654C13.8552 14.2554 14.2446 14.6448 14.7346 14.8478C15.1022 15 15.5681 15 16.5 15H17") // ClosedCaption
     val sound = huge("M14 14.8135V9.18646C14 6.04126 14 4.46866 13.0747 4.0773C12.1494 3.68593 11.0603 4.79793 8.88232 7.02192C7.75439 8.17365 7.11085 8.42869 5.50604 8.42869C4.10257 8.42869 3.40084 8.42869 2.89675 8.77262C1.85035 9.48655 2.00852 10.882 2.00852 12C2.00852 13.118 1.85035 14.5134 2.89675 15.2274C3.40084 15.5713 4.10257 15.5713 5.50604 15.5713C7.11085 15.5713 7.75439 15.8264 8.88232 16.9781C11.0603 19.2021 12.1494 20.3141 13.0747 19.9227C14 19.5313 14 17.9587 14 14.8135Z", "M17 9C17.6254 9.81968 18 10.8634 18 12C18 13.1366 17.6254 14.1803 17 15", "M20 7C21.2508 8.36613 22 10.1057 22 12C22 13.8943 21.2508 15.6339 20 17") // VolumeHigh
+    val calendar = huge("M16 2V6M8 2V6", "M13 4H11C7.23 4 5.34 4 4.17 5.17C3 6.34 3 8.23 3 12V14C3 17.77 3 19.66 4.17 20.83C5.34 22 7.23 22 11 22H13C16.77 22 18.66 22 19.83 20.83C21 19.66 21 17.77 21 14V12C21 8.23 21 6.34 19.83 5.17C18.66 4 16.77 4 13 4Z", "M3 10H21", "M8 14.5H8.01M12 14.5H12.01M16 14.5H16.01") // Calendar, drawn here in Hugeicons' way
     val clock = huge("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0z", "M12 8V12L14 14") // Clock01
     /** A bell: notifications (drawn here in Hugeicons' way, as their Notification01). */
     val bell = huge("M2.53 14.39C2.32 15.75 3.27 16.69 4.43 17.15C8.89 18.95 15.11 18.95 19.57 17.15C20.73 16.69 21.68 15.75 21.47 14.39C21.34 13.56 20.69 12.87 20.21 12.19C19.59 11.3 19.52 10.32 19.52 9.28C19.52 5.26 16.16 2 12 2C7.84 2 4.48 5.26 4.48 9.28C4.48 10.32 4.41 11.3 3.79 12.19C3.31 12.87 2.66 13.56 2.53 14.39Z", "M9 21C9.8 21.62 10.85 22 12 22C13.15 22 14.2 21.62 15 21")

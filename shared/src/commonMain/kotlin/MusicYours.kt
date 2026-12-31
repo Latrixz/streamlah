@@ -194,7 +194,7 @@ class MusicSearch(private val store: Store) {
         if (q.isEmpty()) { answers = null; return }
         // A link (a playlist of Spotify's…) is only for those that take one.
         val link = q.startsWith("https://") || q.startsWith("http://")
-        val all = store.music.listed().let { l -> if (link) l.filter { it.takesLinks } else l.sortedBy { if (it.id.startsWith("subsonic:")) 0 else if (it.id == RadioBrowser.ID) 3 else if (it.catalogue) 2 else 1 } }
+        val all = store.music.listed().let { l -> if (link) l.filter { it.takesLinks } else if (store.music.saved.sources.order.isNotEmpty()) l else l.sortedBy { if (it.id.startsWith("subsonic:")) 0 else if (it.id == RadioBrowser.ID) 3 else if (it.catalogue) 2 else 1 } }
         val yours = if (link) null else yours(q)
         if (mine != turn) return
         answers = listOfNotNull(yours) + all.map { SourceAnswer(it.id, it.name, null) }
@@ -431,17 +431,24 @@ internal fun YoursTiles(across: Int, nav: Nav, modifier: Modifier = Modifier) {
     val store = LocalStore.current; val m = store.music; val g = m.yours.all; val rail = hasRail(); val type = LocalType.current
     fun count(t: YoursTab) = when (t) { YoursTab.Songs -> g?.songs?.size; YoursTab.Albums -> g?.albums?.size; YoursTab.Artists -> g?.artists?.size; YoursTab.Playlists -> m.saved.lists.size + m.saved.kept.size + if (m.saved.liked.isEmpty()) 0 else 1 }
     Column(modifier, Arrangement.spacedBy(10.dp)) {
-        for (line in YoursTab.entries.chunked(across)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-            for (t in line) Row(Modifier.weight(1f).pressable(16.dp) { openTab(t, rail, store, nav) }.background(Ink.raised, RoundedCornerShape(16.dp)).border(1.dp, Ink.ivory.copy(alpha = .06f), RoundedCornerShape(16.dp)).padding(12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                HueTile(iconOf(t), Ink.pandan, 40.dp)
-                Column(Modifier.weight(1f)) { Txt(t.label, type.label, maxLines = 1); Txt(count(t)?.let { grouped(it) }.orEmpty(), type.small) }
+        for (line in YoursTab.entries.chunked(across)) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), Arrangement.spacedBy(if (across == 4 && !LocalWide.current) 8.dp else 10.dp)) {
+            // Four on a phone: its sign over its word; where there is room, beside it.
+            for (t in line) { val card = Modifier.weight(1f).fillMaxHeight().pressable(16.dp) { openTab(t, rail, store, nav) }.background(Ink.raised, RoundedCornerShape(16.dp)).border(1.dp, Ink.ivory.copy(alpha = .06f), RoundedCornerShape(16.dp))
+                if (across == 4 && !LocalWide.current) Column(card.padding(horizontal = 3.dp, vertical = 10.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
+                    Icon(iconOf(t), 19.dp, Ink.pandan)
+                    Txt(t.label, type.label.copy(fontSize = if (t.label.length > 11) 10.sp else 12.sp, lineHeight = 15.sp, textAlign = TextAlign.Center), Modifier.padding(top = 3.dp), maxLines = 2)
+                    Txt(count(t)?.let { grouped(it) }.orEmpty(), type.small.copy(fontSize = 11.sp, lineHeight = 14.sp))
+                } else Row(card.padding(12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    HueTile(iconOf(t), Ink.pandan, 40.dp)
+                    Column(Modifier.weight(1f)) { Txt(t.label, type.label, maxLines = 1); Txt(count(t)?.let { grouped(it) }.orEmpty(), type.small) }
+                }
             }
         }
     }
 }
 internal fun iconOf(t: YoursTab): ImageVector = when (t) { YoursTab.Songs -> MusicIcons.note; YoursTab.Albums -> MusicIcons.disc; YoursTab.Artists -> MusicIcons.person; YoursTab.Playlists -> MusicIcons.queue }
 /** 1,204. */
-private fun grouped(n: Int) = "$n".reversed().chunked(3).joinToString(",").reversed()
+internal fun grouped(n: Int) = "$n".reversed().chunked(3).joinToString(",").reversed()
 
 /** The front of Your music: the last song, what was played lately, all there is by kind, what came last, and the playlists. */
 internal fun LazyListScope.yoursFront(g: YourSongs?, edge: Dp, nav: Nav, store: Store, wide: Boolean, rail: Boolean) {
@@ -449,42 +456,60 @@ internal fun LazyListScope.yoursFront(g: YourSongs?, edge: Dp, nav: Nav, store: 
     // Known to be empty, not only unread yet.
     if (g != null && saved.recent.isEmpty() && g.songs.isEmpty() && g.albums.isEmpty() && g.artists.isEmpty() && saved.lists.isEmpty() && saved.kept.isEmpty()) return firstTime(edge, nav, store, wide)
     fun list(id: String) { if (rail) m.pane = id else nav.push(Screen.OwnMusic(id)) }
+    // Under the search, all four in one line; beside a side bar, with the last song. A computer's bar says what plays, so there the last song isn't said twice.
+    val barred = rail && store.platform.hasWindow && m.player.now.let { it != null && it.source != Books.SOURCE }
+    if (!rail || barred || saved.recent.isEmpty()) item(key = "tiles") { YoursTiles(4, nav, Modifier.padding(horizontal = edge).padding(top = 14.dp)) }
     if (store.ownSongs.offers) item(key = "find mine") { FindMusicCard(edge, nav, Modifier.padding(top = 14.dp)) }
-    if (saved.recent.isEmpty()) item(key = "tiles") { YoursTiles(if (wide) 4 else 2, nav, Modifier.padding(horizontal = edge).padding(top = 14.dp)) }
-    else if (wide) item(key = "pick up") { Row(Modifier.padding(top = 14.dp, end = edge), Arrangement.spacedBy(0.dp), Alignment.CenterVertically) {
+    if (saved.recent.isNotEmpty() && !barred) if (rail) item(key = "pick up") { Row(Modifier.padding(top = 14.dp, end = edge), Arrangement.spacedBy(0.dp), Alignment.CenterVertically) {
         PickUp(saved.recent, edge, Modifier.weight(1f)); YoursTiles(2, nav, Modifier.width(380.dp)) } }
     else item(key = "pick up") { PickUp(saved.recent, edge, Modifier.padding(top = 14.dp)) }
     if (saved.recent.isNotEmpty()) {
         item(key = "recent h") { HeadingWith(tr("Played lately"), edge, tr("See all")) { list(MUSIC_RECENT) } }
         item(key = "recent") { RecentRow(saved.recent, edge, nav, recent = true) }
-        if (!wide) item(key = "tiles") { YoursTiles(2, nav, Modifier.padding(horizontal = edge).padding(top = 18.dp)) }
-    }
-    // Where songs are, here and on the other devices; a side bar has them itself.
-    if (!rail) item(key = "places") {
-        val places = listOfNotNull(Triple(tr("On device"), Icons.folder, ON_DEVICE).takeIf { store.ownSongs.songs.isNotEmpty() }, Triple(tr("Downloaded"), Icons.download, DOWNLOADED).takeIf { store.downloads.songsHere.isNotEmpty() }) +
-            store.ownSongs.elsewhere.map { Triple(tr("On {1}", store.nearby.nameOf(it.device)), Icons.phone, OF_DEVICE + it.device) }
-        if (places.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = edge).padding(top = 12.dp), Arrangement.spacedBy(8.dp)) { for ((name, icon, id) in places) HeadPill(icon, name) { list(id) } }
     }
     val fresh = g?.newest.orEmpty().take(20)
     if (fresh.isNotEmpty()) {
         item(key = "fresh h") { HeadingWith(tr("Recently added"), edge, tr("See all")) { m.view(YoursTab.Songs, m.viewOf(YoursTab.Songs).copy(sort = YoursSort.Newest, only = YoursOnly.All)); openTab(YoursTab.Songs, rail, store, nav) } }
         item(key = "fresh") { RecentRow(fresh, edge, nav, recent = false) }
     }
-    if (saved.lists.isNotEmpty() || saved.liked.isNotEmpty() || saved.kept.isNotEmpty()) {
-        item(key = "lists h") { HeadingWith(tr("Playlists"), edge, tr("See all")) { openTab(YoursTab.Playlists, rail, store, nav) } }
-        item(key = "lists") { PlaylistRow(edge, nav, ::list) }
+    val artists = artistsLately(saved.recent)
+    if (artists.isNotEmpty()) {
+        item(key = "sung h") { HeadingWith(tr("Artists played lately"), edge, tr("See all")) { nav.push(Screen.OwnMusic(ARTISTS_LATELY)) } }
+        item(key = "sung") { LazyRow(contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            itemsIndexed(artists.take(20), key = { _, a -> a.first }) { _, a -> ArtistLately(a, g, if (wide) 136.dp else 104.dp, nav) } } }
+    }
+    val liked = saved.liked.filter { !it.live }
+    if (liked.isNotEmpty()) {
+        item(key = "liked h") { HeadingWith(tr("Liked songs"), edge, tr("See all")) { list(LIKED) } }
+        item(key = "liked") { RecentRow(liked, edge, nav, recent = false) }
     }
     if (saved.following.isNotEmpty()) item(key = "artists") { Spacer(Modifier.height(20.dp)); MusicRow(MusicShelf(tr("Artists you follow"), items = saved.following), edge, nav) }
 }
 
-/** Liked songs, the person's playlists, and the albums and playlists saved: a line of covers. */
+/** Who sang what was played lately, the last first, each with a song of theirs. */
+internal fun artistsLately(recent: List<Song>): List<Pair<String, Song>> = recent.filter { !it.live && it.source != Books.SOURCE && !it.artist.isNullOrBlank() }.map { YourSongs.lead(it.artist!!) to it }.distinctBy { SongSort.plain(it.first) }
+/** One of them: their picture where the person follows them, else the cover of the song. */
 @Composable
-private fun PlaylistRow(edge: Dp, nav: Nav, open: (String) -> Unit) {
-    val saved = LocalStore.current.music.saved; val w = if (LocalWide.current) 150.dp else 112.dp
-    LazyRow(contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (saved.liked.isNotEmpty()) item(key = LIKED) { Tile(tr("Liked songs"), counted(saved.liked.size, "track"), w, cover = { ListCover(LIKED, it) }) { open(LIKED) } }
-        itemsIndexed(saved.lists, key = { i, l -> "$i" + l.id }) { _, l -> Tile(l.name, counted(l.songs.size, "track"), w, cover = { Covers(l.name, l.songs, it) }) { open(l.id) } }
-        itemsIndexed(saved.kept, key = { i, a -> "k$i" + a.key }) { _, a -> Tile(a.name, listOfNotNull(a.kind.label, a.sub).joinToString(" · "), w, cover = { Art(a.name, a.art, it, radius = 12.dp) }) { nav.push(Screen.MusicOf(a)) } }
+private fun ArtistLately(a: Pair<String, Song>, g: YourSongs?, w: Dp, nav: Nav) {
+    val m = LocalStore.current.music; val (name, s) = a
+    val art = remember(name, m.saved.following, g) { val n = SongSort.plain(name); m.saved.following.firstOrNull { it.art != null && SongSort.plain(it.name) == n }?.art ?: s.art ?: g?.group(OF_ARTIST + n)?.art }
+    Tile(name, null, w, round = true, cover = { Art(name, art, it, round = true) }) { m.openArtist(nav, s) }
+}
+/** All of them, a page of their own. */
+@Composable
+internal fun ArtistsLately(nav: Nav) {
+    val store = LocalStore.current; val m = store.music; val tv = store.platform.isTv; val edge = if (tv) 40.dp else if (LocalWide.current) 28.dp else 20.dp
+    LaunchedEffect(Unit) { m.yours.keep() }
+    val all = remember(m.saved.recent) { artistsLately(m.saved.recent) }; val g = m.yours.all; val list = rememberLazyListState(); val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (tv) first.take() }
+    BoxWithConstraints(Modifier.fillMaxSize().ground()) { val fit = tilesIn(maxWidth, edge)
+        LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
+            item(key = "head") { Row(Modifier.fillMaxWidth().clearOfTop().padding(start = if (tv) edge else 14.dp, end = edge, top = if (tv) 24.dp else 12.dp, bottom = 18.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                if (!tv) BackKey(nav, Modifier)
+                Txt(tr("Artists played lately"), LocalType.current.title.copy(fontSize = if (tv) 28.sp else 22.sp, lineHeight = 32.sp), Modifier.weight(1f), 2)
+            } }
+            grid("sung", all.size, edge, fit) { i, w -> Box(if (i == 0) Modifier.focusRequester(first) else Modifier) { ArtistLately(all[i], g, w, nav) } }
+        }
     }
 }
 

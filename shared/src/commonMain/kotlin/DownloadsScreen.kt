@@ -508,7 +508,7 @@ suspend fun Store.chapterBytes(t: Title, e: Episode): Long {
 }
 
 /** What to do with one that is there, or on its way. */
-fun downloadSheet(store: Store, nav: Nav, d: Download) {
+fun downloadSheet(store: Store, nav: Nav, d: Download, /** From Downloads, where several can be chosen: it begins with this one. */ select: Boolean = false) {
     val all = store.downloads
     val rows = listOf(
         // The big button: played, or stopped and gone on with while it comes.
@@ -518,7 +518,7 @@ fun downloadSheet(store: Store, nav: Nav, d: Download) {
             Saved2.Paused -> Doing(tr("Go on"), Icons.play) { all.resume(d.id) }
             Saved2.Failed -> Doing(tr("Try again"), Icons.refresh) { all.resume(d.id) }
         },
-        if (d.state == Saved2.Done && !d.reading && d.song == null) Doing(tr("Subtitles"), Icons.captions) { nav.push(Screen.DownloadSubtitles(d.id)) } else null,
+        if (d.state == Saved2.Done && !d.reading && d.song == null && d.spoken == null) Doing(tr("Subtitles"), Icons.captions) { nav.push(Screen.DownloadSubtitles(d.id)) } else null,
         // A chapter here not translated into the reader's language yet (or not all of it): translated now, kept beside it.
         if (d.state == Saved2.Done && d.reading && !d.translating && (d.novel || store.platform.readsPictures) && (d.saidIn != translateTarget(store.prefs) || d.unsaid > 0))
             Doing(tr("Translate it"), Icons.translate) { if (store.downloads.translatesWhenRead(d.title)) all.translateKept(d.id, translateTarget(store.prefs)) else turnTranslate(store, nav, d.manga) } else null,
@@ -526,7 +526,8 @@ fun downloadSheet(store: Store, nav: Nav, d: Download) {
         whereOf(d)?.takeIf { store.platform.showsWhere(it) }?.let { p -> Doing(tr("Show in folder"), Icons.folder) { showWhere(store, p) } },
         if (d.found && d.song == null) Doing(tr("Which title is it?"), Icons.search, 2) { nav.push(Screen.WhichTitle(d.title)) } else null,
         // One known by its folder's name alone has no page.
-        if (d.title.source == DIRECT) null else Doing(detailsWord(d.title), Icons.info, 2) { nav.push(Screen.DetailsOf(d.title)) },
+        if (d.title.source == DIRECT && !d.title.spoken) null else Doing(detailsWord(if (d.title.spoken) novelOf(d.title) else d.title), Icons.info, 2) { nav.push(Screen.DetailsOf(d.title)) },
+        if (select) Doing(tr("Select"), Icons.selectAll, 2) { nav.downloadsPicked = setOf(d.id) } else null,
         Doing(tr("Remove it"), Icons.bin, danger = true) { all.remove(listOf(d.id)) },
     )
     val (w, h) = MENU_WIDE
@@ -551,10 +552,10 @@ private fun showWhere(store: Store, path: String) {
 
 fun said(d: Download): String = when (d.state) {
     Saved2.Waiting -> d.why ?: tr("Waiting")
-    Saved2.Running -> listOfNotNull("${(d.part * 100).toInt()}%", if (d.bytes > 0) (if (d.total > 0) "${sizeText(d.bytes)} / ${sizeText(d.total)}" else sizeText(d.bytes)) else tr("Asking for streams")).joinToString("  ·  ")
+    Saved2.Running -> if (d.spoken != null) listOfNotNull(d.why, "${(d.part * 100).toInt()}%", sizeText(d.bytes).takeIf { d.bytes > 0 }).joinToString("  ·  ") else listOfNotNull("${(d.part * 100).toInt()}%", if (d.bytes > 0) (if (d.total > 0) "${sizeText(d.bytes)} / ${sizeText(d.total)}" else sizeText(d.bytes)) else tr("Asking for streams")).joinToString("  ·  ")
     Saved2.Paused -> tr("Paused") + if (d.part > 0) "  ·  ${(d.part * 100).toInt()}%" else ""
     Saved2.Failed -> d.why ?: tr("It stopped")
-    Saved2.Done -> listOfNotNull(d.quality.takeIf { it > 0 }?.let { "${it}p" }, sizeText(d.bytes), translatedSaid(d)).joinToString("  ·  ")
+    Saved2.Done -> listOfNotNull(d.quality.takeIf { it > 0 }?.let { "${it}p" }, d.path?.takeIf { d.packed }?.substringAfterLast('.')?.uppercase(), sizeText(d.bytes), translatedSaid(d)).joinToString("  ·  ")
 }
 
 /** How a chapter's translation is going, or went: page by page, the language it is in, what couldn't be; null where it isn't translated. */
@@ -568,10 +569,10 @@ fun translatedSaid(d: Download): String? = when {
 
 /** A title that is ready: its poster with how many, its name, how large and how much was watched. Pressed, a film plays and a show opens. */
 @Composable
-internal fun ReadyTile(g: List<Download>, film: Boolean, modifier: Modifier = Modifier, onLong: () -> Unit, /** What is pressed itself: where a remote comes back to. */ at: Modifier = Modifier, onClick: () -> Unit) {
+internal fun ReadyTile(g: List<Download>, film: Boolean, modifier: Modifier = Modifier, onLong: () -> Unit, /** What is pressed itself: where a remote comes back to. */ at: Modifier = Modifier, /** While choosing: whether it is. */ chosen: Boolean? = null, onClick: () -> Unit) {
     val store = LocalStore.current; val tv = store.platform.isTv; val type = LocalType.current; val t = g[0].title
-    val manga = t.read
-    val watched = g.count { store.marks(t)[it.episode.id] == 1f }
+    val manga = t.read || t.spoken
+    val watched = if (t.spoken) 0 else g.count { store.marks(t)[it.episode.id] == 1f }
     val many = if (film) tr("Film") else counted(g.size, if (manga) "chapter" else if (t.type == MUSIC) "song" else "episode")
     val lift = rememberCardLift()
     // A remote's ring is round the picture; a finger or a mouse presses the words too.
@@ -584,6 +585,7 @@ internal fun ReadyTile(g: List<Download>, film: Boolean, modifier: Modifier = Mo
             if (!film && watched > 0) Box(Modifier.align(Alignment.BottomStart).padding(8.dp).fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Ink.ivory.copy(alpha = .25f))) {
                 Box(Modifier.fillMaxWidth(watched / g.size.toFloat()).fillMaxHeight().background(Ink.pandan))
             }
+            if (chosen != null) { if (chosen) Box(Modifier.size(w, h).border(3.dp, Ink.pandan, RoundedCornerShape(10.dp))); Box(Modifier.align(Alignment.TopEnd).padding(7.dp)) { PickMark(chosen, 26.dp) } }
             if (film) Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(28.dp).background(Ink.base.copy(alpha = .7f), CircleShape), Alignment.Center) { Icon(Icons.play, 13.dp, Ink.pandan) }
         }
         Txt(t.name, type.label, maxLines = 2)
@@ -611,15 +613,16 @@ internal fun AutoCard(modifier: Modifier = Modifier) {
 }
 
 /** What to do with all of a title's. */
-internal fun titleSheet(store: Store, nav: Nav, t: Title, ids: List<String>) {
+internal fun titleSheet(store: Store, nav: Nav, t: Title, ids: List<String>, select: Boolean = false) {
     val all = store.downloads; val mine = all.all.filter { it.id in ids }
     // A film is the one file: all that can be done with it, to play it first.
-    mine.singleOrNull()?.takeIf { it.film }?.let { return downloadSheet(store, nav, it) }
+    mine.singleOrNull()?.takeIf { it.film }?.let { return downloadSheet(store, nav, it, select) }
     val read = mine.count { store.marks(t)[it.episode.id] == 1f }
     nav.sheet = menuOf(t.name, listOfNotNull(counted(mine.size, if (t.read) "chapter" else if (t.type == MUSIC) "song" else "episode"), sizeText(mine.sumOf { it.bytes }), if (read > 0) (if (t.read) tr("{1} read", read) else tr("{1} watched", read)) else null).joinToString("  ·  "), listOf(
         if (all.foundOf(t)) Doing(tr("Which title is it?"), Icons.search) { nav.push(Screen.WhichTitle(t)) } else null,
-        if (t.source == DIRECT) null else Doing(detailsWord(t), Icons.info) { nav.push(Screen.DetailsOf(t)) },
+        if (t.source == DIRECT && !t.spoken) null else Doing(detailsWord(if (t.spoken) novelOf(t) else t), Icons.info) { nav.push(Screen.DetailsOf(t)) },
         titleFolder(mine)?.takeIf { store.platform.showsWhere(it) }?.let { f -> Doing(tr("Show in folder"), Icons.folder) { showWhere(store, f) } },
+        if (select) Doing(tr("Select"), Icons.selectAll) { nav.downloadsPicked = ids.toSet() } else null,
         mine.filter { d -> d.state == Saved2.Done && store.marks(t)[d.episode.id] == 1f }.takeIf { it.isNotEmpty() && it.size < mine.size }?.let { w -> Doing(tr("Remove what I watched ({1})", w.size), Icons.checks, danger = true) { all.remove(w.map { it.id }) } },
         Doing(if (mine.size > 1) tr("Remove all {1}", mine.size) else tr("Remove it"), Icons.bin, danger = true) { all.remove(ids) },
     ), art = posterArt(t))
@@ -627,11 +630,12 @@ internal fun titleSheet(store: Store, nav: Nav, t: Title, ids: List<String>) {
 
 /** One episode or film: pressed it plays, or pauses and goes on while it comes. */
 @Composable
-fun DownloadRow(d: Download, named: Boolean, nav: Nav, modifier: Modifier = Modifier, onPress: () -> Unit) {
+fun DownloadRow(d: Download, named: Boolean, nav: Nav, modifier: Modifier = Modifier, /** One of several that can be chosen ([Nav.downloadsPicked]). */ select: Boolean = false, onPress: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val all = store.downloads; val t = d.title
     val done = d.state == Saved2.Done; val seen = store.marks(t)[d.episode.id] == 1f
-    fun press() { onPress(); when (d.state) { Saved2.Done -> all.play(d)?.let { nav.push(it) }; Saved2.Running, Saved2.Waiting -> if (store.platform.isTv) downloadSheet(store, nav, d) else all.pause(d.id); else -> all.resume(d.id) } }
-    Row(modifier.fillMaxWidth().pressable(14.dp, onLong = { onPress(); downloadSheet(store, nav, d) }) { press() }.background(Ink.raised, RoundedCornerShape(14.dp))
+    val chosen = if (select) nav.downloadsPicked?.contains(d.id) else null
+    fun press() { if (chosen != null) return nav.pickDownloads(listOf(d.id)); onPress(); when (d.state) { Saved2.Done -> all.play(d)?.let { nav.push(it) }; Saved2.Running, Saved2.Waiting -> if (store.platform.isTv) downloadSheet(store, nav, d) else all.pause(d.id); else -> all.resume(d.id) } }
+    Row(modifier.fillMaxWidth().pressable(14.dp, onLong = { if (chosen != null) press() else { onPress(); downloadSheet(store, nav, d, select) } }) { press() }.background(Ink.raised, RoundedCornerShape(14.dp))
         .padding(start = 14.dp, end = if (store.platform.isTv) 14.dp else 6.dp, top = 10.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Icon(if (done) (if (seen) Icons.check else Icons.play) else if (d.state == Saved2.Running) Icons.download else if (d.state == Saved2.Failed) Icons.close else Icons.pause, 17.dp, if (d.state == Saved2.Failed) Ink.chili else if (done || d.state == Saved2.Running) Ink.pandan else Ink.mute)
         // A song's picture beside it.
@@ -650,11 +654,12 @@ fun DownloadRow(d: Download, named: Boolean, nav: Nav, modifier: Modifier = Modi
                 paceText(all, d)?.let { Txt(it, type.small, maxLines = 2) }
             }
             // Its subtitles, pressed to see and change them.
-            if (done && !d.reading && d.song == null) TextsLine(d) { onPress(); nav.push(Screen.DownloadSubtitles(d.id)) }
+            if (chosen == null && done && !d.reading && d.song == null && d.spoken == null) TextsLine(d) { onPress(); nav.push(Screen.DownloadSubtitles(d.id)) }
             // Stopped: another stream than the one that stopped it, which is what most often brings it in.
-            if (d.state == Saved2.Failed && d.from != null && !d.reading && d.song == null) Chip(tr("Try another stream"), false, Modifier.padding(top = 8.dp).border(1.dp, Ink.line, RoundedCornerShape(18.dp)), icon = Icons.refresh, iconTint = Ink.pandan) { onPress(); all.another(d.id) }
+            if (chosen == null && d.state == Saved2.Failed && d.from != null && !d.reading && d.song == null) Chip(tr("Try another stream"), false, Modifier.padding(top = 8.dp).border(1.dp, Ink.line, RoundedCornerShape(18.dp)), icon = Icons.refresh, iconTint = Ink.pandan) { onPress(); all.another(d.id) }
         }
-        if (!store.platform.isTv) {
+        if (chosen != null) Box(Modifier.size(40.dp), Alignment.Center) { PickMark(chosen, 26.dp) }
+        else if (!store.platform.isTv) {
             if (!done) Box(Modifier.pressable(20.dp) { if (d.state == Saved2.Running || d.state == Saved2.Waiting) all.pause(d.id) else all.resume(d.id) }.size(40.dp), Alignment.Center) { Icon(if (d.state == Saved2.Running || d.state == Saved2.Waiting) Icons.pause else Icons.play, 16.dp, Ink.ivory) }
             Box(Modifier.pressable(20.dp) { nav.sheet = Sheet(tr("Remove {1}?", if (d.film) t.name else d.label), null, listOf(tr("Keep it") to {}, tr("Remove it") to { all.remove(listOf(d.id)) })) }.size(40.dp), Alignment.Center) { Icon(Icons.bin, 17.dp, Ink.mute) }
         }
@@ -701,21 +706,23 @@ fun DownloadedScreen(s: Screen.Downloaded, nav: Nav) {
     if (store.platform.keys) LaunchedEffect(Unit) { if (s.opened == null || !back.take()) first.take() }
     Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
         PageName(s.title.name, nav, Modifier.padding(horizontal = edge))
-        Txt(listOf(counted(mine.size, if (s.title.read) "chapter" else if (s.title.type == MUSIC) "song" else "episode"), sizeText(mine.sumOf { it.bytes }), s.title.source.substringAfter('/').takeIf { s.title.source != DIRECT }).filterNotNull().joinToString("  ·  "), type.small, Modifier.padding(start = edge, end = edge, top = 6.dp))
+        Txt(listOf(counted(mine.size, if (s.title.read || s.title.spoken) "chapter" else if (s.title.type == MUSIC) "song" else "episode"), sizeText(mine.sumOf { it.bytes }), s.title.source.substringAfter('/').takeIf { s.title.source != DIRECT }).filterNotNull().joinToString("  ·  "), type.small, Modifier.padding(start = edge, end = edge, top = 6.dp))
         // On lines of their own where they don't fit along (Tamil's).
         FlowRow(Modifier.padding(start = edge, end = edge, top = 12.dp, bottom = 12.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // YouTube's folder is no title to show: its playlist in Music is.
             if (s.title.url == YOUTUBE_FOLDER) Chip(tr("Open it in Music"), false) { nav.push(Screen.OwnMusic(YOUTUBE_LIST)) }
-            else if (s.title.source != DIRECT) Chip(detailsWord(s.title), false) { nav.push(Screen.DetailsOf(s.title)) }
+            else if (s.title.source != DIRECT || s.title.spoken) Chip(detailsWord(if (s.title.spoken) novelOf(s.title) else s.title), false) { nav.push(Screen.DetailsOf(s.title)) }
             if (store.downloads.foundOf(s.title)) Chip(tr("Which title is it?"), false) { nav.push(Screen.WhichTitle(s.title)) }
             titleFolder(mine)?.takeIf { store.platform.showsWhere(it) }?.let { f -> Chip(tr("Show in folder"), false, icon = Icons.folder) { showWhere(store, f) } }
+            if (mine.size > 1) Chip(tr("Select"), nav.downloadsPicked != null, icon = Icons.selectAll) { nav.downloadsPicked = if (nav.downloadsPicked == null) emptySet() else null }
             Chip(if (mine.size > 1) tr("Remove all {1}", mine.size) else tr("Remove it"), false) { titleSheet(store, nav, s.title, mine.map { it.id }) }
         }
+        DownloadPickBar(nav, mine, Modifier.padding(start = edge, end = edge, bottom = 10.dp), first)
         Margins(60.dp, 110.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
             androidx.compose.foundation.lazy.grid.GridCells.Adaptive(if (wide) 360.dp else 420.dp), Modifier.fillMaxSize().focusGroup().scrollBar(barred), barred,
             contentPadding = PaddingValues(edge, 4.dp, edge, 120.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(mine, key = { it.id }) { d -> DownloadRow(d, false, nav, (if (s.opened == d.id) Modifier.focusRequester(back) else if (d === mine[0]) Modifier.focusRequester(first) else Modifier)) { s.opened = d.id } }
+            items(mine, key = { it.id }) { d -> DownloadRow(d, false, nav, (if (s.opened == d.id) Modifier.focusRequester(back) else if (d === mine[0]) Modifier.focusRequester(first) else Modifier), true) { s.opened = d.id } }
         } }
     }
 }
@@ -742,10 +749,11 @@ internal fun watchedDownloads(store: Store, list: List<Download>) = list.filter 
 internal fun roomParts(store: Store, list: List<Download>, seen: List<Download>): List<Triple<String, Color, Long>> {
     val rest = list - seen.toSet()
     return listOf(
-        Triple(tr("Shows"), Ink.pandan, rest.filter { !it.film && !it.reading && it.song == null }.sumOf { it.bytes }),
+        Triple(tr("Shows"), Ink.pandan, rest.filter { !it.film && !it.reading && it.song == null && it.spoken == null }.sumOf { it.bytes }),
         Triple(tr("Films"), Color(0xFF7FA8FF), rest.filter { it.film }.sumOf { it.bytes }),
         Triple(tr("Manga"), Color(0xFFF28AC0), rest.filter { it.manga }.sumOf { it.bytes }),
         Triple(tr("Novels"), Color(0xFFFFC36B), rest.filter { it.novel }.sumOf { it.bytes }),
+        Triple(tr("Audiobooks"), Color(0xFF5CC9C1), rest.filter { it.spoken != null }.sumOf { it.bytes }),
         Triple(tr("Music"), Color(0xFFB49BFF), rest.filter { it.song != null }.sumOf { it.bytes }),
         Triple(tr("Already watched"), Ink.mute, seen.sumOf { it.bytes }),
     ).filter { it.third > 0 }
@@ -898,4 +906,4 @@ private fun Modifier.bleed(by: Dp) = layout { m, c ->
 }
 
 /** The kinds Downloads sorts by: a person's broad ones, and Music (songs kept, each album or artist a folder, YouTube's one). */
-internal val downloadKinds = kinds + ("Music" to setOf(MUSIC))
+internal val downloadKinds = kinds + ("Audiobooks" to setOf("AudioBook")) + ("Music" to setOf(MUSIC))

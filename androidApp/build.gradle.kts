@@ -22,7 +22,10 @@ android {
     // Streamlah TV: the televisions' own app (Platform.lite), over the same app and its data (the same id and key), its own APKs.
     create("tv") { initWith(getByName("release")); manifestPlaceholders["appLabel"] = "Streamlah TV"; manifestPlaceholders["lite"] = "true"; matchingFallbacks += "release"; proguardFiles("proguard-tv.pro")
         // Compiled as it is installed, on a slow chip, the app not opening until then: only what it was seen to use (tools/tv-profile.py), not the libraries' own lists.
-        optimization { baselineProfile { ignoreFromAllExternalDependencies = true } } } }
+        optimization { baselineProfile { ignoreFromAllExternalDependencies = true } } }
+    // Streamlah TV to try beside the person's own, as trial is the whole app's.
+    create("tvTrial") { initWith(getByName("tv")); applicationIdSuffix = ".test"; versionNameSuffix = "-test"; manifestPlaceholders["appLabel"] = "Streamlah TV Test"; matchingFallbacks += "release" } }
+    sourceSets.getByName("tvTrial").baselineProfiles.srcDir("src/tv/baselineProfiles")
     splits { abi { isEnable = true; reset(); include("armeabi-v7a", "arm64-v8a"); isUniversalApk = false } }
     packaging { resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module.bak",
         // Tables of a signature scheme nothing here signs with (Bouncy Castle's Picnic), 1.2 MB.
@@ -30,7 +33,7 @@ android {
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 // Streamlah TV reads no manga: ML Kit, which reads a page's words to translate them, isn't in it (10 MB on 32-bit, 14 on 64).
-configurations.matching { it.name == "tvRuntimeClasspath" }.configureEach { exclude(group = "com.google.mlkit") }
+configurations.matching { it.name == "tvRuntimeClasspath" || it.name == "tvTrialRuntimeClasspath" }.configureEach { exclude(group = "com.google.mlkit") }
 dependencies {
     implementation(project(":shared")); implementation(project(":engine-android"))
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")

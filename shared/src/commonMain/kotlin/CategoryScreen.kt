@@ -65,7 +65,7 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
                 if (pager.failed != null) { Spacer(Modifier.height(14.dp)); Button(tr("Try again")) { reload() } }
             }
             // As many across as fit (three at least on a phone), each widened to fill the row: no gap beside them.
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val across = Shapes.of(pager?.items?.firstOrNull()); val tall = cardTall(across)
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val across = Shapes.row(pager?.items.orEmpty()); val tall = cardTall(across)
             val (cols, w) = filling(maxWidth - edge * 2, if (across) wideCard(cardW) else cardW, 14.dp, if (wide || across) 1 else 3)
             Margins(14.dp, 70.dp) { LazyVerticalGrid(
                 GridCells.Fixed(cols), Modifier.fillMaxSize().scrollBar(grid), grid, PaddingValues(edge, 10.dp, edge, 60.dp),

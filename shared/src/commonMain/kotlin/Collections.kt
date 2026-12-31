@@ -45,6 +45,10 @@ import kotlinx.serialization.Serializable
     val media: String? = null,
     /** Its manga and novels are asked for new chapters when the whole library is ([updatedOf]). */
     val updates: Boolean = true,
+    /** Its shelf isn't shown in the Library, and its titles are out of All ([LibraryShelvesPanel]). */
+    val away: Boolean = false,
+    /** Where its shelf is among the Library's, from 1; 0 never moved ([shelfPlace]). */
+    val place: Int = 0,
 ) {
     val label get() = name.ifBlank { tr("New collection") }
     /** Its titles as Up next has them: the person's order, then the rest as they were saved, a new one last. */
@@ -175,6 +179,9 @@ internal fun BoxScope.Panel(close: () -> Unit, slide: Modifier, here: Boolean, c
     Drawer(close, slide, 360.dp, .85f, fit = true, modifier = Modifier.padding(bottom = 24.dp), arrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), content = content)
 }
 
+/** Belongs to [kind]'s Library: it holds something of it, or is empty and was made in its Home (or before collections kept a kind). */
+internal fun OwnList.isOf(kind: Media, kindOf: (Title) -> Media) = if (items.isEmpty()) media == null || media == kind.name else items.any { kindOf(it) == kind }
+
 /**
  * Where a title goes: My list, the person's own collections, or a new one. Ticks are kept here until Done, as a person found it saved
  * when they only looked: Done saves them, Back or closing it otherwise leaves the Library as it was.
@@ -190,6 +197,11 @@ fun BoxScope.SaveToPanel(t: Title, nav: Nav, slide: Modifier) {
     var mine by remember { mutableStateOf(store.isSaved(t) || !had.any) }
     val ticked = remember { mutableStateMapOf<String, Boolean>() }
     fun inIt(c: OwnList) = ticked[c.id] ?: c.items.any { it.key == t.key }
+    // Its kind's collections alone where each kind has a Home, as the Library there (wissem2410, Discord); the others under a line that shows
+    // them, as a collection of several kinds may be wanted. One it is in, or ticked in, always shows.
+    val kindOf = store.prefs.mediaOfTitleAlways(t, store.source(t.source)); val split = store.prefs.categories
+    val ofIts = remember(store.saved.collections, kindOf, split, store.prefs.placed) { store.saved.collections.filter { c -> !split || c.items.any { it.key == t.key } || c.isOf(kindOf) { store.prefs.mediaOfTitleAlways(it, store.source(it.source)) } }.mapTo(HashSet()) { it.id } }
+    var others by remember { mutableStateOf(false) }
     // New collections named here: made at Done, those still ticked.
     val named = remember { mutableStateListOf<Pair<String, Boolean>>() }
     LaunchedEffect(Unit) { first.take() }
@@ -218,11 +230,14 @@ fun BoxScope.SaveToPanel(t: Title, nav: Nav, slide: Modifier) {
         Margins(60.dp, 60.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // My list goes by its category by itself, named and counted as the Library's chip of it is (Movies & Dramas, Anime, Manga).
             // Counted as it will be when Done is pressed.
-            val media = store.prefs.mediaOfTitleAlways(t, store.source(t.source))
-            val count = store.saved.library.count { it.key != t.key && store.opensHere(it) && store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == media } + (if (mine) 1 else 0)
-            item(key = " places") { MenuCard(listOf(MenuRow(media.label, note = tr("Automatic") + "  ·  " + counted(count, "title"), tick = mine, focus = first) { mine = !mine }) +
-                store.saved.collections.map { c -> val on = inIt(c); MenuRow(c.label, note = counted(c.items.count { it.key != t.key } + (if (on) 1 else 0), "title"), tick = on) { ticked[c.id] = !on } } +
-                named.mapIndexed { i, (n, on) -> MenuRow(n, note = counted(if (on) 1 else 0, "title"), tick = on) { named[i] = n to !on } }) }
+            val count = store.saved.library.count { it.key != t.key && store.opensHere(it) && store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == kindOf } + (if (mine) 1 else 0)
+            fun row(c: OwnList): MenuRow { val on = inIt(c); return MenuRow(c.label, note = counted(c.items.count { it.key != t.key } + (if (on) 1 else 0), "title"), tick = on) { ticked[c.id] = !on } }
+            val (here, rest) = store.saved.collections.partition { it.id in ofIts }
+            item(key = " places") { MenuCard(listOf(MenuRow(kindOf.label, note = tr("Automatic") + "  ·  " + counted(count, "title"), tick = mine, focus = first) { mine = !mine }) +
+                here.map(::row) + named.mapIndexed { i, (n, on) -> MenuRow(n, note = counted(if (on) 1 else 0, "title"), tick = on) { named[i] = n to !on } }) }
+            // Closed again, those ticked there stay in sight.
+            if (rest.isNotEmpty()) item(key = " others") { MenuCard(listOf(MenuRow(tr("Other collections ({1})", rest.size), Icons.library, value = if (others) tr("Hide") else tr("Show"), valueHue = Ink.pandan) { others = !others }) +
+                rest.filter { others || ticked[it.id] == true }.map(::row)) }
             // The person's trackers that take it: the list it is on there, or Add; the lists open in the row itself, so no tick is lost.
             if (rows.isNotEmpty()) item(key = " trackers") { Txt(tr("On your trackers"), type.small.copy(fontWeight = FontWeight.Bold), Modifier.padding(top = 10.dp, bottom = 2.dp)) }
             items(rows, key = { " " + it.id }) { tk ->
@@ -257,7 +272,7 @@ fun savedPlaces(w: SavedWhere): List<String> = listOfNotNull(tr("My list").takeI
 /** Where a title is saved, under the buttons on its page: My list, each collection, each tracker's list. Pressed, Save to, or that tracker's lists. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SavedPlaces(w: SavedWhere, nav: Nav, modifier: Modifier) {
+fun SavedPlaces(w: SavedWhere, nav: Nav, modifier: Modifier, /** On its page: its episodes, so that how many are watched can be changed too. */ d: Details? = null) {
     if (!w.any) return
     val store = LocalStore.current; val type = LocalType.current
     Column(modifier, Arrangement.spacedBy(8.dp)) {
@@ -266,7 +281,7 @@ fun SavedPlaces(w: SavedWhere, nav: Nav, modifier: Modifier) {
             val save = { nav.saveTo = w.of }
             if (w.mine != null) Place(tr("My list"), null, save)
             for ((c, _) in w.collections) Place(c.label, null, save)
-            for ((tk, x) in w.tracked) Place(tr("{1} on {2}", x.shelf.label(x.manga), tk.label), tk) { if (x.ref != null) nav.trackedSheet(store, tk, x) else save() }
+            for ((tk, x) in w.tracked) Place(tr("{1} on {2}", x.shelf.label(x.manga), tk.label), tk) { if (x.ref == null) save() else if (d != null && d.episodes.isNotEmpty() && tk != Tracker.Tmdb) nav.tracking = TrackingOf(w.of, d, tk) else nav.trackedSheet(store, tk, x) }
         }
     }
 }
@@ -349,7 +364,7 @@ fun BoxScope.AddToPanel(id: String, nav: Nav, slide: Modifier) {
 
 /** A title to put in a collection or take out: its picture, name and year, and whether it is in. */
 @Composable
-private fun PickRow(t: Title, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+internal fun PickRow(t: Title, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val type = LocalType.current
     Row(modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.line, RoundedCornerShape(14.dp)).padding(10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Poster(t, 36.dp, 54.dp, radius = 7.dp)

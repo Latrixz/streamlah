@@ -61,11 +61,11 @@ object OnlineVoices {
      * [text] said by [voice] (its id, with or without [PREFIX]) at [rate] (1 its own pace), as [format]: Edge's
      * "audio-24khz-48kbitrate-mono-mp3", or "raw-24khz-16bit-mono-pcm" for plain samples. Words as they are said.
      */
-    suspend fun say(text: String, voice: String, rate: Float, format: String): Spoken =
-        try { ask(text, voice, rate, format) } catch (e: Refused) { if (mended(e.response)) ask(text, voice, rate, format) else throw java.io.IOException(e.message) }
+    suspend fun say(text: String, voice: String, rate: Float, format: String, within: Long = 45_000): Spoken =
+        try { ask(text, voice, rate, format, within) } catch (e: Refused) { if (mended(e.response)) ask(text, voice, rate, format, within) else throw java.io.IOException(e.message) }
     private class Refused(val response: Response?, message: String) : java.io.IOException(message)
 
-    private suspend fun ask(text: String, voice: String, rate: Float, format: String): Spoken = withContext(Dispatchers.IO) {
+    private suspend fun ask(text: String, voice: String, rate: Float, format: String, within: Long): Spoken = withContext(Dispatchers.IO) {
         val name = voice.removePrefix(PREFIX)
         val lang = name.split('-').take(2).joinToString("-")
         val connection = UUID.randomUUID().toString().replace("-", "")
@@ -104,9 +104,11 @@ object OnlineVoices {
                 if (b.size >= 2 + n && "Path:audio" in String(b, 2, n)) sound.write(b, 2 + n, b.size - 2 - n)
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { done.completeExceptionally(if (response?.code == 403) Refused(response, "HTTP 403") else java.io.IOException(response?.let { "HTTP ${it.code}" } ?: t.message ?: "failed")) }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { done.complete(Unit) }
+            // Closed before it said it was done (nothing changes after that): only a part of the sentence came, which would be cut off.
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { done.completeExceptionally(java.io.IOException("closed early: $code")); webSocket.close(1000, null) }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { done.completeExceptionally(java.io.IOException("closed early: $code")) }
         })
-        try { withTimeout(45_000) { done.await() } } finally { socket.cancel() }
+        try { withTimeout(within) { done.await() } } finally { socket.cancel() }
         if (sound.size() == 0) throw java.io.IOException("It gave no sound")
         Spoken(sound.toByteArray(), format, words)
     }

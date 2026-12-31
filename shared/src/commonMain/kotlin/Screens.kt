@@ -101,7 +101,9 @@ fun HomeScreen(nav: Nav) {
     // New episodes of the person's shows (NewEpisodes.kt): the minute, again each minute, for what is out by now.
     var clock by remember { mutableLongStateOf(store.platform.now()) }
     LaunchedEffect(Unit) { while (true) { delay(60_000); clock = store.platform.now() } }
-    val mine = remember(store.saved.library, store.saved.collections, tracked.all) { store.theirs() }
+    // What is watched, as a list that changes with its shows and not with each minute of them.
+    val lately = remember(store.saved.history) { store.watchedLately().sortedBy { it.key } }
+    val mine = remember(store.saved.library, store.saved.collections, tracked.all, lately, store.prefs.orders.offCalendar) { store.theirs(watched = lately) }
     val minesHere = remember(mine, media, store.prefs.placed) { store.theirsIn(mine, media) }
     val airing = store.airing
     // Keep watching: what has an episode out today first, marked New · E10.
@@ -185,7 +187,7 @@ fun HomeScreen(nav: Nav) {
         @Composable fun Me(size: Dp) = Box { Box(Modifier.avatarSpot(nav.flight, false).pressable(size / 2) { nav.openProfile(store) }) { Avatar(store.profile, size, moving = store.cornerMoves) }
                     if (store.christmasDressed) SantaHat(size, Modifier.align(Alignment.TopStart).offset((-7).dp, (-8).dp))
                     RequestDot(Modifier.align(Alignment.TopEnd)) }
-        // On a phone's side, too: at the far end, as it is held upright.
+        // On a phone's side and a tablet, too: at the far end, as it is held upright.
         val below = LocalTabsBelow.current
         @Composable fun Party() = Box(Modifier.pressable(22.dp) { toParty() }.size(44.dp).background(if (party) Ink.pandan else Ink.raised, round), Alignment.Center) { Icon(Icons.people, 20.dp, if (party) Ink.on else Ink.ivory) }
         if (wide) Row(if (below) Modifier.weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End)) else Modifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -240,10 +242,10 @@ fun HomeScreen(nav: Nav) {
                     // All of it, as a grid (Clear all is there). Right from the last card comes here; down goes back.
                     if (watching.isNotEmpty()) Row(Modifier.focusRequester(clear).focusProperties { down = starts[0] }.pressable(16.dp) { nav.push(Screen.Watching(media)) }.padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("View more"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) }
                 }
-                // As posters where the person chose them, unless the source's posters are wide themselves (as any row's, by its first);
+                // As posters where the person chose them, unless most of them are wide themselves (as any row's);
                 // manga, novels and audiobooks always so, as their covers are, and short dramas, made to be held upright.
                 val reading = media == Media.Manga || media == Media.Novels
-                val cards = store.prefs.cards(store.platform); val posters = reading || media == Media.Audiobooks || media == Media.Shorts || cards == WatchCards.Posters && !Shapes.of(watching.first().first.title)
+                val cards = store.prefs.cards(store.platform); val posters = reading || media == Media.Audiobooks || media == Media.Shorts || cards == WatchCards.Posters && !Shapes.row(watching.map { it.first.title })
                 val wideW = if (posters) cardW else if (store.platform.hasWindow && wide) 296.dp else if (wide) 206.dp else 190.dp.let { if (spot && !posters) minOf(it, cardW * 1.5f * 16f / 9f) else it }
                 val along = rememberAheadState(); Sideways(along, 82.dp) { Margins(edge, edge) { LazyRow(Modifier.focusRestorer(starts[0]).focusGroup(), along, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(watching.size, key = { watching[it].first.title.key }, contentType = { 0 }) { i ->
@@ -588,6 +590,8 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
     LaunchedEffect(d, pages[page]) { if (d != null && d.episodes.isNotEmpty() && !reading) store.findLooks(start, d, d.episodes, pages[page]) }
     // Each episode's score and what it is about, from IMDb: all of them at once.
     LaunchedEffect(d) { if (d != null && d.episodes.isNotEmpty() && !reading) store.findEpisodeScores(start, d, d.episodes) }
+    // What is still to come of it, and when ([StillToCome]).
+    LaunchedEffect(d) { if (d != null && d.episodes.isNotEmpty() && !d.ended && airs(start) && start.source != DIRECT && !start.ownBook) store.airingSoon(listOf(start)) }
     // An anime's filler, mixed and recap episodes (Jikan's, else animefillerlist.com's).
     LaunchedEffect(d) { if (d != null && d.episodes.isNotEmpty() && !reading) store.findFiller(start, d, d.episodes) }
     // The season map, open under the tools; its episodes those of the dub chosen, each once.
@@ -615,36 +619,28 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
     }
     /** Opened from Search: the player knows who else has it ([nextSource]). */
     fun ofPlaces(s: Screen.Play) = s.also { screen.places?.takeIf { !it.title.read }?.let { p -> s.places = p; s.fresh = progress == null; p.begin(screen.title) } }
-    fun playAt(e: Episode, chosen: Pair<Streams, Stream>? = null) {
+    fun playAt(e: Episode, chosen: Pair<Streams, Stream>? = null, preview: Boolean = false) {
         screen.opened = e.data
         if (ownPlay) { playOwn(e); return }
-        if (novel) { val all = d!!.episodes; val left = progress?.takeIf { it.data == e.data && !finished(it.positionMs, it.durationMs) }; nav.push(Screen.Novel(t.copy(url = start.url), all, all.indexOf(e), left?.within ?: 0f)); return }
-        if (reading) { val all = episodes; val left = progress?.takeIf { it.data == e.data && !finished(it.positionMs, it.durationMs) }; nav.push(Screen.Read(t.copy(url = start.url), all, all.indexOf(e), left?.positionMs?.toInt() ?: 0, startWithin = left?.within ?: 0f)); return }
-        val line = queue(d!!.episodes, e); nav.push(ofPlaces(Screen.Play(t.copy(url = start.url), line, line.indexOf(e), progress?.takeIf { it.data == e.data }?.positionMs ?: 0, d?.background, chosen = chosen))) }
+        if (novel) { val all = d!!.episodes; val left = progress?.takeIf { it.data == e.data && !finished(it.positionMs, it.durationMs) }; nav.push(Screen.Novel(t.copy(url = start.url), all, all.indexOf(e), left?.within ?: 0f).also { it.preview = preview }); return }
+        if (reading) { val all = episodes; val left = progress?.takeIf { it.data == e.data && !finished(it.positionMs, it.durationMs) }; nav.push(Screen.Read(t.copy(url = start.url), all, all.indexOf(e), left?.positionMs?.toInt() ?: 0, startWithin = left?.within ?: 0f).also { it.preview = preview }); return }
+        val line = queue(d!!.episodes, e); nav.push(ofPlaces(Screen.Play(t.copy(url = start.url), line, line.indexOf(e), progress?.takeIf { it.data == e.data }?.positionMs ?: 0, d?.background, chosen = chosen)).also { it.preview = preview }) }
     /** A phone or tablet, and what a TV or computer could play from its own sources (RemoteUi.kt). */
     val toScreens = store.platform.mobile && !reading && !novel && !ownPlay && t.type != "Live" && start.source != DIRECT && start.source != LIVE && !t.trailer
-    /** An episode's choices, held: play it, mark it, download it; what it is about above them. */
-    fun episodeSheet(e: Episode) {
-        screen.opened = e.data
-        val seen = marks[e.id] == 1f; val line = if (group == ALL_CHAPTERS) episodes else queue(d!!.episodes, e); val before = line.take(line.indexOf(e) + 1)
-        // What there is to do: to play it, in one card, then to mark it, in another; each with its sign.
-        val doing = listOfNotNull<Triple<androidx.compose.ui.graphics.vector.ImageVector, Int, Pair<String, () -> Unit>>>(
-            Triple(if (reading) Icons.book else Icons.play, 0, (if (reading) tr("Read") else tr("Play")) to { playAt(e) }),
-            if (toScreens) Triple(Icons.tv, 1, tr("Play on a TV or computer") to { val line = queue(d!!.episodes, e); store.remoteAsk(Screen.Play(t.copy(url = start.url), line, line.indexOf(e), progress?.takeIf { it.data == e.data }?.positionMs ?: 0, d?.background))?.let { nav.remote = RemoteView.Pick(it) }; Unit }) else null,
-            // Its streams listed first: one picked plays here, its ↗ in another app (Discord: a server and another player for any episode).
-            if (reading || novel || ownPlay) null else Triple(Icons.lines, 1, tr("Choose the stream") to { chooseStream(store, nav, scope, t.copy(url = start.url), e.data, e) { playAt(e, it); screen.opened = null } }),
-            if (start.ownBook) null else store.downloads.of(start, e.data).let { k -> Triple(Icons.download, 1, if (k == null) tr("Download") to { keep(t.copy(url = start.url), listOf(e), false, d?.background ?: t.poster) } else tr("Its download") to { downloadSheet(store, nav, k) }) },
-            Triple(Icons.check, 2, (if (reading) (if (seen) tr("Mark as not read") else tr("Mark as read")) else if (seen) tr("Mark as not watched") else tr("Mark as watched")) to { store.setWatched(start, listOf(e), !seen, d) }),
-            if (before.size > 1) Triple(Icons.checks, 2, (if (reading) tr("Mark all up to here as read") else tr("Mark all up to here as watched")) to { store.setWatched(start, before, true, d) }) else null,
-        )
+    /** What is kept of it here at all: with history off, or played by its extension itself, a preview is no different. */
+    val keepsPlace = store.prefs.history && !ownPlay && t.type != "Live" && !t.trailer
+    fun whereNow(): Episode? = hereIn(d!!.episodes, progress, marks)
+    fun previewNote(here: Episode?) = here?.let { tr("Your place stays at {1}", atSaid(it, reading)) } ?: if (reading) tr("Not added to Keep reading") else tr("Not added to Keep watching")
+    /** An episode on top of a menu: its picture and name. */
+    fun headOf(e: Episode, main: androidx.compose.ui.graphics.vector.ImageVector, under: String? = null, notes: Map<Int, String> = emptyMap()): SheetHead {
+        val seen = marks[e.id] == 1f
         // Its picture and name as its line has them: TMDB's name only where its source gives none, and neither shown early where spoilers are hidden.
         val look = looks?.of(e); val hidden = store.prefs.spoilers && !seen && progress?.data != e.data
         val name = ownTitle(e.name, e.number)?.takeIf { numberInName(e.name) == null } ?: look?.name?.takeIf { !hidden && !reading }
         val number = shownNumber(e)?.let { if (reading) tr("Chapter {1}", it) else tr("Episode {1}", it) }
         val season = e.season?.takeIf { it > 0 && !reading }?.let { tr("Season {1}", it) }
         val over = listOfNotNull(season, number.takeIf { name != null }).joinToString("  ·  ").ifEmpty { null } ?: t.name
-        nav.sheet = Sheet(e.full(), store.episodePlot(start, e), doing.map { it.third }, marks = { i -> doing.getOrNull(i)?.let { SheetMark(it.first, Hue.slate, it.second) } },
-            head = SheetHead(over, name ?: number ?: e.label, main = doing[0].first) {
+        return SheetHead(over, name ?: number ?: e.label, under, main, notes) {
                 if (reading) Poster(start, MENU_TALL.first, MENU_TALL.second, url = d?.title?.poster ?: start.poster, radius = 8.dp)
                 else Box {
                     val (w, h) = MENU_WIDE
@@ -652,7 +648,40 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                     else Poster(start.copy(posterHeaders = if (look?.picture != null) null else start.posterHeaders, name = ""), w, h, if (hidden) Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).blur(16.dp) else Modifier, url = look?.picture ?: e.poster ?: stand, radius = 12.dp, or = listOf(stand))
                     marks[e.id]?.takeIf { it > 0f && !seen }?.let { Box(Modifier.align(Alignment.BottomStart).padding(7.dp).size(w - 14.dp, 4.dp).farLine(it)) }
                 }
-            })
+        }
+    }
+    /** An episode pressed. Where the person asked for it, one out of order says so first: looked at only, or the place moved there (Lims, Discord). */
+    fun press(e: Episode) {
+        val here = if (keepsPlace && store.prefs.orders.askPlace) whereNow() else null
+        val way = if (!keepsPlace || !store.prefs.orders.askPlace) Way2.Here else wayTo(if (group == ALL_CHAPTERS) episodes else queue(d!!.episodes, e), here, e)
+        if (way == Way2.Here) { playAt(e); return }
+        screen.opened = e.data
+        val look = Triple(tr("Preview only"), eyeOn, { playAt(e, preview = true) }); val sign = if (reading) Icons.book else Icons.play
+        val go = Triple(if (way != Way2.Start) tr("Move my place here") else if (reading) tr("Start reading") else tr("Start watching"), sign, { playAt(e) })
+        // Going back is mostly to look, going on mostly meant.
+        val both = if (way == Way2.Back) listOf(look, go) else listOf(go, look)
+        val left = progress?.takeIf { !reading && here != null && it.data == here.data && it.durationMs > 0 && !it.caughtUp }?.let { ((it.durationMs - it.positionMs) / 60_000).toInt() } ?: 0
+        nav.sheet = Sheet(e.full(), null, both.map { it.first to it.third }, marks = { i -> both.getOrNull(i)?.let { SheetMark(it.second, Hue.slate, i) } },
+            head = headOf(e, both[0].second, here?.let { listOfNotNull(youAt(it, reading), if (left > 0) tr("{1} min left", left) else null).joinToString("  ·  ") }, mapOf(both.indexOf(look) to previewNote(here))))
+    }
+    /** An episode's choices, held: play it, mark it, download it; what it is about above them. */
+    fun episodeSheet(e: Episode) {
+        screen.opened = e.data
+        val seen = marks[e.id] == 1f; val line = if (group == ALL_CHAPTERS) episodes else queue(d!!.episodes, e); val before = line.take(line.indexOf(e) + 1)
+        // What there is to do: to play it, in one card, then to mark it, in another; each with its sign.
+        val doing = listOfNotNull<Triple<androidx.compose.ui.graphics.vector.ImageVector, Int, Pair<String, () -> Unit>>>(
+            Triple(if (reading) Icons.book else Icons.play, 0, (if (reading) tr("Read") else tr("Play")) to { playAt(e) }),
+            if (keepsPlace) Triple(eyeOn, 1, tr("Preview only") to { playAt(e, preview = true) }) else null,
+            if (toScreens) Triple(Icons.tv, 1, tr("Play on a TV or computer") to { val line = queue(d!!.episodes, e); store.remoteAsk(Screen.Play(t.copy(url = start.url), line, line.indexOf(e), progress?.takeIf { it.data == e.data }?.positionMs ?: 0, d?.background))?.let { nav.remote = RemoteView.Pick(it) }; Unit }) else null,
+            // Its streams listed first: one picked plays here, its ↗ in another app (Discord: a server and another player for any episode).
+            if (reading || novel || ownPlay) null else Triple(Icons.lines, 1, tr("Choose the stream") to { chooseStream(store, nav, scope, t.copy(url = start.url), e.data, e) { playAt(e, it); screen.opened = null } }),
+            if (start.ownBook) null else store.downloads.of(start, e.data).let { k -> Triple(Icons.download, 1, if (k == null) tr("Download") to { keep(t.copy(url = start.url), listOf(e), false, d?.background ?: t.poster) } else tr("Its download") to { downloadSheet(store, nav, k) }) },
+            Triple(Icons.check, 2, (if (reading) (if (seen) tr("Mark as not read") else tr("Mark as read")) else if (seen) tr("Mark as not watched") else tr("Mark as watched")) to { store.setWatched(start, listOf(e), !seen, d) }),
+            if (before.size > 1) Triple(Icons.checks, 2, (if (reading) tr("Mark all up to here as read") else tr("Mark all up to here as watched")) to { store.setWatched(start, before, true, d) }) else null,
+        )
+        val previewAt = doing.indexOfFirst { it.first === eyeOn }
+        nav.sheet = Sheet(e.full(), store.episodePlot(start, e), doing.map { it.third }, marks = { i -> doing.getOrNull(i)?.let { SheetMark(it.first, Hue.slate, it.second) } },
+            head = headOf(e, doing[0].first, notes = if (previewAt < 0) emptyMap() else mapOf(previewAt to previewNote(whereNow()))))
     }
     val hasTools = episodes.size > 1 || groups.size > 6
     // Each season's poster (TMDB's, Roni after Nuvio); one it has none of has the show's own, where most have theirs. However many
@@ -805,9 +834,12 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                         if (tasted) Act(Icons.heart, tr("I like it"), store.saidOf(start) == true, hue = Hue.pink) { store.likeIt(start) } else null,
                         if (tasted) (seenAll || store.watchedMarks.has(start)).let { seen -> Act(Icons.close, if (seen) tr("Didn't like it") else tr("Not interested"), store.saidOf(start) == false, hue = Hue.slate) { store.dislikeIt(start, seen) } } else null,
                         share.takeIf { wide },
+                        if (start.type == NovelParts.KIND) Act(Icons.translate, tr("Glossary"), hue = Hue.amber) { nav.glossaryOf = start } else null,
                         if (befriended) Act(Icons.chat, tr("Send to a friend"), hue = Hue.pink) { sendToFriend(store, nav, t.copy(url = start.url, source = start.source)) } else null,
                         if (!live && start.source != DIRECT && !start.ownBook) Act(Icons.search, tr("Search every source"), hue = Hue.blue) { nav.searchEverywhere(store, t.name) } else null,
                         if (moves && (error == null || blocked != null || wantsSite(error!!))) Act(Icons.elsewhere, tr("Move to another source"), hue = Hue.violet) { nav.moveFor = MoveView(store, start, screen) } else null,
+                        // Hidden from the calendar there: shown again from here.
+                        if (store.offCalendar(start)) Act(Icons.calendar, tr("Show in the calendar"), hue = Hue.green) { store.setOffCalendar(start, false) } else null,
                         page?.let { web -> Act(Icons.globe, tr("Open the site"), hue = Hue.teal) { nav.openSite(store, scope, start, web) { attempt++ } } },
                     )
                     // Wide, that line goes under Play where it doesn't fit beside it (Tamil): Down from Play goes to it first.
@@ -839,11 +871,11 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                     if (!wide) ActRow(t.name, nav, past.padding(top = 12.dp), acts)
                     PlaceLine(screen, nav, Modifier.padding(top = 14.dp).widthIn(max = 620.dp))
                     MovedBand(start, nav, Modifier.padding(top = 14.dp).widthIn(max = 620.dp))
-                    SavedPlaces(where, nav, Modifier.padding(top = 14.dp).widthIn(max = 620.dp))
+                    SavedPlaces(where, nav, Modifier.padding(top = 14.dp).widthIn(max = 620.dp), d)
                     // Watched along with friends: where each of them is, and the next one together.
                     AlongBand(nav, t, Modifier.padding(top = 16.dp).widthIn(max = 620.dp))
-                    // Where it stands on AniList and MyAnimeList; what they count as done is marked here too.
-                    TrackedBand(nav, start, d, Modifier.padding(top = 12.dp).widthIn(max = 620.dp))
+                    // Where it stands on the trackers, changed there from here; what they count as done is marked here too.
+                    TrackedBand(nav, start, d, where, Modifier.padding(top = 12.dp).widthIn(max = 620.dp))
                     if (error != null) Said(blocked?.let(::blockedSaid) ?: error!!, false, Modifier.padding(top = 14.dp).widthIn(max = 620.dp))
                     if (error != null && moves) Txt(listOfNotNull(remember(start.key, progress) { store.placeIn(start) }?.takeUnless { start.isFilm }?.let { youAt(it, reading) }, tr("Nothing of it is lost")).joinToString("  ·  "), type.body, Modifier.padding(top = 10.dp).widthIn(max = 620.dp), 3)
                     if (d == null && error == null) BookComing(start)
@@ -948,18 +980,23 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
         if (mapOpen && scored) item(key = "season map") {
             SeasonMap(start, mapped, here, { marks[it.id] == 1f }, Modifier.padding(start = edge - 4.dp, end = edge, bottom = 18.dp)) { e -> episodeSheet(e) }
         }
+        // What is still to come of the season shown: after its last, or before it with the newest first.
+        val toCome = if (found != null || reading) emptyList() else store.toCome(start, episodes, group?.first)
+        val comes: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = { if (toCome.isNotEmpty()) item(key = "to come") { StillToCome(start, toCome, if (dense) null else stand, edge, if (cards) 1 else columns, !dense) { nav.push(Screen.Calendar(null, it)) } } }
+        if (newest && page == 0) comes()
         if (episodes.isNotEmpty()) items(lines.size, key = { lines[it][0].data }, contentType = { if (cards) 8 else if (dense) 6 else 5 }) { n ->
             val line = lines[n]
             val keepOne = { e: Episode -> val k = store.downloads.of(start, e.data); if (k == null) keep(t.copy(url = start.url), listOf(e), false, d?.background ?: t.poster) else downloadSheet(store, nav, k) }
-            if (cards) { EpisodeCards(start, line, looks, stand, progress?.data, screen.opened, lit, tile, marks, edge, if (store.platform.isTv) null else keepOne, { episodeSheet(it) }) { playAt(it) }; return@items }
+            if (cards) { EpisodeCards(start, line, looks, stand, progress?.data, screen.opened, lit, tile, marks, edge, if (store.platform.isTv) null else keepOne, { episodeSheet(it) }) { press(it) }; return@items }
             // Side by side, each as tall as the tallest (what each is about runs to its own length).
             Row(Modifier.padding(horizontal = edge, vertical = 5.dp).then(if (columns > 1 && !dense) Modifier.height(IntrinsicSize.Max) else Modifier), Arrangement.spacedBy(10.dp)) {
                 for (e in line) EpisodeTile(start, e, dense, if (pictured) looks?.of(e) ?: EpisodeLook(null, null, null) else null, stand, if (store.platform.isTv || start.ownBook) null else ({ keepOne(e) }), progress?.data == e.data, Modifier.weight(1f).then(if (screen.opened == e.data) Modifier.focusRequester(tile) else Modifier).found(lit == e.data), marks[e.id] ?: 0f, {
                     episodeSheet(e)
-                }) { playAt(e) }
+                }) { press(e) }
                 repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+        if (!newest && page == pages.lastIndex) comes()
         if (found != null && found.isEmpty()) item(key = "none found") { Txt(tr("Nothing found"), type.small, Modifier.padding(horizontal = edge, vertical = 10.dp)) }
         if (found == null && page < pages.lastIndex) item(key = "next range", contentType = 7) {
             val next = pages[page + 1]
@@ -1059,7 +1096,7 @@ private fun EpisodeTile(of: Title, e: Episode, dense: Boolean, /** Its picture a
     val kind = episodeKind(of, e)
     val plot = store.episodePlot(of, e)
     // When its source put it up, where it says (Discord, Lims: "Yesterday", or its date).
-    val put = e.date?.let { putUp(it, store.platform.now()) }
+    val put = e.date?.let { putUp(it, store.platform.now()) } ?: if (of.read) null else (look ?: store.looks(of)?.of(e))?.aired?.let { putUpDay(it.toInt(), localDay(store.platform.now())) }
     val plotLines = if (store.platform.isTv || LocalWide.current) 3 else 2
     Row(modifier.fillMaxHeight().pressable(14.dp, onLong = onLong, onClick = onClick).background(Ink.raised, shape).then(far).heightIn(min = if (look != null) 84.dp else 58.dp).padding(start = if (look != null) 6.dp else 16.dp, end = 16.dp, top = if (plot != null || put != null) 6.dp else 0.dp, bottom = if (plot != null || put != null) 8.dp else 0.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
         if (look != null) {
@@ -1146,7 +1183,7 @@ private fun EpisodeCard(of: Title, e: Episode, look: EpisodeLook?, stand: String
     // Over a picture, whatever the theme.
     val white = Color(0xFFF5F1E8); val dark = Color(0xFF0B0C0F)
     val score = store.episodeScore(of, e); val kind = episodeKind(of, e); val plot = store.episodePlot(of, e)
-    val put = e.date?.let { putUp(it, store.platform.now()) }
+    val put = e.date?.let { putUp(it, store.platform.now()) } ?: if (of.read) null else (look ?: store.looks(of)?.of(e))?.aired?.let { putUpDay(it.toInt(), localDay(store.platform.now())) }
     Box(modifier.size(w, h).pressable(14.dp, onLong = onLong, onClick = open).clip(shape).background(Color(0xFF1E2027))) {
         val pic = look?.picture
         if (pic != null && !(hidden && store.light)) Box(if (hidden) Modifier.blur(16.dp) else Modifier) { Poster(of.copy(posterHeaders = null, name = ""), w, h, url = pic, radius = 0.dp) }
@@ -1180,15 +1217,15 @@ private fun EpisodeCard(of: Title, e: Episode, look: EpisodeLook?, stand: String
 
 /** An episode's picture from TMDB, 16:9 and [w] wide; a plain tile where it has none. Its source's headers aren't sent there. */
 @Composable
-fun EpisodePicture(of: Title, look: EpisodeLook?, w: Dp, /** The show's own picture, for an episode with none of its own yet. */ stand: String? = null) {
+fun EpisodePicture(of: Title, look: EpisodeLook?, w: Dp, /** The show's own picture, for an episode with none of its own yet. */ stand: String? = null, /** Out, to play: without its sign where it is still to come. */ out: Boolean = true) {
     val h = w * 9 / 16
     val pic = look?.picture
     // No picture of its own (none uploaded yet): the show's, dimmed, so it isn't taken for the episode's.
     if (pic == null && stand != null) Box(Modifier.size(w, h), Alignment.Center) {
         Box(Modifier.alpha(.4f)) { Poster(of.copy(posterHeaders = null, name = ""), w, h, url = stand, radius = 10.dp) }
-        Icon(Icons.play, 18.dp, Ink.ivory)
+        if (out) Icon(Icons.play, 18.dp, Ink.ivory)
     }
-    else if (pic == null) Box(Modifier.size(w, h).background(Ink.ivory.copy(alpha = .07f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp)), Alignment.Center) { Icon(Icons.play, 18.dp, Ink.mute) }
+    else if (pic == null) Box(Modifier.size(w, h).background(Ink.ivory.copy(alpha = .07f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp)), Alignment.Center) { if (out) Icon(Icons.play, 18.dp, Ink.mute) }
     else Poster(of.copy(posterHeaders = null, name = ""), w, h, url = pic, radius = 10.dp)
 }
 
@@ -1659,7 +1696,10 @@ internal fun chooseStream(store: Store, nav: Nav, scope: kotlinx.coroutines.Coro
         val got = try { store.linksAsFound(t, data) { l, s -> l?.let(::add); s?.let { subtitles += it } } } catch (e: CancellationException) { throw e } catch (e: Throwable) { why = (e as? EngineError)?.message; null }
         got?.let { g -> more = g.more; g.subtitles.forEach { subtitles += it }; g.links.forEach(::add) }
         asking.value = false
-        if (found.isEmpty() && nav.sheet === sheet) { nav.sheet = null; nav.closedSheet++; store.notice = why ?: store.onlyTorrents(data) ?: store.scrapersWhy(data) ?: tr("Could not find streams") }
+        // A video on YouTube an add-on gave (a trailer, mostly): YouTube's own player shows it.
+        val tubes = store.tubes[data].orEmpty()
+        tubes.forEach { v -> rows += v.name.let { if (it.contains("YouTube", true)) it else "$it  ·  YouTube" } to { nav.playTube(store, t, v) } }
+        if (found.isEmpty() && tubes.isEmpty() && nav.sheet === sheet) { nav.sheet = null; nav.closedSheet++; store.notice = why ?: store.onlyTorrents(data) ?: store.scrapersWhy(data) ?: tr("Could not find streams") }
         // Torrents it gave that can't play here: said last, so that they aren't thought missing.
         else store.leftOutOf(data).takeIf { it > 0 }?.let { n -> rows += tr("Torrents not shown ({1})", n) to { store.notice = store.leftOutWhy() } }
     }
@@ -1673,7 +1713,8 @@ internal fun chooseStream(store: Store, nav: Nav, scope: kotlinx.coroutines.Coro
  */
 fun Store.watchingIn(media: Media, all: Boolean): List<Pair<Progress, Pair<Tracker, Listed>?>> {
     fun ours(t: Title) = mediaOf(t) == media
-    val own = keepWatching().filter { mediaOf(it) == media }.let { if (all) it else it.take(20) }
+    val of = medias()
+    val own = keepWatching().filter { of(it) == media }.let { if (all) it else it.take(20) }
     val more = if (!prefs.orders.trackers) emptyList() else trackers.lists.upNext(saved.history.map { it.title }, platform.now() - 90 * 24 * 3_600_000L).filter { ours(it.second.asProgress().title) }.let { if (all) it else it.take(12) }
     val both = (own.map { it to null } + more.map { (t, x) -> x.asProgress() to (t to x) }).sortedByDescending { it.first.at }.distinctBy { it.first.title.key }
     return if (all) both else both.take(24)
@@ -1728,7 +1769,7 @@ fun WatchingScreen(s: Screen.Watching, nav: Nav) {
     val tracked = store.trackers.lists
     val all = remember(store.saved.history, tracked.all, tracked.hidden, s.media, store.prefs.placed) { store.watchingIn(s.media, true) }
     val reading = s.media == Media.Manga || s.media == Media.Novels
-    val cards = store.prefs.cards(store.platform); val posters = reading || s.media == Media.Audiobooks || s.media == Media.Shorts || cards == WatchCards.Posters && all.firstOrNull()?.let { !Shapes.of(it.first.title) } != false
+    val cards = store.prefs.cards(store.platform); val posters = reading || s.media == Media.Audiobooks || s.media == Media.Shorts || cards == WatchCards.Posters && !Shapes.row(all.map { it.first.title })
     val least = if (posters) cardWidth() else if (wide) 240.dp else 160.dp
     val first = remember { FocusRequester() }; val back = remember { FocusRequester() }
     val grid = rememberAheadGrid()

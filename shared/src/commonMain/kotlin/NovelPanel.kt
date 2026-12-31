@@ -27,7 +27,7 @@ internal enum class NovelTab(val word: String) { Look("Look"), Mode("Reading mod
  * [auto] is scrolling (or turning pages) by itself, for now; [aloud] reading aloud, now.
  */
 @Composable
-internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean) -> Unit, aloud: Boolean, onAloud: (Boolean) -> Unit, onVoice: () -> Unit, onClose: () -> Unit) {
+internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean) -> Unit, aloud: Boolean, onAloud: (Boolean) -> Unit, onVoice: () -> Unit, /** Save as audio; null where there is nothing to save. */ onSave: (() -> Unit)? = null, onClose: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current
     val p = store.prefs
     var tab by remember { mutableStateOf(NovelTab.Look) }
@@ -58,6 +58,7 @@ internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean
                         NovelTab.Mode -> {
                             // Scrolled down, or a page at a time: each as a small drawing of it.
                             item("way", SettingRow) { PictureTiles(tr("How chapters are read"), listOf(false, true), p.bookPages, { if (it) tr("Page by page") else tr("Scrolling") }, lead = tile(Icons.book, Hue.violet), height = 64.dp, picture = { x, on -> ReadWayPicture(x, on) }) { x -> store.setPrefs { it.copy(bookPages = x) } } }
+                            if (p.bookPages) pageTurn(store, p.ambience.turn, PageTurn.None) { x -> store.setPrefs { it.copy(ambience = it.ambience.copy(turn = x)) } }
                             if (p.bookPages && side) switch(tr("Two pages side by side"), p.twoPages, tr("In a wide window, as a book lies open"), Icons.book, Hue.violet) { store.setPrefs { it.copy(twoPages = !it.twoPages) } }
                             switch(tr("Scroll by itself"), auto, icon = Icons.speed, hue = Hue.red) { onAuto(!auto) }
                             item("speed", SettingRow) { NumberDial(tr("Speed of scrolling by itself"), p.bookSpeed, 1..10, 1, { "$it" }, lead = tile(Icons.speed, Hue.red)) { v -> store.setPrefs { it.copy(bookSpeed = v) } } }
@@ -94,6 +95,9 @@ internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean
                                         else nav.sheet = Sheet(tr("Use online voices?"), tr("What is read aloud is sent to Microsoft, which turns it into speech, as Edge's Read aloud does. It needs a connection; without one, this device's own voice reads."),
                                             listOf(tr("Leave it off") to {}, tr("Turn on") to { store.setPrefs { it.copy(onlineVoices = true) }; voice.online = true }))
                                     }
+                                }
+                                if (voice.canGoOnline && onSave != null) item("save audio", SettingRow) {
+                                    Pick(tr("Save as audio"), false, note = tr("Keep chapters as MP3 files, to hear as an audiobook"), lead = tile(Icons.download, Hue.teal)) { onSave() }
                                 }
                             }
                         }

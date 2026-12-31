@@ -157,6 +157,40 @@ class MihonImportTest {
     }
 
     /**
+     * Discord (Great_love_immortal): 17 titles in Keep reading of a Mihon history of 1,300. All of it is kept, whatever its sources
+     * answer: more than were opened (20) or kept (200) before, one whose source is gone, and each by its own chapter once opened.
+     */
+    @Test fun wholeHistory() = runBlocking {
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope))
+        fake.chapters = listOf("/new/3" to 3.0, "/c/2.5" to 2.5, "/c/2" to 2.0, "/c/1" to 1.0)
+        val store = Store(fake, scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        fun ch(u: String, n: Float, read: Boolean, page: Int = 0) = MihonBackup.Chapter(u, fake.chapterJson(u, n.toDouble())["name"]!!.jsonPrimitive.content, read, page, n)
+        val manga = (0 until 400).map { i -> MihonBackup.Manga(if (i % 4 == 3) "77" else "9", "/m/$i", "Tale $i", null, true, 0,
+            // Every fourth left in 2.5, another at the end of 2; the rest in 3, whose address the site has changed since.
+            listOf(ch("/c/1", 1f, true), ch("/c/2", 2f, true), ch("/c/2.5", 2.5f, false, 4), ch("/c/3", 3f, false, 6)), emptyList(),
+            mapOf("/c/1" to 5L, (when (i % 4) { 0 -> "/c/2.5"; 1 -> "/c/2"; else -> "/c/3" }) to 1_000_000L - i)) }
+        val plan = Store.MihonPlan(MihonBackup(manga, emptyList(), mapOf("9" to "Asura Scans", "77" to "MangaDex"), emptyList()), emptyList(), 0)
+        val counts = MihonCounts(); store.importMihon(plan, counts)
+        assertEquals(400, counts.reading)
+        assertEquals((0 until 400).map { "Tale $it" }, store.saved.history.map { it.title.name })
+        assertEquals(400, store.watchingIn(Media.Manga, true).size)
+        fun p(i: Int) = store.saved.history.first { it.title.name == "Tale $i" }
+        // The most recent are opened: each at its chapter and page; one read to its end, at the next.
+        assertFalse(p(0).unplaced); assertEquals("/c/2.5", chapterAddress(p(0).data) ?: Json.parseToJsonElement(p(0).data).jsonObject["url"]!!.jsonPrimitive.content); assertEquals(5L, p(0).positionMs)
+        assertTrue("/c/2.5" in p(1).data, p(1).data); assertEquals(0L, p(1).positionMs)
+        assertTrue("/new/3" in p(2).data, p(2).data); assertEquals(7L, p(2).positionMs)
+        // The others say their chapter and open their page, which finds it; one of a source not here too.
+        assertTrue(p(3).unplaced); assertEquals(3, p(3).number)
+        assertTrue(p(300).unplaced); assertTrue(resume(p(300)) is Screen.DetailsOf)
+        store.details(p(300).title); assertTrue("/c/2.5" in p(300).data); assertEquals(5L, p(300).positionMs); assertEquals(1_000_000L - 300, p(300).at)
+        // Again: nothing twice, and one gone on with here since stays where it is.
+        val was = store.saved.history
+        val again = MihonCounts(); store.importMihon(plan, again); assertEquals(0, again.reading); assertEquals(was, store.saved.history)
+    }
+
+    /**
      * The library's update, as Mihon's: the first time it learns the chapters there are (none new); a chapter added at the
      * source is then found, goes to Updates, and counts as unread on the poster with the one left unread before.
      */
@@ -383,6 +417,7 @@ class MihonImportTest {
         val src = store.saved.installed.single().sources[0].id
         val adult = Title("Not for all", "/x", src, type = MangaParts.KIND); val plain = Title("For all", "/y", "m/other", type = MangaParts.KIND)
         store.toggleSaved(adult); store.toggleSaved(plain); store.newCollection("Mine", adult)
+        store.keepTerm(adult, Term("Wen", said = "Wen Li")); store.keepTerm(plain, Term("Wen", said = "Wen Bo"))
         assertTrue(store.openSpace("hunter22", again = true))
         // One just made (a mistyped password makes one) takes nothing by itself.
         delay(200); assertTrue(store.saved.library.isEmpty())
@@ -390,7 +425,10 @@ class MihonImportTest {
         store.bringNsfwIn()
         assertEquals(listOf("Not for all"), store.saved.library.map { it.name }); assertEquals(listOf("Mine"), store.saved.collections.map { it.name })
         assertTrue(store.nsfwOutside().isEmpty()); assertTrue(store.sources.any { it.id == src })
+        // Its glossary goes with it, not to be found outside; the other's stays.
+        assertEquals("Wen Li", store.terms(adult).single().second.said); assertTrue(store.terms(plain).isEmpty())
         store.lockSpace()
+        assertTrue(store.terms(adult).isEmpty()); assertEquals("Wen Bo", store.terms(plain).single().second.said)
         assertEquals(listOf("For all"), store.saved.library.map { it.name }); assertTrue(store.saved.collections.all { it.items.isEmpty() })
         // Saved outside again, it goes in as the space opens.
         store.toggleSaved(adult.copy(name = "Another", url = "/z"))
@@ -398,6 +436,36 @@ class MihonImportTest {
         until { store.saved.library.size == 2 }
         store.lockSpace()
         assertEquals(listOf("For all"), store.saved.library.map { it.name })
+    }
+
+    /** Titles chosen by hand go into the space, whatever they are (Silent Monarch, Discord): a whole collection with its order and place in the list, a single one alone, with where it was left; the rest stay. */
+    @Test fun chosenBroughtIn() = onOne { s1 ->
+        val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), s1), files = files), s1)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        val src = store.saved.installed.single().sources[0].id
+        fun of(n: String) = Title(n, "/$n", src, type = MangaParts.KIND)
+        val all = listOf("A", "B", "C", "D").map(::of)
+        store.toggleSaved(all[3]); val whole = store.newCollection("Whole", all[0], listOf(all[1])); store.newCollection("Part", all[1], listOf(all[2]))
+        store.arrangeIn(whole, listOf(all[1].key, all[0].key)); val order = store.saved.collections.first { it.id == whole }.order
+        store.setWatched(all[0], listOf(Episode("1", null, 1, "a1", null, null, null)), true)
+        assertNull(outsideTitles(store), "nothing to choose from with no space open")
+        assertTrue(store.openSpace("hunter22", again = true))
+        val there = outsideTitles(store)!!
+        assertEquals(setOf("A", "B", "C", "D"), there.titles.map { it.name }.toSet()); assertEquals(listOf(Media.Manga.label, "Whole", "Part"), there.groups.map { it.first })
+        store.bringIn(there.titles.filter { it.name == "A" || it.name == "B" })
+        assertEquals("2 titles moved in", store.notice)
+        val here = store.saved.collections; assertEquals(setOf("Whole", "Part"), here.map { it.name }.toSet())
+        assertEquals(order, here.first { it.name == "Whole" }.order); assertEquals(listOf("B"), here.first { it.name == "Part" }.items.map { it.name })
+        assertEquals(1f, store.marks(all[0]).values.single()); until { store.sources.any { it.id == src } }
+        store.lockSpace()
+        // The whole one is gone from outside, the other keeps what stayed; the extension is still there for it.
+        assertEquals(listOf("Part"), store.saved.collections.map { it.name }); assertEquals(listOf("C"), store.saved.collections.single().items.map { it.name })
+        assertEquals(listOf("D"), store.saved.library.map { it.name }); assertTrue(store.marks(all[0]).isEmpty()); assertEquals(1, store.saved.installed.size)
+        // And back out by hand.
+        assertTrue(store.openSpace("hunter22")); store.bringOut(store.saved.collections.flatMap { it.items }.distinctBy { it.key }).join(); store.lockSpace()
+        assertEquals(setOf("Whole", "Part"), store.saved.collections.map { it.name }.toSet())
     }
 
     /**
@@ -417,12 +485,13 @@ class MihonImportTest {
         assertTrue(store.openSpace("hunter22")); delay(300)
         assertEquals(listOf("Mine alone"), store.saved.library.map { it.name }); assertTrue(store.saved.installed.isEmpty())
         // Asked for, the mark is taken at its word: it is in the space, as 1.5.1 put it by itself.
+        store.keepTerm(plain, Term("Wen", said = "Wen Li"))
         store.bringNsfwIn(); assertEquals(setOf("For all", "Mine alone"), store.saved.library.map { it.name }.toSet())
         assertEquals(listOf("asura"), store.saved.installed.map { it.info.internalName })
         // Out again, as told; the space's own stays.
         store.bringOut(store.saved.library.filter { it.name == "For all" }); until { store.saved.library.size == 1 }
-        assertEquals(listOf("Mine alone"), store.saved.library.map { it.name })
-        store.lockSpace()
+        assertEquals(listOf("Mine alone"), store.saved.library.map { it.name }); assertTrue(store.terms(plain).isEmpty())
+        store.lockSpace(); assertEquals("Wen Li", store.terms(plain).single().second.said)
         assertEquals(listOf("For all"), store.saved.library.map { it.name }); assertEquals(listOf("For all"), store.saved.collections.single { it.name == "Mine" }.items.map { it.name })
         assertEquals(listOf("asura"), store.saved.installed.map { it.info.internalName })
         // And isn't taken in at the next opening.
@@ -548,18 +617,19 @@ class MihonImportTest {
         store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
         val going = scope.async { store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0)) }
         // Its last step before the pages, which are held.
-        until { store.chapterLog.titles.isNotEmpty() }
+        until { store.saved.history.isNotEmpty() }
         val t = store.saved.withSource.single()
         assertEquals("Damn Reincarnation", t.name)
         assertEquals(setOf("Reading", "Later"), store.saved.collections.map { it.name }.toSet())
         // By their numbers, 1 and 2, and 2.5 by its address: none waits for its page.
         val half = Episode(null, null, null, Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)).chapterJson("/c/2.5", 2.5).toString(), null, null, null).id
         assertEquals(setOf("1:1", "1:2", half), store.saved.marks[t.key].orEmpty().filterValues { it == 1f }.keys)
-        assertTrue(store.saved.history.isEmpty())
+        // Keep reading too, by its number and page; what opens it comes with its page.
+        store.saved.history.single().let { assertTrue(it.unplaced); assertEquals(3, it.number); assertEquals(7L, it.positionMs) }
         hold.complete(Unit)
         val said = going.await()
         assertEquals(3, store.saved.marks[t.key].orEmpty().values.count { it == 1f })
-        assertEquals(3, store.saved.history.first { it.title.key == t.key }.number)
+        store.saved.history.first { it.title.key == t.key }.let { assertEquals(3, it.number); assertFalse(it.unplaced); assertNull(it.address) }
         assertTrue("1 to Keep reading" in said, said)
     }
 
@@ -596,7 +666,17 @@ class MihonImportTest {
         // The title migrated from isn't brought in, nor its source said to be missing.
         val said = store.importMihon(plan)
         assertTrue("Manhua Plus" !in said, said)
+        assertTrue(store.saved.library.none { it.name == "Migrated from" }); assertTrue(store.saved.history.none { it.title.name == "Migrated from" })
+        // Asked for on its page: in Keep reading, not in My list, and its source still isn't asked for.
+        val m = MihonImport(store.planMihon(gzip(b))!!, false); assertTrue(m.keepUnsaved); assertEquals(1, m.plan.backup.unsaved.size)
+        store.runMihon(m, false)
+        assertTrue("Manhua Plus" !in m.said, m.said); assertEquals(1, m.counts.reading)
+        store.saved.history.single().let { assertEquals("Migrated from", it.title.name); assertEquals("5", goneMihonId(it.title.source)); assertEquals(1, it.number) }
         assertTrue(store.saved.library.none { it.name == "Migrated from" })
+        // One taken out of Mihon's history has no date there: it isn't one of them.
+        assertTrue(m.plan.backup.copy(manga = m.plan.backup.manga.map { it.copy(history = it.history.mapValues { 0L }) }).unsaved.isEmpty())
+        // Left out, none of them comes, one whose source is here either.
+        assertTrue(m.plan.withUnsaved(false).backup.manga.all { it.favorite })
     }
 
     @Test fun listAddressesAlike() {

@@ -29,7 +29,7 @@ class Anime4KDesktopTest {
             p.count(3000)
             assertTrue(p.showing && !p.frameShaded, "plays on the processor first")
             save("processor.png")
-            for (u in listOf(Upscaling(Upscale.A), Upscaling(Upscale.A, best = true), Upscaling(Upscale.B), Upscaling(Upscale.C), Upscaling(Upscale.AA, best = true), Upscaling(Upscale.AA), Upscaling(Upscale.A, least = true))) {
+            for (u in listOf(Upscaling(Upscale.A), Upscaling(Upscale.A, best = true), Upscaling(Upscale.B), Upscaling(Upscale.C), Upscaling(Upscale.AA, best = true), Upscaling(Upscale.AA), Upscaling(Upscale.A, least = true), Upscaling(Upscale.A, least = true, simple = true), Upscaling(Upscale.C, least = true, simple = true))) {
                 p.upscale(Anime4K.load(u))
                 p.count(1200)
                 val n = p.count(2500)

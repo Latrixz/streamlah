@@ -56,9 +56,10 @@ fun rememberTitles(run: TitleRun?, xf: Screen.ExploreFind?, media: Media, everyw
     LaunchedEffect(run, arrivals, english, kind, year, named, aside, names, media, everywhere) {
         if (run == null) return@LaunchedEffect
         val called = arrivals.filter { it.source == null }.flatMap { it.items }.associate { it.key to store.explore.namesOf(it) }
+        val popular = arrivals.filter { it.source == null }.flatMap { it.items }.mapNotNull { t -> store.explore.popularityOf(t)?.let { t.key to it } }.toMap()
         joined = withContext(Dispatchers.Default) {
             val place: ((Title, Source?) -> Media)? = if (everywhere && prefs.categories) ({ t, s -> prefs.mediaOfTitle(t, s) }) else null
-            fun join(keeps: (Title, Source?) -> Boolean) = joinTitles(arrivals, run.query, english, { called[it.key].orEmpty() }, keeps, place, { it.audiobooks })
+            fun join(keeps: (Title, Source?) -> Boolean) = joinTitles(arrivals, run.query, english, { called[it.key].orEmpty() }, keeps, place, { it.audiobooks }, { popular[it.key] })
             // Explore's own are sifted by its filters already; a source's by what it says of them.
             val kept = join { t, s -> s == null || !(!everywhere && prefs.aside(t, s, media)) && searchFits(t, kind, year, named) && (kind == null || !channelOf(t, run.query)) }
             if (kept.aside == 0) kept else sifted(kept, join { _, _ -> true }, aside)

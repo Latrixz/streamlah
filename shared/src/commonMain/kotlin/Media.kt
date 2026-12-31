@@ -26,9 +26,9 @@ enum class Media(val word: String, val short: String, val tint: Long) {
 
 /**
  * Streamlah TV ([Platform.lite]): only [media] are shown, the rest kept as they are (in [Prefs.hiddenMedia] nothing changes, what
- * syncs is the same), so a phone beside it still has its manga and music.
+ * syncs is the same), so a phone beside it still has its manga and novels. Music is one of them since a tester missed web radio there (Deco).
  */
-object Lite { var on = false; val media = setOf(Media.Films, Media.Anime, Media.Shorts) }
+object Lite { var on = false; val media = setOf(Media.Films, Media.Anime, Media.Shorts, Media.Music) }
 
 /** The colours a person chose for the categories ([Prefs.mediaTints]), as [Ink.use] last read them: every [Media.color] reads them. */
 object MediaTints { var own by androidx.compose.runtime.mutableStateOf<Map<String, Long>>(emptyMap()) }

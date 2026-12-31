@@ -7,9 +7,10 @@ import kotlinx.serialization.json.*
 /**
  * When a show's episodes come out, for the Library's planner (This week) and, later, Home: AniList's for an anime (its day
  * and hour), TMDB's for the rest (its day alone: TMDB says no hour). Asked once a day for each title and kept on the
- * device (airing.json): what is fetched isn't the person's, so it neither syncs nor backs up.
+ * device (airing-months.json; airing.json before the calendar, of two weeks alone): what is fetched isn't the person's, so it neither syncs nor backs up.
  */
 const val DAY_MS = 86_400_000L
+const val AIRING_FILE = "airing-months.json"
 
 /** One episode out, or to come. [timed]: [at] is the moment (ms); else it is the day itself, [at] its midnight in UTC. */
 @Serializable @Immutable data class Aired(val episode: Int, val season: Int? = null, val at: Long, val timed: Boolean = false) {
@@ -21,6 +22,16 @@ const val DAY_MS = 86_400_000L
 
 /** What was found of a title's episodes around the day it was asked ([checked]): none where nothing is known. */
 @Serializable data class AiringOf(val checked: Long, val eps: List<Aired> = emptyList())
+
+/** How far back and ahead a title's days are asked for: last month whole and the two after this one, as the calendar goes (Calendar.kt). */
+const val AIR_BACK = 62L
+const val AIR_AHEAD = 93L
+
+/** A film's day in the calendar: it is no episode. */
+const val FILM_DAY = 0
+
+/** A film out about now or still to come, by the year on it: its day is asked for the calendar. */
+fun filmNear(t: Title, today: Long) = t.isFilm && !t.read && t.type != "Live" && t.type != "Music" && t.type != "Torrent" && (t.year ?: 0) >= today((today - AIR_BACK) * DAY_MS)[0]
 
 /** Days since 1970 of "2026-12-15". */
 fun dateDay(date: String?): Long? {

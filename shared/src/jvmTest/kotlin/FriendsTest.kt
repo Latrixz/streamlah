@@ -243,7 +243,7 @@ class FriendsTest {
         assertTrue(amy.frames.mayWear("founder", me.key)); assertTrue(amy.frames.mayWear("moderator", "SOMEONE"))
         assertFalse(amy.frames.mayWear("founder", "SOMEONE")); assertFalse(amy.frames.mayWear("moderator", null)); assertTrue(amy.frames.mayWear("gold", null))
         // Not among those to get ("7 of 30").
-        assertEquals(30, earnableKinds.size); assertTrue(earnableKinds.none { it.team })
+        assertEquals(34, earnableKinds.size); assertTrue(earnableKinds.none { it.team })
         // To a party: the key and its signature of the room's code and the frame; any other frame as it is.
         val l = amy.frames.proven("ABC123", PartyLook("founder", "cat"))
         assertEquals(me.key, l.key); assertEquals("founder", l.frame); assertEquals("cat", l.picture)
@@ -536,6 +536,13 @@ class FriendsTest {
         assertTrue(mei.friends.invites().isEmpty())
     }
 
+    /** The taste a friend is sent has no kind at 0%: 1.5.2 and before close on one. */
+    @Test fun tasteOfNothingUnsaid() = runBlocking<Unit> {
+        val (dan, _) = person(Server(), "Dan"); for (i in 1..150) dan.toggleSaved(Title("Manga $i", "m$i", "s", type = "Manga")); dan.toggleSaved(Title("Frieren", "u1", "s", type = "Anime"))
+        dan.friends.setMe { it.copy(showTaste = true) }
+        assertEquals(listOf(ShownKind("Manga", .99f)), dan.friends.shownNow()!!.taste)
+    }
+
     /** Asking to be let into a friend's watch party; and a profile's page for friends, shown only as it chooses. */
     @Test fun knockAndPage() = runBlocking<Unit> {
         val server = Server(); val (dan, _) = person(server, "Dan"); val (mei, _) = person(server, "Mei")
@@ -564,6 +571,11 @@ class FriendsTest {
         // What he watched lately too, once he lets it show: each title once, newest first.
         dan.friends.setMe { it.copy(showRecent = true) }
         assertEquals(emptyList(), dan.friends.shownNow()!!.recent)
+        // The hours he listened are a choice of their own: showing those watched doesn't show them.
+        dan.addListened(12 * 3_600_000L); dan.friends.setMe { it.copy(showStats = true) }; assertNull(dan.friends.shownNow()!!.heard); assertEquals(0, dan.friends.shownNow()!!.hours)
+        dan.friends.setMe { it.copy(showStats = false, showList = false, showRecent = false, showHeard = true) }; val v = danC().shown!!.v; server.later += 3 * 60_000L; dan.friends.announce(true); mei.friends.take()
+        withTimeout(3000) { while (server.inbox[found.key].orEmpty().none { it.kind == "profile" }) delay(5) }; dan.friends.take(); mei.friends.take()
+        assertNotEquals(v, danC().shown!!.v); assertEquals(12, danC().shown!!.heard); assertNull(danC().shown!!.hours); dan.friends.setMe { it.copy(showHeard = false) }
         // Showing nothing again: what she kept goes.
         dan.friends.setMe { it.copy(showList = false, showRecent = false) }; dan.friends.announce(true); mei.friends.take(); assertNull(danC().shown)
     }

@@ -144,7 +144,7 @@ class RemoteHanding(val id: String, val to: String, val name: String, val title:
 class RemoteTaker(val key: String?, val name: String)
 
 /** What a phone asks a screen to play. [hushed]: a private title, kept nowhere on the screen. [who]: the profile the phone is in, of this screen's own sync: it plays as theirs. */
-class RemoteWish(val media: PartyMedia, val at: Long, val hushed: Boolean, val who: String? = null, /** The very stream it played with there. */ val link: HandedLink? = null)
+class RemoteWish(val media: PartyMedia, val at: Long, val hushed: Boolean, val who: String? = null, /** The very stream it played with there. */ val link: HandedLink? = null, /** Only looked at there: nothing of it is kept here either. */ val preview: Boolean = false)
 /** The PIN or password of [profile], asked on the screen as a phone in it plays something there. */
 class RemoteLock(val profile: Profile, val answer: (Boolean) -> Unit)
 
@@ -315,7 +315,7 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
         val p = phones[key] ?: return; val word = p.takes ?: return
         keepHere(); val x = RemoteHanding(newSecretWord().take(16), key, nameOf(p).ifEmpty { tr("a phone") }, ask.media.title); handing = x
         val pl = player?.its
-        p.line.say(p.id, buildJsonObject { put("t", "take"); put("ps", word); put("id", x.id); put("from", screenName()); put("at", pl?.liveMs ?: ask.play.startMs); put("dur", pl?.durationMs ?: 0); put("going", pl?.going == true)
+        p.line.say(p.id, buildJsonObject { put("t", "take"); put("ps", word); put("id", x.id); put("from", screenName()); put("at", pl?.liveMs ?: ask.play.startMs); put("dur", pl?.durationMs ?: 0); put("going", pl?.going == true); if (ask.play.preview) put("look", true)
             if (hushed) put("hush", true) else { put("media", ask.media.json()); store.linkToHand(ask.play, p.line === ours)?.json()?.let { put("link", it) }; ask.play.art?.takeIf { it.startsWith("http") }?.let { put("art", it) } } })
         handOff = scope.launch { delay(TAKE_MS); if (handing === x && !x.taken) { keepHere(); store.notice = tr("No answer from {1}. It plays on here", x.name) } else { delay(120_000); if (handing === x) keepHere() } }
     }
@@ -354,7 +354,7 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
             "forget" -> list.firstOrNull { it.id == p.id.substringBefore('.') || syncIdOf(it) == p.id.substringBefore('.') }?.let(::remove)
             // "Watch here": the stream it plays with here, for the phone to go on with that one.
             "link" -> if (!hushed) p.line.say(p.id, buildJsonObject { put("t", "link"); player?.shown?.let { s -> store.linkToHand(s, p.line === ours)?.json() }?.let { put("link", it) } })
-            "play" -> { val m = PartyMedia.of(o["media"]) ?: return; wish(p, RemoteWish(m, o.longOf("at") ?: 0, o.isOn("hush"), o.word("who")?.takeIf { !o.isOn("hush") && o.word("of") == store.sync.state.code?.let(::syncMark) }, HandedLink.of(o["link"], m).takeIf { !o.isOn("hush") }), o.isOn("next")) }
+            "play" -> { val m = PartyMedia.of(o["media"]) ?: return; wish(p, RemoteWish(m, o.longOf("at") ?: 0, o.isOn("hush"), o.word("who")?.takeIf { !o.isOn("hush") && o.word("of") == store.sync.state.code?.let(::syncMark) }, HandedLink.of(o["link"], m).takeIf { !o.isOn("hush") }, o.isOn("look")), o.isOn("next")) }
             "toggle" -> pl?.turn()
             "seek" -> o.longOf("ms")?.let { pl?.moveTo(it.coerceAtLeast(0)) }
             "go" -> o.longOf("i")?.toInt()?.let { i -> if (pl != null && i in pl.shown.episodes.indices && i != pl.shown.index) pl.episode(i) }
@@ -464,6 +464,7 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
             if (same && !turnFor(w)) return@launch
             // The phone's profile's, never another's here: one this screen doesn't have keeps nothing.
             s.whose = if (w.hushed) Whose(store.saved.profile, REMOTE_SPACE) else w.who?.let { Whose(it, null) }
+            s.preview = w.preview
             say(RemoteStep.Loading, w.media)
             stage?.play(s)
             if (!w.hushed) { started = w.media; delay(7_000); if (started === w.media) started = null }
@@ -562,7 +563,7 @@ class RemoteLive(val key: String, val near: Boolean, val state: JsonObject, val 
 class RemoteRow(val key: String?, val name: String, val tv: Boolean, val live: RemoteLive?, val added: RemoteScreen?)
 
 /** What a screen gives this phone to go on with ([RemoteControl.taking]): said by the screen, or what this phone is the remote of ("Watch here", [own]). */
-class RemoteTaking(val key: String, val id: String, val from: String, val media: PartyMedia?, val art: String?, val at: Long, val dur: Long, val going: Boolean, val hush: Boolean, val heard: Long, val own: Boolean = false, /** The stream it plays with there. */ val link: HandedLink? = null) {
+class RemoteTaking(val key: String, val id: String, val from: String, val media: PartyMedia?, val art: String?, val at: Long, val dur: Long, val going: Boolean, val hush: Boolean, val heard: Long, val own: Boolean = false, /** The stream it plays with there. */ val link: HandedLink? = null, /** Only looked at there. */ val preview: Boolean = false) {
     /** Null while it is asked about; then how it goes. */
     var step by mutableStateOf<RemoteStep?>(null)
     fun position(now: Long) = (at + if (going) now - heard else 0).let { if (dur > 0) it.coerceIn(0, dur) else it.coerceAtLeast(0) }
@@ -664,7 +665,7 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
             "link" -> if (key == on) { linkAsked?.complete(o["link"]); linkAsked = null }
             "take" -> if (platform.mobile && o.word("ps") == sitting && store.remoteHost.kept.on && taking.let { it == null || it.step == null || it.step == RemoteStep.Missing }) {
                 val m = PartyMedia.of(o["media"]); val hush = o.isOn("hush"); if (m == null && !hush) return
-                taking = RemoteTaking(key, o.word("id") ?: return, o.word("from").orEmpty().take(60), m, o.word("art")?.takeIf { it.startsWith("http") }, o.longOf("at") ?: 0, o.longOf("dur") ?: 0, o.isOn("going"), hush, platform.now(), link = HandedLink.of(o["link"], m).takeIf { !hush })
+                taking = RemoteTaking(key, o.word("id") ?: return, o.word("from").orEmpty().take(60), m, o.word("art")?.takeIf { it.startsWith("http") }, o.longOf("at") ?: 0, o.longOf("dur") ?: 0, o.isOn("going"), hush, platform.now(), link = HandedLink.of(o["link"], m).takeIf { !hush }, preview = o.isOn("look"))
             }
             "untake" -> taking?.takeIf { it.key == key && it.id == o.word("id") }?.let { takingJob?.cancel(); taking = null }
             "state" -> { session[key] = o.word("s") ?: return; live[key] = live(key, near || key in nearby, o, platform.now()); if (key == on) keepPlace(); if (o.word("step").let { it != null && it != RemoteStep.Queued.name }) moving?.takeIf { it.key == key }?.heard = true
@@ -699,7 +700,7 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
         take(key); if (!later) sent = ask
         // Until it answers, what it is about to do is said here.
         live[key]?.let { l -> live[key] = live(key, l.near, JsonObject(l.state + mapOf("step" to JsonPrimitive((if (later) RemoteStep.Queued else RemoteStep.Finding).name))), l.at) }
-        val words = buildJsonObject { put("media", ask.media.json()); put("at", ask.play.startMs); if (!ask.hushed) store.linkToHand(ask.play, mine(key))?.json()?.let { put("link", it) }; if (ask.hushed) put("hush", true) else store.sync.state.code?.let { put("who", store.saved.profile); put("of", syncMark(it)) }; if (later) put("next", true) }
+        val words = buildJsonObject { put("media", ask.media.json()); put("at", ask.play.startMs); if (ask.play.preview) put("look", true); if (!ask.hushed) store.linkToHand(ask.play, mine(key))?.json()?.let { put("link", it) }; if (ask.hushed) put("hush", true) else store.sync.state.code?.let { put("who", store.saved.profile); put("of", syncMark(it)) }; if (later) put("next", true) }
         val u = Unheard(key, platform.now(), words); unheard = u
         say("play", key) { words.forEach { (k, v) -> put(k, v) } }
         // No word of it: it may not know this phone any more (its app opened anew, a line dropped unseen). Greeted again, what it says next brings the title again; at last the line is opened anew.
@@ -736,7 +737,7 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
         val link = t.link ?: if (t.own && !t.hush) askLink(t.media) else null
         if (s != null) { val i = if (t.hush || l == null) s.index else l.play?.longOf("i")?.toInt()?.let { l.words("eps").getOrNull(it - (l.play?.longOf("from")?.toInt() ?: 0)) }?.let { name -> s.episodes.indexOfFirst { it.full().take(80) == name } }?.takeIf { it >= 0 } ?: s.index
             val same = link?.takeIf { it.title.source == s.title.source && it.data == s.episodes[i].data }
-            return Screen.Play(s.title, s.episodes, i, t.position(platform.now()), s.art, s.partial).let { store.handedWith(same, it, it.startMs, it.art) } }
+            return Screen.Play(s.title, s.episodes, i, t.position(platform.now()), s.art, s.partial).let { store.handedWith(same, it, it.startMs, it.art) }?.also { it.preview = s.preview } }
         val media = t.media ?: return null
         store.handedPlay(link, t.position(platform.now()), t.art)?.let { return it }
         store.remoteHost.bringSource(media) { t.step = RemoteStep.Adding }; t.step = RemoteStep.Finding
@@ -760,6 +761,7 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
         takingJob = scope.launch {
             val s = try { bring(t) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
             if (s == null) { t.step = RemoteStep.Missing; took(t, "missing"); return@launch }
+            if (t.preview) s.preview = true
             t.step = RemoteStep.Loading; open(s)
             var up = false; var away = 0
             val how = withTimeoutOrNull(110_000) {

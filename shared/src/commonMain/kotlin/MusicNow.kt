@@ -7,12 +7,18 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
@@ -48,14 +54,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -64,6 +74,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -74,9 +85,10 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /*
- * The whole screen of what plays: its words, its cover or the queue, turned between in one pill; its buttons, and what else can be done,
- * each with its word. On a wide screen the cover and the buttons stay at one side. Also the bar along a computer's foot in Music, and the
- * page that finds a song's words.
+ * The whole screen of what plays. A phone's opens on the cover, from edge to edge and melting into its own colour; Lyrics and Queue at the
+ * foot turn to those, and nothing at the foot moves; drawn down it goes, onto the page it lay over. On a wide screen the cover and the
+ * buttons stay at one side, its words or the queue at the other, turned between in one pill, and what else can be done each with its word.
+ * Also the bar along a computer's foot in Music, and the page that finds a song's words.
  */
 
 /** What Now Playing shows. */
@@ -102,14 +114,15 @@ private fun sungLine(w: WordsNow): State<Int> {
     return remember(w, p) { derivedStateOf { w.lyrics?.takeIf { it.timed }?.lineAt(p.positionMs + 300 - w.shift) ?: -1 } }
 }
 
-/** In the small player: the song and by whom; while it is sung, those small, and the line under them. */
+/** In the small player: the song and by whom; while it is sung, those small, and the line under them. [after]: what follows who sings, never cut short. */
 @Composable
-internal fun NowSaid(s: Song) {
+internal fun NowSaid(s: Song, after: (@Composable () -> Unit)? = null) {
     val type = LocalType.current; val faint = type.small.copy(color = Ink.ivory.copy(alpha = .7f))
     val w = if (s.live || s.source == Books.SOURCE) null else wordsOf(s, 1500)
     val line = w?.let { w.lyrics?.lines?.getOrNull(sungLine(w).value)?.second }?.takeIf { it.isNotBlank() }
-    if (line == null) { Txt(s.title, type.label); Txt(s.artist ?: if (s.live) tr("Live") else "", faint) }
-    else { Txt(listOfNotNull(s.title, s.artist).joinToString(" · "), faint); Txt(line, type.label.copy(textDirection = TextDirection.Content)) }
+    @Composable fun small(t: String) = if (after == null) Txt(t, faint) else Row { Txt(t, faint, Modifier.weight(1f, fill = false)); after() }
+    if (line == null) { Txt(s.title, type.label); small(s.artist ?: if (s.live) tr("Live") else "") }
+    else { small(listOfNotNull(s.title, s.artist).joinToString(" · ")); Txt(line, type.label.copy(textDirection = TextDirection.Content)) }
 }
 
 /** The sleep timer's word: how long is left, while it is on. */
@@ -134,17 +147,17 @@ private fun nowDos(s: Song, nav: Nav?, find: () -> Unit): List<HeadDo> {
 
 /** Shuffle, back, play, on and repeat: left to right whatever is read, as the player's are. */
 @Composable
-private fun NowButtons(s: Song, first: FocusRequester, big: Dp = 68.dp, modifier: Modifier = Modifier.fillMaxWidth(), arrange: Arrangement.Horizontal = Arrangement.SpaceBetween) {
+private fun NowButtons(s: Song, first: FocusRequester, big: Dp = 68.dp, modifier: Modifier = Modifier.fillMaxWidth(), arrange: Arrangement.Horizontal = Arrangement.SpaceBetween, /** Back, play and on alone: shuffle and repeat are with the queue. */ few: Boolean = false, box: Dp = 44.dp) {
     val p = LocalStore.current.music.player
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Row(modifier, arrange, Alignment.CenterVertically) {
-        if (!s.live) Tap(MusicIcons.shuffle, p.queue.shuffled, said = tr("Shuffle")) { p.shuffle() }
-        Tap(Icons.previous, size = big * .42f, said = tr("Previous song")) { p.previous() }
+        if (!s.live && !few) Tap(MusicIcons.shuffle, p.queue.shuffled, said = tr("Shuffle"), box = box) { p.shuffle() }
+        Tap(Icons.previous, size = big * .42f, said = tr("Previous song"), box = box) { p.previous() }
         // In ink, not the accent: the accent marks what is switched on.
         Box(Modifier.focusRequester(first).pressable(big / 2) { p.toggle() }.size(big).background(Ink.ivory, CircleShape).semantics { contentDescription = if (p.playing) tr("Pause") else tr("Play") }, Alignment.Center) {
             if (p.buffering && p.playing) Busy(Modifier.width(big * .56f)) else Icon(if (p.playing) Icons.pause else Icons.play, big * .44f, Ink.base)
         }
-        Tap(Icons.next, size = big * .42f, said = tr("Next song")) { p.next() }
-        if (!s.live) Tap(if (p.queue.repeat == Repeat.One) MusicIcons.repeatOne else MusicIcons.repeat, p.queue.repeat != Repeat.Off, said = if (p.queue.repeat == Repeat.One) tr("Repeat one") else tr("Repeat all")) { p.repeat() }
+        Tap(Icons.next, size = big * .42f, said = tr("Next song"), box = box) { p.next() }
+        if (!s.live && !few) Tap(if (p.queue.repeat == Repeat.One) MusicIcons.repeatOne else MusicIcons.repeat, p.queue.repeat != Repeat.Off, said = if (p.queue.repeat == Repeat.One) tr("Repeat one") else tr("Repeat all"), box = box) { p.repeat() }
     } }
 }
 
@@ -173,23 +186,18 @@ fun NowPlayingScreen(modifier: Modifier = Modifier) {
     if (s.source == Books.SOURCE) return BookPlayingScreen(modifier)
     val wide = LocalWide.current; val nav = remember { NavHolder.nav }
     val words = wordsOf(s)
-    // Pressed here, or on what opened it; until then the one it was left on.
+    // Pressed here, or on what opened it; until then a phone's cover, and beside a wide screen's cover the words.
     var asked by remember { mutableStateOf(m.openAt.also { m.openAt = null }) }
     var before by remember { mutableStateOf<NowPart?>(null) }
-    val kept = if (m.saved.choices.views["Now"] == NowPart.Cover.name) NowPart.Cover else NowPart.Lyrics
-    val none = if (wide) NowPart.Queue else NowPart.Cover
     val part = when {
         s.live -> if (asked == NowPart.Queue || wide) NowPart.Queue else NowPart.Cover
-        wide && asked == NowPart.Cover -> NowPart.Lyrics
-        asked != null -> asked!!
-        // One with no words opens on its cover; asked for, that there are none is said.
-        kept == NowPart.Lyrics || wide -> if (words.lyrics == null) none else NowPart.Lyrics
-        else -> NowPart.Cover
+        !wide -> asked ?: NowPart.Cover
+        asked == NowPart.Queue -> NowPart.Queue
+        // One with no words opens on the queue; asked for, that there are none is said.
+        asked == null && words.lyrics == null -> NowPart.Queue
+        else -> NowPart.Lyrics
     }
-    fun show(to: NowPart) {
-        before = part; asked = to
-        if (to != NowPart.Queue && !wide) m.choose { it.copy(views = it.views + ("Now" to to.name)) }
-    }
+    fun show(to: NowPart) { before = part; asked = to }
     var finding by remember { mutableStateOf(false) }; var moving by remember(s.key) { mutableStateOf(false) }
     LaunchedEffect(s.key) { finding = false }
     // A phone filled by the words alone; [shown]: with what is around them, for a while, once touched.
@@ -204,26 +212,32 @@ fun NowPlayingScreen(modifier: Modifier = Modifier) {
     store.platform.BackHandler(true) {
         when { moving -> moving = false
             whole -> leaveWhole()
-            part == NowPart.Queue && !wide -> { asked = before?.takeIf { it != NowPart.Queue } ?: if (s.live) NowPart.Cover else null }
+            part != NowPart.Cover && !wide -> show(NowPart.Cover)
             else -> p.open = false }
     }
+    // A phone's drawn down: it follows the finger, the page it lies over seen again, and let go far enough down it is gone.
+    val drop = remember { Animatable(0f) }; val scope = rememberCoroutineScope(); var tall by remember { mutableFloatStateOf(1f) }
+    fun away() { if (store.light || wide) p.open = false else scope.launch { drop.animateTo(tall, tween(220)); p.open = false } }
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     val dos = nowDos(s, nav) { finding = true }
     val from: @Composable (Modifier, TextAlign) -> Unit = { mod, side ->
         Column(mod, horizontalAlignment = if (side == TextAlign.Center) Alignment.CenterHorizontally else Alignment.Start) {
-            Txt(p.queue.from?.let { tr("Playing from {1}", it.kind.label) } ?: tr("Now playing"), type.small.copy(textAlign = side, color = Ink.ivory.copy(alpha = .7f)))
+            Txt(p.queue.from?.let { tr("Playing from {1}", it.kind.label) } ?: p.queue.radio?.let { tr("Radio from {1}", it.title) } ?: tr("Now playing"), type.small.copy(textAlign = side, color = Ink.ivory.copy(alpha = .7f)))
             p.queue.from?.let { Txt(it.name, type.label.copy(textAlign = side)) }
         }
     }
     val pane: @Composable (NowPart, Modifier) -> Unit = { which, mod ->
         when (which) {
-            NowPart.Queue -> QueuePart(nav, mod)
-            NowPart.Cover -> CoverPart(s, words, mod) { before = NowPart.Cover; asked = NowPart.Lyrics; shown = false; whole = true }
+            NowPart.Queue -> QueuePart(nav, mod, phone = !wide)
+            NowPart.Cover -> {}
             NowPart.Lyrics -> LyricsPart(s, words, moving, mod, { moving = false }, whole, if (whole && !shown) ({ shown = true }) else null) { finding = true }
         }
     }
-    Box(modifier.fillMaxSize().coverLight(s.title, s.art, .95f).keepsFocus()) {
+    val menu = { nav?.let { n -> songSheet(store, n, s, find = { finding = true }) }; Unit }
+    Box(modifier.fillMaxSize().onSizeChanged { tall = it.height.toFloat().coerceAtLeast(1f) }
+        .then(if (wide || finding || whole) Modifier else Modifier.drawnDown(drop, scope, { tall }) { p.open = false })
+        .graphicsLayer { translationY = drop.value; if (drop.value > 0f) { shape = RoundedCornerShape(28.dp); clip = true } }.coverLight(s.title, s.art, if (wide) .95f else 1.15f).keepsFocus()) {
         if (wide) BoxWithConstraints { val roomy = maxWidth >= 1100.dp; Column(Modifier.fillMaxSize().clearOfTop().navigationBarsPadding().padding(horizontal = 40.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Tap(Icons.down, size = 26.dp, said = tr("Close")) { p.open = false }
@@ -242,35 +256,30 @@ fun NowPlayingScreen(modifier: Modifier = Modifier) {
                 pane(part, Modifier.weight(1f).fillMaxHeight().padding(bottom = 16.dp))
             }
         } } else Column(Modifier.fillMaxSize().then(if (s.live) Modifier else Modifier.turns(pager, { held = it }) { to -> if (NowPart.entries[to] != part) { whole = false; show(NowPart.entries[to]) }; turns++ })
-            .then(if (whole) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); touched.value++ } } } else Modifier)
-            .clearOfTop().navigationBarsPadding().padding(horizontal = 22.dp)) {
+            .then(if (whole) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); touched.value++ } } } else Modifier)) {
             val bare = whole && !shown
-            Around(!bare) {
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Tap(Icons.down, size = 26.dp, said = tr("Close")) { p.open = false }
-                    from(Modifier.weight(1f), TextAlign.Center)
-                    Tap(MusicIcons.dots, said = tr("More")) { nav?.let { n -> songSheet(store, n, s) } }
+            val page: @Composable (NowPart, Modifier) -> Unit = { which, mod ->
+                if (which == NowPart.Cover) CoverPart(s, nav, words, mod, ::away, menu) { before = NowPart.Cover; asked = NowPart.Lyrics; shown = false; whole = true }
+                else Column(mod.clearOfTop().padding(horizontal = PhoneEdge)) {
+                    Around(!bare) { SmallHead(s, nav, menu) { whole = false; show(NowPart.Cover) } }
+                    pane(which, Modifier.weight(1f).fillMaxWidth())
                 }
-                if (!s.live) SwitchLine(NowPart.entries.map { it.label }, part.ordinal, Modifier.padding(bottom = 10.dp), 42.dp, ground = Ink.ivory.copy(alpha = .1f), along = { pager.currentPage + pager.currentPageOffsetFraction }) { whole = false; show(NowPart.entries[it]) }
             }
-            // As wide as the screen while they turn, each with its own room at the sides.
-            if (s.live) pane(part, Modifier.weight(1f).fillMaxWidth()) else HorizontalPager(pager, Modifier.weight(1f).wide(22.dp), userScrollEnabled = false) { pane(NowPart.entries[it], Modifier.fillMaxSize().padding(horizontal = 22.dp)) }
-            // Beside the queue only what plays it: the list is what is wanted there.
-            Around(!bare) {
-                if (part != NowPart.Queue) {
-                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                        if (part == NowPart.Lyrics) Art(s.title, s.art, 46.dp, radius = 6.dp)
-                        SongSaid(s, nav, if (part == NowPart.Lyrics) 17 else 23, Modifier.weight(1f))
-                    }
-                    if (s.live) LiveSign(Modifier.padding(top = 12.dp, bottom = 14.dp)) else Box(Modifier.padding(top = 6.dp)) { PlayingBar(p, false) }
+            if (s.live) page(part, Modifier.weight(1f).fillMaxWidth()) else HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), userScrollEnabled = false) { page(NowPart.entries[it], Modifier.fillMaxSize()) }
+            // The same under each of them, and in the same place.
+            Around(!bare) { Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = PhoneEdge)) {
+                if (s.live) LiveSign(Modifier.padding(top = 12.dp, bottom = 14.dp)) else Box(Modifier.padding(top = 8.dp)) { PlayingBar(p, false) }
+                NowButtons(s, first, 72.dp, Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(40.dp, Alignment.CenterHorizontally), few = true)
+                Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    fun turn(to: NowPart) { whole = false; show(if (part == to) NowPart.Cover else to) }
+                    if (!s.live) PartPill(NowPart.Lyrics.label, MusicIcons.words, part == NowPart.Lyrics) { turn(NowPart.Lyrics) }
+                    Box(Modifier.weight(1f), Alignment.Center) { if (p.sleepAt != null || p.holdAfter) PartPill(sleepWord().first, BookIcons.moon, false, bare = true) { nav?.let { sleepSheet(store, it) } } }
+                    PartPill(NowPart.Queue.label, MusicIcons.queue, part == NowPart.Queue) { turn(NowPart.Queue) }
                 }
-                val live = if (s.live) HeadDo(NowPart.Queue.label, MusicIcons.queue, part == NowPart.Queue) { if (part == NowPart.Queue) asked = NowPart.Cover else show(NowPart.Queue) } else null
-                NowButtons(s, first, if (part == NowPart.Queue) 58.dp else 68.dp, Modifier.fillMaxWidth().padding(top = 4.dp, bottom = if (whole || part == NowPart.Queue && !s.live) 14.dp else 0.dp), if (s.live) Arrangement.spacedBy(36.dp, Alignment.CenterHorizontally) else Arrangement.SpaceBetween)
-                if (!whole && (part != NowPart.Queue || s.live)) Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp)) { for (d in dos + listOfNotNull(live)) UnderWord(d) }
-            }
-            if (bare) ThinLine(p, Modifier.padding(top = 10.dp, bottom = 18.dp))
+            } }
+            if (bare) ThinLine(p, Modifier.navigationBarsPadding().padding(horizontal = PhoneEdge).padding(top = 10.dp, bottom = 18.dp))
         }
-        if (finding) FindLyrics(s, words, { finding = false }) { finding = false; if (!wide) show(NowPart.Lyrics) else asked = NowPart.Lyrics; moving = it }
+        if (finding) FindLyrics(s, words, { finding = false }) { finding = false; show(NowPart.Lyrics); moving = it }
     }
 }
 
@@ -279,12 +288,6 @@ fun NowPlayingScreen(modifier: Modifier = Modifier) {
 private fun ColumnScope.Around(shown: Boolean, content: @Composable ColumnScope.() -> Unit) {
     val still = LocalStore.current.light
     AnimatedVisibility(shown, enter = if (still) EnterTransition.None else fadeIn() + expandVertically(), exit = if (still) ExitTransition.None else fadeOut() + shrinkVertically()) { Column(Modifier.fillMaxWidth(), content = content) }
-}
-
-/** Wider than it is given, by [by] at each side: what turns goes to the screen's edges. */
-private fun Modifier.wide(by: Dp) = layout { m, c ->
-    val more = by.roundToPx(); val w = c.maxWidth + 2 * more; val it = m.measure(c.copy(minWidth = w, maxWidth = w))
-    layout(c.maxWidth, it.height) { it.place(-more, 0) }
 }
 
 /** How far the song is, and no more: under the words while they fill a phone. */
@@ -298,17 +301,71 @@ private fun ThinLine(p: MusicPlayer, modifier: Modifier) {
     } }
 }
 
-/** A song's name, and by whom: a touch goes to them. */
+/** A song's name, and by whom: a touch goes to them, wherever their page is ([MusicStore.openArtist]). */
 @Composable
 private fun SongSaid(s: Song, nav: Nav?, size: Int, modifier: Modifier) {
-    val type = LocalType.current; val store = LocalStore.current
+    val type = LocalType.current; val store = LocalStore.current; val by = nav != null && store.music.artistOf(s) != null
     Column(modifier.fillMaxWidth()) {
         Txt(s.title, type.title.copy(fontSize = size.sp, lineHeight = (size * 1.2f).sp), maxLines = if (size > 20) 2 else 1)
         Row(Modifier.padding(top = 2.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             if (store.playsOffline(s)) OfflineMark()
-            Txt(s.artist ?: "", type.body.copy(color = Ink.ivory.copy(alpha = .7f), fontSize = if (size > 20) 16.sp else 14.sp), if (s.artistId != null) Modifier.pressable(8.dp) { store.music.player.open = false; nav?.push(Screen.MusicOf(MusicItem(MusicKind.Artist, s.artistId, s.artist ?: s.title, s.source))) } else Modifier)
+            Txt(s.artist ?: "", type.body.copy(color = Ink.ivory.copy(alpha = .7f), fontSize = if (size > 20) 16.sp else 14.sp), if (by) Modifier.pressable(8.dp) { store.music.openArtist(nav, s) } else Modifier)
         }
     }
+}
+
+/** A phone's player: how far its words and buttons are from its sides. */
+private val PhoneEdge = 24.dp
+
+/** Drawn down by a finger, all of it follows ([drop]); let go past a quarter of its height, or flung, it goes on down and is [gone]. A list drawn up and down keeps the finger. */
+private fun Modifier.drawnDown(drop: Animatable<Float, AnimationVector1D>, scope: CoroutineScope, tall: () -> Float, gone: () -> Unit) = pointerInput(Unit) {
+    val speed = VelocityTracker()
+    fun back() { scope.launch { drop.animateTo(0f, spring()) } }
+    detectVerticalDragGestures({ speed.resetTracking() }, {
+        val v = speed.calculateVelocity().y
+        if (drop.value > 0f && (v > 900.dp.toPx() || drop.value > tall() / 4 && v > -200.dp.toPx())) scope.launch { drop.animateTo(tall(), tween(200)); gone() } else back()
+    }, ::back) { c, by -> speed.addPosition(c.uptimeMillis, c.position); c.consume(); scope.launch { drop.snapTo((drop.value + by).coerceAtLeast(0f)) } }
+}
+
+/** A sign on a round ground of its own, read over any cover. */
+@Composable
+private fun Disc(icon: ImageVector, said: String, onClick: () -> Unit) =
+    Box(Modifier.pressable(20.dp, onClick = onClick).size(40.dp).background(Ink.base.copy(alpha = .35f), CircleShape).border(1.dp, Ink.ivory.copy(alpha = .14f), CircleShape).semantics { contentDescription = said }, Alignment.Center) { Icon(icon, 20.dp) }
+
+/** The song liked or not, beside its name. */
+@Composable
+private fun Heart(s: Song) {
+    val m = LocalStore.current.music; val on = m.saved.likes(s)
+    Tap(if (on) MusicIcons.heart else MusicIcons.heartLine, on, 25.dp, said = if (on) tr("Remove from Liked songs") else tr("Add to Liked songs")) { m.like(s) }
+}
+
+/** At a phone's foot: what it turns to, in ivory while that is shown. [bare]: no ground of its own (the sleep timer's time). */
+@Composable
+private fun PartPill(text: String, icon: ImageVector, on: Boolean, bare: Boolean = false, onClick: () -> Unit) {
+    val ink = if (on) Ink.base else if (bare) Ink.pandan else Ink.ivory
+    Row(Modifier.pressable(21.dp, onClick = onClick).height(42.dp).background(if (on) Ink.ivory else if (bare) Color.Transparent else Ink.ivory.copy(alpha = .12f), RoundedCornerShape(21.dp)).padding(horizontal = if (bare) 8.dp else 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Icon(icon, 17.dp, ink); Txt(text, LocalType.current.label.copy(color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
+    }
+}
+
+/** Over a phone's words and queue: the song, small. Its cover goes back to the cover. */
+@Composable
+private fun SmallHead(s: Song, nav: Nav?, menu: () -> Unit, back: () -> Unit) = Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Box(Modifier.pressable(8.dp, onClick = back).semantics { contentDescription = tr("Cover") }) { Art(s.title, s.art, 46.dp, round = s.live, radius = 8.dp, sign = if (s.live) MusicIcons.radio else MusicIcons.note) }
+    SongSaid(s, nav, 17, Modifier.weight(1f))
+    Heart(s); Disc(MusicIcons.dots, tr("More"), menu)
+}
+
+/** Whether [art] is too small to be as wide as [width] without a blur, or isn't to be had; null until that is known. */
+@Composable
+private fun smallCover(art: String?, width: Dp): Boolean? {
+    val context = coil3.compose.LocalPlatformContext.current; val px = with(androidx.compose.ui.platform.LocalDensity.current) { width.roundToPx() }
+    return produceState<Boolean?>(if (art == null) true else null, art, px) {
+        if (art == null) { value = true; return@produceState }
+        // Asked for at half that, and never made larger: a smaller one comes as it is.
+        val got = (coil3.SingletonImageLoader.get(context).execute(coil3.request.ImageRequest.Builder(context).data(art).size(px / 2, px / 2).precision(coil3.size.Precision.INEXACT).build()) as? coil3.request.SuccessResult)?.image
+        value = got == null || minOf(got.width, got.height) < px * .4f
+    }.value
 }
 
 /** A station's sign, in the place of where a song is. */
@@ -317,13 +374,33 @@ private fun LiveSign(modifier: Modifier = Modifier) = Row(modifier.background(In
     Box(Modifier.size(7.dp).background(Ink.chili, CircleShape)); Txt(tr("Live"), LocalType.current.small.copy(color = Ink.chili, fontWeight = FontWeight.Bold))
 }
 
-/** The cover, with the line being sung under it (its place is kept, so the cover stands still); touched, that fills the screen with the words ([fill]). */
+/**
+ * A phone's cover: from edge to edge at the top, melting into its own colour; a picture too small for that, or a station's, in a frame. Under
+ * it the line being sung (its place is kept, so nothing moves; touched, the words fill the screen: [fill]), the song and who it is by.
+ */
 @Composable
-private fun CoverPart(s: Song, w: WordsNow, modifier: Modifier, fill: () -> Unit) = Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Art(s.title, s.art, minOf(maxWidth, maxHeight), round = s.live, radius = 12.dp, sign = if (s.live) MusicIcons.radio else MusicIcons.note) }
-    if (w.lyrics?.timed == true) Box(Modifier.padding(top = 10.dp).fillMaxWidth().pressable(12.dp, onClick = fill).height(52.dp).semantics { contentDescription = tr("Lyrics") }, Alignment.Center) {
-        val line = w.lyrics.lines.getOrNull(sungLine(w).value)?.second.orEmpty().ifBlank { "♪" }
-        Txt(line, LocalType.current.row.copy(fontSize = 18.sp, lineHeight = 23.sp, textAlign = TextAlign.Center, textDirection = TextDirection.Content), maxLines = 2)
+private fun CoverPart(s: Song, nav: Nav?, w: WordsNow, modifier: Modifier, close: () -> Unit, menu: () -> Unit, fill: () -> Unit) = BoxWithConstraints(modifier) {
+    val maxWidth = maxWidth; val maxHeight = maxHeight; val type = LocalType.current; val still = LocalStore.current.light
+    // Null while its size isn't known: nothing is drawn in a frame only to fill the top.
+    val small = if (s.live) true else smallCover(s.art, maxWidth)
+    if (small == false) {
+        val high = minOf(maxHeight - 60.dp, maxWidth * 1.25f)
+        val melts = if (still) Modifier.drawWithContent { drawContent(); drawRect(Brush.verticalGradient(.6f to Color.Transparent, 1f to Ink.base)) }
+            else Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent { drawContent(); drawRect(Brush.verticalGradient(0f to Color.Black, .58f to Color.Black, .82f to Color.Black.copy(alpha = .4f), 1f to Color.Transparent), blendMode = BlendMode.DstIn) }
+        Box(Modifier.fillMaxWidth().height(high).then(melts)) { Poster(Title(s.title, s.art!!, "music", s.art), maxWidth, high, url = s.art, radius = 0.dp) }
+        // The clock and the buttons are read over a pale one.
+        Box(Modifier.fillMaxWidth().height(130.dp).background(Brush.verticalGradient(listOf(Ink.base.copy(alpha = .4f), Color.Transparent))))
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().clearOfTop().padding(horizontal = PhoneEdge).padding(top = 12.dp), Arrangement.SpaceBetween) { Disc(Icons.down, tr("Close"), close); Disc(MusicIcons.dots, tr("More"), menu) }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneEdge, vertical = 14.dp), Alignment.Center) {
+            if (small == true) Art(s.title, s.art, minOf(this.maxWidth, this.maxHeight, 340.dp).coerceAtLeast(0.dp), round = s.live, radius = 16.dp, sign = if (s.live) MusicIcons.radio else MusicIcons.note)
+        }
+        if (w.lyrics?.timed == true) Box(Modifier.padding(horizontal = PhoneEdge - 6.dp).fillMaxWidth().pressable(10.dp, onClick = fill).padding(horizontal = 6.dp).height(46.dp).semantics { contentDescription = tr("Lyrics") }, Alignment.BottomStart) {
+            val line = w.lyrics.lines.getOrNull(sungLine(w).value)?.second.orEmpty().ifBlank { "♪" }
+            Txt(line, type.label.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink.ivory.copy(alpha = .8f), textDirection = TextDirection.Content), maxLines = 2)
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = PhoneEdge).padding(top = 12.dp, bottom = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { SongSaid(s, nav, 27, Modifier.weight(1f)); Heart(s) }
     }
 }
 
@@ -406,10 +483,10 @@ private fun coming(songs: List<Song>): List<Coming> {
 
 /**
  * What plays and what comes next: a touch plays it; its handle, or it held, takes it to another place; swiped away it is gone, and ⋮ has
- * the rest. A remote's OK plays, held it opens the menu.
+ * the rest (on a phone its handle, touched). A remote's OK plays, held it opens the menu.
  */
 @Composable
-private fun QueuePart(nav: Nav?, modifier: Modifier) {
+private fun QueuePart(nav: Nav?, modifier: Modifier, /** Under the song's own name, small: with Shuffle and Repeat, and each song's menu behind its handle. */ phone: Boolean = false) {
     val store = LocalStore.current; val m = store.music; val p = m.player; val type = LocalType.current; val tv = store.platform.isTv
     val s = p.now ?: return
     val next by remember(p) { derivedStateOf { coming(p.queue.songs.drop(p.queue.at + 1)) } }
@@ -429,12 +506,25 @@ private fun QueuePart(nav: Nav?, modifier: Modifier) {
             Doing(tr("Take out of the queue"), Icons.close, danger = true) { at(c.key)?.let(p::remove) },
         ), main = true) { Art(c.song.title, c.song.art, 56.dp, round = c.song.live, radius = 10.dp) } }
         Column(Modifier.fillMaxSize()) {
-            QueueSong(s, true, Modifier) {}
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                Txt(tr("Next"), type.row.copy(fontSize = 18.sp), Modifier.weight(1f))
-                val sum = remember(rows, Lang.code) { rows.map { it.song }.let { l -> listOfNotNull(counted(l.size, "song"), lasting(l)).joinToString(" · ") } }
-                if (rows.isNotEmpty()) Txt(sum, type.small)
+            if (!phone) QueueSong(s, true, Modifier) {}
+            else if (!s.live) Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp), Arrangement.spacedBy(10.dp)) {
+                TogglePill(tr("Shuffle"), MusicIcons.shuffle, p.queue.shuffled, Modifier.weight(1f)) { p.shuffle() }
+                TogglePill(if (p.queue.repeat == Repeat.One) tr("Repeat one") else tr("Repeat"), if (p.queue.repeat == Repeat.One) MusicIcons.repeatOne else MusicIcons.repeat, p.queue.repeat != Repeat.Off, Modifier.weight(1f)) { p.repeat() }
             }
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Txt(p.queue.radio?.let { tr("Radio from {1}", it.title) } ?: p.queue.from?.let { tr("Next from {1}", it.name) } ?: tr("Next"), type.row.copy(fontSize = 18.sp), Modifier.weight(1f))
+                val sum = remember(rows, Lang.code) { rows.map { it.song }.let { l -> listOfNotNull(counted(l.size, "song"), lasting(l)).joinToString(" · ") } }
+                if (rows.isNotEmpty() && !phone) Txt(sum, type.small)
+            }
+            val foot: @Composable () -> Unit = { Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 2.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
+                if (rows.any { !it.song.live } || !s.live) HeadPill(Icons.plus, tr("Save as playlist")) {
+                    val all = p.queue.songs.filter { !it.live }
+                    if (all.isNotEmpty()) { val name = p.queue.from?.name ?: p.queue.radio?.let { tr("Radio from {1}", it.title) } ?: tr("My playlist {1}", m.saved.lists.size + 1); m.newList(name, all); store.notice = tr("Added to {1}", name) }
+                }
+                if (rows.isNotEmpty()) HeadPill(Icons.close, tr("Clear queue")) {
+                    nav?.sheet = Sheet(tr("Clear the queue?"), tr("The song playing goes on, and stops at its end"), listOf(tr("Keep it") to {}, tr("Clear queue") to { p.clearAfter() }))
+                }
+            } }
             if (rows.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { Txt(tr("Nothing else in the queue"), type.body.copy(textAlign = TextAlign.Center), maxLines = 3) }
             else LazyVerticalGrid(GridCells.Fixed(1), Modifier.weight(1f).fillMaxWidth(), grid, contentPadding = PaddingValues(vertical = 4.dp)) {
                 items(a.shown(rows) { it.key }, key = { it.key }) { c ->
@@ -444,9 +534,9 @@ private fun QueuePart(nav: Nav?, modifier: Modifier) {
                             .pressable(12.dp, onLong = if (tv) ({ menu(c) }) else null) { if (a.moving != null) a.done() else at(c.key)?.let(p::playAt) }
                             .then(if (me) Modifier.background(Ink.panel, RoundedCornerShape(12.dp)).border(1.5.dp, Ink.pandan, RoundedCornerShape(12.dp)) else Modifier)) {
                             if (!tv) {
-                                Tap(MusicIcons.dots, size = 18.dp, tint = Ink.mute, said = tr("More")) { menu(c) }
-                                // By its handle it is taken at once.
-                                Box(Modifier.pointerInput(c.key) {
+                                if (!phone) Tap(MusicIcons.dots, size = 18.dp, tint = Ink.mute, said = tr("More")) { menu(c) }
+                                // By its handle it is taken at once; on a phone a touch on it is what else can be done.
+                                Box((if (phone) Modifier.pressable(12.dp) { menu(c) } else Modifier).pointerInput(c.key) {
                                     detectDragGestures({ a.hold(c.key); a.dragStart(c.key) }, { a.dragEnd(); a.done() }, { a.dragEnd(); a.done() }) { ch, by -> ch.consume(); a.dragAt += by; a.follow(); if (!a.pushing && a.edge() != 0f) a.pushing = true }
                                 }.size(40.dp, 44.dp).semantics { contentDescription = tr("Arrange") }, Alignment.Center) { Icon(MusicIcons.grip, 20.dp, if (me) Ink.pandan else Ink.mute) }
                             }
@@ -454,17 +544,19 @@ private fun QueuePart(nav: Nav?, modifier: Modifier) {
                         ArrangeArrows(a, c.key)
                     }
                 }
+                if (phone) item(key = "foot") { foot() }
             }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 2.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
-                if (rows.any { !it.song.live } || !s.live) HeadPill(Icons.plus, tr("Save as playlist")) {
-                    val all = p.queue.songs.filter { !it.live }
-                    if (all.isNotEmpty()) { val name = p.queue.from?.name ?: tr("My playlist {1}", m.saved.lists.size + 1); m.newList(name, all); store.notice = tr("Added to {1}", name) }
-                }
-                if (rows.isNotEmpty()) HeadPill(Icons.close, tr("Clear queue")) {
-                    nav?.sheet = Sheet(tr("Clear the queue?"), tr("The song playing goes on, and stops at its end"), listOf(tr("Keep it") to {}, tr("Clear queue") to { p.clearAfter() }))
-                }
-            }
+            if (!phone || rows.isEmpty()) foot()
         }
+    }
+}
+
+/** Shuffle and Repeat over a phone's queue: in ivory while on. */
+@Composable
+private fun TogglePill(text: String, icon: ImageVector, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val ink = if (on) Ink.base else Ink.ivory
+    Row(modifier.pressable(21.dp, onClick = onClick).height(42.dp).background(if (on) Ink.ivory else Ink.ivory.copy(alpha = .12f), RoundedCornerShape(21.dp)).padding(horizontal = 10.dp), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+        Icon(icon, 18.dp, ink); Txt(text, LocalType.current.label.copy(color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
     }
 }
 
@@ -570,55 +662,85 @@ internal suspend fun wordsIn(platform: Platform, files: List<PickedFile>): Words
     } catch (e: CancellationException) { throw e } catch (_: Throwable) { return null } finally { for (x in files) if (x.copy) platform.delete(x.path) }
 }
 
-/** Along the foot of a computer's window in Music: what plays, its buttons, where it is and how loud. Its cover or name opens the whole screen. */
+/** How tall a computer's bar in Music is, with the room its line of time takes above it. */
+val MUSIC_BAR = 56.dp
+
+/** The ground of a computer's bar: dark, with a little of the cover's colour. */
+@Composable
+internal fun barColour(art: String?): Color = rememberCoverColour(art).value.let { if (it == Ink.base) Ink.raised else androidx.compose.ui.graphics.lerp(Ink.raised, it, .35f) }
+
+/**
+ * At the foot of a computer's window while music plays, whatever the page, one slim line: what plays, its buttons, its words, queue and loudness, and a cross that stops
+ * it and puts the bar away. Where the song is runs along its top edge ([EdgeSeek]). Its cover or name opens the whole screen.
+ */
 @Composable
 fun MusicBar(modifier: Modifier = Modifier) {
-    val store = LocalStore.current; val m = store.music; val p = m.player; val type = LocalType.current; val s = p.now ?: return
-    val nav = remember { NavHolder.nav }; val behind = LocalBehind.current; val shape = RoundedCornerShape(20.dp); val first = remember { FocusRequester() }
-    val cover = rememberCoverColour(s.art).value.let { if (it == Ink.base) Ink.raised else it }
-    BoxWithConstraints(modifier.fillMaxWidth().clip(shape).then(if (behind != null) Modifier.then(LiquidGlass(behind, shape, barGlass(cover.takeIf { it != Ink.raised }))) else Modifier.background(cover)).border(1.dp, Ink.ivory.copy(alpha = .1f), shape)) {
-        val roomy = maxWidth >= 1080.dp
-        Row(Modifier.fillMaxWidth().height(80.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-                Row(Modifier.weight(1f, fill = false).pressable(10.dp) { m.openNow() }.padding(6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Art(s.title, s.art, 50.dp, round = s.live, radius = 8.dp); Column { NowSaid(s) } }
+    val store = LocalStore.current; val m = store.music; val p = m.player; val s = p.now ?: return
+    val nav = remember { NavHolder.nav }; val behind = LocalBehind.current; val shape = RoundedCornerShape(14.dp); val first = MusicFocus.play
+    val cover = barColour(s.art)
+    BoxWithConstraints(modifier.fillMaxWidth().height(MUSIC_BAR).testTag("music bar").musicFocus()) {
+        val roomy = maxWidth >= 740.dp; val tap = 36.dp
+        Row(Modifier.fillMaxSize().padding(top = 8.dp).clip(shape).then(if (behind != null) Modifier.then(LiquidGlass(behind, shape, barGlass(cover.takeIf { it != Ink.raised }))) else Modifier.background(cover)).border(1.dp, Ink.ivory.copy(alpha = .1f), shape)
+            .padding(start = 4.dp, end = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+                Row(Modifier.weight(1f, fill = false).pressable(10.dp) { m.openNow() }.padding(horizontal = 6.dp, vertical = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    Art(s.title, s.art, 34.dp, round = s.live, radius = 6.dp); Column(Modifier.weight(1f, fill = false)) { NowSaid(s, if (roomy && !s.live) ({ BarTime(p) }) else null) } }
                 val liked = m.saved.likes(s)
-                Tap(if (liked) MusicIcons.heart else MusicIcons.heartLine, liked, 20.dp, said = if (liked) tr("Remove from Liked songs") else tr("Add to Liked songs")) { m.like(s) }
+                Tap(if (liked) MusicIcons.heart else MusicIcons.heartLine, liked, 17.dp, said = if (liked) tr("Remove from Liked songs") else tr("Add to Liked songs"), box = tap) { m.like(s) }
             }
-            Column(Modifier.weight(1.5f), horizontalAlignment = Alignment.CenterHorizontally) {
-                NowButtons(s, first, 40.dp, Modifier.height(44.dp), Arrangement.spacedBy(8.dp))
-                BarSeek(p, s.live)
-            }
+            NowButtons(s, first, 32.dp, Modifier, Arrangement.spacedBy(2.dp), box = tap)
             Row(Modifier.weight(1f), Arrangement.spacedBy(0.dp, Alignment.End), Alignment.CenterVertically) {
-                if (roomy) p.sound?.said()?.let { Txt(it, type.small.copy(color = Ink.ivory.copy(alpha = .7f)), Modifier.weight(1f, fill = false).padding(end = 6.dp)) }
-                if (!s.live) Tap(MusicIcons.words, size = 19.dp, said = tr("Lyrics")) { m.openNow(NowPart.Lyrics) }
+                // The sleep timer is in the menu, and here while it is on.
                 val (sleep, on) = sleepWord()
-                Tap(BookIcons.moon, on, 19.dp, said = sleep) { nav?.let { sleepSheet(store, it) } }
-                Tap(MusicIcons.queue, size = 19.dp, said = tr("Queue")) { m.openNow(NowPart.Queue) }
-                if (store.platform.hasWindow) { VolumeSign(); if (roomy) VolumeLine(Modifier.width(76.dp)) }
-                Tap(Icons.close, size = 16.dp, said = tr("Stop")) { p.stop() }
+                if (on && roomy) Tap(BookIcons.moon, true, 17.dp, said = sleep, box = tap) { nav?.let { sleepSheet(store, it) } }
+                if (!s.live) Tap(MusicIcons.words, size = 17.dp, said = tr("Lyrics"), box = tap) { m.openNow(NowPart.Lyrics) }
+                Tap(MusicIcons.queue, size = 17.dp, said = tr("Queue"), box = tap) { m.openNow(NowPart.Queue) }
+                VolumeSign(tap); if (roomy) VolumeLine(Modifier.width(64.dp).padding(end = 6.dp))
+                Tap(MusicIcons.dots, size = 17.dp, said = tr("More"), box = tap) { nav?.let { songSheet(store, it, s, sleep = true) } }
+                Tap(Icons.close, size = 15.dp, said = tr("Stop"), box = tap) { p.stop() }
             }
         }
+        if (!s.live) EdgeSeek(p, Modifier.align(Alignment.TopCenter).padding(horizontal = 14.dp))
     }
 }
 
-/** [MusicBar]'s line of where the song is, its times at the ends. */
+/** 1:46 / 3:52, after who sings: read from the left whatever is read. */
 @Composable
-private fun BarSeek(p: MusicPlayer, live: Boolean) {
-    val small = LocalType.current.small.copy(fontSize = 11.sp, color = Ink.ivory.copy(alpha = .7f))
-    if (live) return Txt(tr("Live"), small.copy(color = Ink.pandan))
-    val at = playhead(p).value; val long = p.durationMs
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Txt(length(at), small.copy(textAlign = TextAlign.End), Modifier.width(40.dp))
-        PartLine(if (long > 0) at.toFloat() / long else 0f, Modifier.weight(1f)) { if (long > 0) p.seek((it * long).toLong()) }
-        Txt(if (long > 0) length(long) else "", small, Modifier.width(40.dp))
+private fun BarTime(p: MusicPlayer) {
+    val long = p.durationMs; if (long <= 0) return
+    Txt(" · \u2066" + length(playhead(p).value) + " / " + length(long) + "\u2069", LocalType.current.small.copy(color = Ink.ivory.copy(alpha = .7f)))
+}
+
+/** Where the song is, thin along [MusicBar]'s top edge. With the mouse on it, thicker, with a knob, and the time where the mouse is; a click or a drag goes there. */
+@Composable
+private fun EdgeSeek(p: MusicPlayer, modifier: Modifier) {
+    val at = playhead(p).value; val long = p.durationMs; val type = LocalType.current; val go by rememberUpdatedState<(Float) -> Unit> { if (long > 0) p.seek((it * long).toLong()) }
+    var over by remember { mutableStateOf<Float?>(null) }; var drag by remember { mutableStateOf<Float?>(null) }
+    val part = drag ?: if (long > 0) (at.toFloat() / long).coerceIn(0f, 1f) else 0f
+    val seen = drag ?: over; val thick by animateDpAsState(if (seen != null) 5.dp else 2.dp)
+    val line = Ink.ivory; val lit = Ink.pandan
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { BoxWithConstraints(modifier.fillMaxWidth().height(16.dp)
+        .pointerInput(Unit) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(PointerEventPass.Initial)
+            over = if (e.type == PointerEventType.Exit) null else if (e.changes.any { it.type == androidx.compose.ui.input.pointer.PointerType.Mouse }) (e.changes.first().position.x / size.width).coerceIn(0f, 1f) else null } } }
+        .pointerInput(Unit) { detectTapGestures { go((it.x / size.width).coerceIn(0f, 1f)) } }
+        .pointerInput(Unit) { detectDragGestures(onDragStart = { drag = (it.x / size.width).coerceIn(0f, 1f) }, onDragEnd = { drag?.let { go(it) }; drag = null }, onDragCancel = { drag = null }) { c, _ -> drag = (c.position.x / size.width).coerceIn(0f, 1f) } }
+        .semantics { progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(part, 0f..1f); setProgress { go(it.coerceIn(0f, 1f)); true } }) {
+        Canvas(Modifier.fillMaxSize()) {
+            val h = thick.toPx(); val y = size.height / 2; val x = size.width * part
+            drawRoundRect(line.copy(alpha = .18f), Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2))
+            drawRoundRect(lit, Offset(0f, y - h / 2), Size(x, h), CornerRadius(h / 2)); if (seen != null) drawCircle(lit, 6.dp.toPx(), Offset(x, y))
+        }
+        // Over the line, inside its ends.
+        if (seen != null && long > 0) Box(Modifier.offset(x = (maxWidth * seen - 24.dp).coerceIn(0.dp, maxWidth - 48.dp), y = (-24).dp).width(48.dp), Alignment.Center) {
+            Txt(length((seen * long).toLong()), type.small.copy(color = Ink.ivory, textAlign = TextAlign.Center), Modifier.background(Ink.panel, RoundedCornerShape(7.dp)).border(1.dp, Ink.line, RoundedCornerShape(7.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) }
     } }
 }
 
 /** The sound off, or on as it was. */
 @Composable
-private fun VolumeSign() {
+private fun VolumeSign(box: Dp) {
     val m = LocalStore.current.music; val v = m.player.volume; var was by remember { mutableFloatStateOf(1f) }
-    Tap(if (v > 0f) Icons.sound else Icons.mute, size = 19.dp, said = if (v > 0f) tr("Mute") else tr("Unmute")) { if (v > 0f) { was = v; m.volume(0f) } else m.volume(was) }
+    Tap(if (v > 0f) Icons.sound else Icons.mute, size = 17.dp, said = if (v > 0f) tr("Mute") else tr("Unmute"), box = box) { if (v > 0f) { was = v; m.volume(0f) } else m.volume(was) }
 }
 @Composable
 private fun VolumeLine(modifier: Modifier) { val m = LocalStore.current.music; CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { PartLine(m.player.volume, modifier.semantics { contentDescription = tr("Volume") }, live = true) { m.volume(it) } } }

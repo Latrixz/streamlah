@@ -58,7 +58,7 @@ fun streamServerKey(from: String) = SERVER_KEY + from.trim()
 fun firstKind(id: String) = when { id.startsWith("N:") -> FirstKind.Scraper; id.startsWith(ADDON_KEY) -> FirstKind.Addon; id.startsWith(SERVER_KEY) -> FirstKind.Server; else -> FirstKind.Extension }
 
 /** These streams as [id]'s. */
-internal fun AddonStreams.by(id: String) = AddonStreams(links.map { it.copy(by = id) }, torrents.map { it.copy(by = id) }, subtitles, errors)
+internal fun AddonStreams.by(id: String) = AddonStreams(links.map { it.copy(by = id) }, torrents.map { it.copy(by = id) }, subtitles, errors, tubes)
 
 /** What the person set of what plays first; null where they set nothing. The file's size isn't gone by on mobile data: a film of 40 GB would begin by itself. */
 fun wantedOf(p: Prefs, platform: Platform): Wanted? =

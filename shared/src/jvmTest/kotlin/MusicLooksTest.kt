@@ -13,6 +13,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /** Music's pages as a window or phone shows them, with a source of stand-ins; in English, Tamil, Chinese and Arabic. Pictures: LOOKS=<folder>. */
 @OptIn(ExperimentalTestApi::class)
@@ -57,7 +58,7 @@ class MusicLooksTest {
 
     private fun shot(name: String, lang: String, wide: Boolean, page: @Composable BoxScope.(Nav) -> Unit, mini: Boolean = true, bare: Boolean = false, tv: Boolean = false, touch: Boolean = false, more: ComposeUiTest.(Store) -> Unit = {}) = runComposeUiTest {
         val store = Store(P(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), tv, touch), scope); val nav = Nav()
-        runBlocking { store.start().join(); Lang.use(lang); store.music.sources.adding(Fake(bare)); store.music.shown = "fake" }
+        runBlocking { store.start().join(); Lang.use(lang); store.music.sources.adding(Fake(bare)); store.music.shown = "fake" }; NavHolder.nav = nav
         setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide, androidx.compose.ui.platform.LocalLayoutDirection provides if (Lang.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) {
             Box(Modifier.size(if (tv) 960.dp else if (wide) 1280.dp else 390.dp, if (tv) 540.dp else if (wide) 800.dp else 844.dp).background(Ink.base)) { page(nav); if (mini && !store.music.player.open) MiniPlayer(Modifier.align(Alignment.BottomCenter).padding(10.dp)) }
         } }
@@ -101,7 +102,8 @@ class MusicLooksTest {
     @Test fun library() = shot("music-library", "en", false, { MusicScreen(it) }) { s ->
         runOnIdle { s.music.like(song(1)); s.music.like(song(2)); s.music.newList("Road trip", listOf(song(3))); s.music.follow(MusicItem(MusicKind.Artist, "a0", "Nadia Rahman", "fake")); s.music.shown = MusicStore.LIBRARY }
         repeat(5) { Thread.sleep(100); waitForIdle() }
-        onNodeWithText("Road trip").assertExists()
+        // Playlists are behind their button; what is liked and who is followed are on the front.
+        onNodeWithText(tr("Playlists")).assertExists(); onNodeWithText("Road trip").assertDoesNotExist(); onAllNodesWithText(tr("Liked songs")).onFirst().assertExists()
     }
     /** A playlist with songs kept from the Browser: two here, a website's coming here, one whose link gave nothing, the rest not yet; [going] whether one is coming. */
     private fun ComposeUiTest.kept(s: Store, going: Boolean): String {
@@ -203,24 +205,55 @@ class MusicLooksTest {
     @Test fun nowPlayingArabic() = shot("music-now-ar", "ar", false, { NowPlayingScreen() }) { s -> playing(s, true) }
     private fun ComposeUiTest.wait(n: Int = 6) { repeat(n) { Thread.sleep(100); mainClock.advanceTimeBy(100); waitForIdle() } }
     private fun picture(t: ComposeUiTest, name: String) { System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "$name.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(t.onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) } }
-    /** The words at once where the song has them; a line pressed is played from; the cover with the line sung under it; what it was left on is kept. In the longest words, Chinese and Arabic too. */
+    /** Those in sight: a page turned away from may still be there beside it. */
+    private fun ComposeUiTest.inSight(m: SemanticsMatcher) = onRoot().fetchSemanticsNode().size.width.let { w -> onAllNodes(m).fetchSemanticsNodes().count { it.boundsInRoot.let { b -> b.right > 1 && b.left < w - 1 && b.width > 0 } } }
+    /** Lyrics at a phone's foot pressed: its words. */
+    private fun ComposeUiTest.toWords() { onNodeWithText(tr("Lyrics")).performClick(); wait(8) }
+    /** Find lyrics, in the song's ⋮. */
+    private fun ComposeUiTest.find() { onAllNodesWithContentDescription(tr("More")).onFirst().performClick(); waitForIdle(); runOnIdle { NavHolder.nav!!.let { n -> val sh = n.sheet!!; n.sheet = null; sh.actions.single { it.first == tr("Find lyrics") }.second() } }; wait() }
+    /** A phone opens on the cover, the line sung small over the name; Lyrics and Queue turn to those, pressed again or the small cover back; what is at the foot stays where it is. A line pressed is played from. In the longest words, Chinese and Arabic too. */
     @Test fun words() { for (lang in listOf("en", "ta", "zh", "ar")) shot("music-words-$lang", lang, false, { NowPlayingScreen() }) { s ->
-        playing(s, true); wait(10)
-        onAllNodesWithText("past the boats that sleep").onFirst().assertExists(); onNodeWithText(tr("Find lyrics")).assertIsDisplayed(); onNodeWithText(tr("Sleep timer")).assertIsDisplayed()
-        onNodeWithText(tr("Cover")).performClick(); wait(); picture(this, "music-cover-$lang")
-        assertEquals("Cover", s.saved.music.choices.views["Now"]); onAllNodesWithText("past the boats that sleep").assertCountEquals(1)
-        onNodeWithText(tr("Lyrics")).performClick(); wait()
+        playing(s, true); wait(10); picture(this, "music-cover-$lang")
+        assertEquals(1, inSight(hasText("past the boats that sleep"))); onNodeWithText(tr("Find lyrics")).assertDoesNotExist(); onNodeWithContentDescription(tr("Shuffle")).assertDoesNotExist()
+        fun foot() = listOf(onNodeWithContentDescription(tr("Pause")), onNodeWithText(tr("Lyrics")), onNodeWithText(tr("Queue")), onNodeWithContentDescription("Where the song is".let(::tr))).map { it.fetchSemanticsNode().positionInRoot }
+        val at = foot(); toWords(); assertTrue(inSight(hasText("past the boats that sleep")) > 1); assertEquals(at, foot())
+        onNodeWithContentDescription(tr("Cover")).performClick(); wait(8); assertEquals(1, inSight(hasText("past the boats that sleep")))
+        onNodeWithText(tr("Queue")).performClick(); wait(8); assertEquals(at, foot()); onNodeWithText(tr("Next from {1}", "Harbour Songs")).assertIsDisplayed(); onNodeWithText(tr("Shuffle")).performClick(); onNodeWithText(tr("Repeat")).performClick(); waitForIdle(); assertTrue(s.music.player.queue.shuffled); assertEquals(Repeat.All, s.music.player.queue.repeat); picture(this, "music-queue-on-$lang")
+        onNodeWithText(tr("Queue")).performClick(); wait(8); assertEquals(1, inSight(hasText("past the boats that sleep")))
+        // The heart is on every page of it; the sleep timer's time stands between the two while it runs.
+        onNodeWithContentDescription(tr("Add to Liked songs")).performClick(); waitForIdle(); assertTrue(s.saved.music.likes(song(1))); runOnIdle { s.music.player.sleep(15) }; wait(); onNodeWithText(tr("{1} min", 15)).assertIsDisplayed()
+        toWords(); onNodeWithContentDescription(tr("Remove from Liked songs")).assertIsDisplayed()
     } }
+    /** A phone's drawn down closes onto the page beneath; not far enough, it stays. On the words, from its top, as they go up and down themselves. */
+    @Test fun drawnDown() = shot("music-drawn", "en", false, { nav -> MusicScreen(nav); if (LocalStore.current.music.player.open) NowPlayingScreen() }, touch = true) { s ->
+        fun draw(y: Float, by: Float, up: Boolean = true) { onRoot().performTouchInput { down(androidx.compose.ui.geometry.Offset(150.dp.toPx(), y.dp.toPx())); repeat(10) { moveBy(androidx.compose.ui.geometry.Offset(0f, by.dp.toPx() / 10), 30) }; if (up) { advanceEventTime(200); up() } } }
+        playing(s, true); wait(10); draw(300f, 90f); wait(8); assertTrue(s.music.player.open)
+        draw(300f, 330f, up = false); wait(2); picture(this, "music-drawn-half"); onRoot().performTouchInput { advanceEventTime(200); up() }; wait(8); assertTrue(!s.music.player.open); assertTrue(s.music.player.now != null)
+        runOnIdle { s.music.player.open = true }; wait(8); toWords(); draw(400f, 300f); wait(8); assertTrue(s.music.player.open, "The words were drawn, not the player"); draw(40f, 330f); wait(8); assertTrue(!s.music.player.open)
+    }
+    /** A real picture as the cover: from edge to edge where it is large enough, in a frame where it isn't; a long name; dark, light and with light graphics. */
+    @Test fun coverFills() { fun picture(px: Int) = File.createTempFile("cover$px", ".png").also { f -> val i = java.awt.image.BufferedImage(px, px, 1); val g = i.createGraphics(); g.paint = java.awt.GradientPaint(0f, 0f, java.awt.Color(0x33, 0x26, 0x5e), px * .4f, px.toFloat(), java.awt.Color(0xf0, 0xa2, 0x5a)); g.fillRect(0, 0, px, px); g.color = java.awt.Color(0xf3, 0xc3, 0x7a); g.fillOval(px * 6 / 10, px * 2 / 10, px * 3 / 10, px * 3 / 10); javax.imageio.ImageIO.write(i, "png", f); f.deleteOnExit() }.path
+        for ((name, px, room) in listOf(Triple("fills", 900, Room.Ink), Triple("framed", 120, Room.Ink), Triple("fills-light", 900, Room.Light))) { Ink.use(Prefs(room = room)); try { shot("music-cover-$name", "en", false, { NowPlayingScreen() }) { s ->
+            runOnIdle { s.music.player.open = true; s.music.player.play(listOf(song(3).copy(art = "file://" + picture(px)), song(1)), 0, from = MusicItem(MusicKind.Playlist, "x", "Evening drive", "fake")) }; wait(15); picture(this, "music-cover-$name-first"); toWords() } } finally { Ink.use(Prefs()) } } }
+    /** By whom pressed: their page, by the song's own id, else by their name at its source, else the person's own songs by them, else a search. */
+    @Test fun artistPressed() { val nav = arrayOfNulls<Nav>(1)
+        fun press(x: Song, then: ComposeUiTest.(Store) -> Unit) = shot("music-artist-pressed", "en", false, { n -> nav[0] = n; if (LocalStore.current.music.player.open) NowPlayingScreen() }) { s ->
+            runOnIdle { s.changeMusic { it.copy(lists = listOf(OwnPlaylist("p", "Mine", listOf(Song("m1", "One", "gone", "Ayu Lestari"), Song("m2", "Two", "gone", "Ayu Lestari"))))) }; s.music.player.open = true; s.music.player.play(listOf(x)) }; wait(); onNodeWithText(x.artist!!).performClick(); wait(10); assertTrue(!s.music.player.open); then(s) }
+        press(song(0)) { assertEquals("a0", (nav[0]!!.stack.last() as Screen.MusicOf).item.id) }
+        press(song(0).copy(artistId = null, artist = "nadia rahman feat. Wei Lun")) { assertEquals("a0", (nav[0]!!.stack.last() as Screen.MusicOf).item.id) }
+        press(song(0).copy(artistId = null, artist = "Ayu Lestari")) { assertEquals(OF_ARTIST + "ayulestari", (nav[0]!!.stack.last() as Screen.OwnMusic).id) }
+        press(song(0).copy(artistId = null, artist = "Nobody Here")) { s -> assertTrue(nav[0]!!.stack.isEmpty()); assertTrue(s.openMusic); assertEquals("Nobody Here", s.music.query.text.toString()); assertTrue(s.music.search.answers != null) }
+    }
     @Test fun wordsWide() { for (lang in listOf("en", "ta")) shot("music-words-wide-$lang", lang, true, { NowPlayingScreen() }) { s -> playing(s, true); wait(10); onNodeWithText(tr("Lyrics")).assertIsDisplayed(); onAllNodesWithText("past the boats that sleep").onFirst().assertExists() } }
     /** Dragged along by hand they stay, and Now singing goes back to the line sung. */
     @Test fun wordsByHand() = shot("music-words-hand", "en", false, { NowPlayingScreen() }) { s ->
-        playing(s, true); wait(10); onNodeWithText("Now singing").assertDoesNotExist()
+        playing(s, true); wait(10); toWords(); onNodeWithText("Now singing").assertDoesNotExist()
         onAllNodesWithText("the harbour holds its breath").onFirst().performTouchInput { swipeUp(startY = 0f, endY = -300f) }; wait()
         onNodeWithText("Now singing").performClick(); wait(); onNodeWithText("Now singing").assertDoesNotExist()
     }
     /** Moved in time: half a second at a press, kept with the song; Done puts the bar away. */
     @Test fun wordsMoved() = shot("music-words-moved", "en", false, { NowPlayingScreen() }) { s ->
-        playing(s, true); wait(10); onNodeWithText("Find lyrics").performClick(); wait(); picture(this, "music-find-en")
+        playing(s, true); wait(10); find(); picture(this, "music-find-en")
         onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText("Earlier or later")); onNodeWithText("Earlier or later").performClick(); wait()
         onNodeWithText("On time").assertIsDisplayed(); onNodeWithText("Later").performClick(); waitForIdle(); onNodeWithText("Later").performClick(); waitForIdle(); onNodeWithText("Earlier").performClick(); wait()
         onNodeWithText("0.5 s later").assertIsDisplayed(); assertEquals(500, s.saved.music.wordsFor(song(1))?.shift); picture(this, "music-words-moving")
@@ -228,7 +261,7 @@ class MusicLooksTest {
     }
     /** Pasted: shown at once, before those found; back to those. */
     @Test fun wordsPasted() { for (lang in listOf("en", "ta")) shot("music-words-pasted-$lang", lang, false, { NowPlayingScreen() }) { s ->
-        playing(s, true); wait(10); onNodeWithText(tr("Find lyrics")).performClick(); wait()
+        playing(s, true); wait(10); find()
         onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(tr("Write or paste your own"))); onNodeWithText(tr("Write or paste your own")).performClick(); wait(); picture(this, "music-paste-$lang")
         onAllNodes(hasSetTextAction()).onLast().performTextInput("Only mine"); wait(2); onNodeWithText(tr("Save")).performClick(); wait()
         onNodeWithText("Only mine").assertIsDisplayed(); assertEquals("Only mine", s.saved.music.wordsFor(song(1))?.text)
@@ -238,12 +271,21 @@ class MusicLooksTest {
     @Test fun bar() { for (lang in listOf("en", "ta", "ar")) shot("music-bar-$lang", lang, true, { nav -> MusicScreen(nav); if (!LocalStore.current.music.player.open) MusicBar(Modifier.align(Alignment.BottomCenter).padding(12.dp)) else NowPlayingScreen() }, mini = false) { s ->
         playing(s); wait(); assertEquals(1f, s.music.player.volume); onNodeWithContentDescription(tr("Mute")).performClick(); waitForIdle(); assertEquals(0f, s.music.player.volume)
         onNodeWithContentDescription(tr("Unmute")).performClick(); waitForIdle(); assertEquals(1f, s.music.player.volume); picture(this, "music-bar-music-$lang")
+        // Its line: the mouse on it says the time there, a click goes there. Its menu has the sleep timer.
+        val edge = onNode(SemanticsMatcher("where it is") { androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo in it.config && it.boundsInRoot.width > 400 }); edge.performMouseInput { moveTo(center) }; wait(3); picture(this, "music-bar-over-$lang")
+        edge.performMouseInput { click(center) }; waitForIdle(); assertTrue(s.music.player.positionMs > 0 || s.music.player.durationMs <= 0, "it didn't go there")
+        onAllNodesWithContentDescription(tr("More")).onLast().performClick(); waitForIdle(); assertTrue(NavHolder.nav!!.sheet != null); runOnIdle { NavHolder.nav!!.sheet = null }
         onNodeWithContentDescription(tr("Queue")).performClick(); wait(); assertTrue(s.music.player.open); onNodeWithText(tr("Clear queue")).assertIsDisplayed()
     } }
+    /** The bar's cross stops the music and puts it away; the last song is said on the page again. */
+    @Test fun barCloses() = shot("music-bar-closed", "en", true, { nav -> MusicScreen(nav); if (LocalStore.current.music.player.now != null) MusicBar(Modifier.align(Alignment.BottomCenter).padding(start = MUSIC_SIDE + 12.dp, end = 12.dp, bottom = 12.dp)) }, mini = false) { s ->
+        runOnIdle { s.music.shown = MusicStore.LIBRARY }; playing(s); wait(); onNodeWithText(tr("Pick up where you left off")).assertDoesNotExist(); picture(this, "music-bar-library")
+        onNodeWithContentDescription(tr("Stop")).performClick(); wait(); assertNull(s.music.player.now); onNodeWithContentDescription(tr("Stop")).assertDoesNotExist(); onNodeWithText(tr("Pick up where you left off")).assertExists()
+    }
     /** A station: its round cover, Live, no bar nor words; its queue a button. */
     @Test fun station() { for (wide in listOf(false, true)) shot("music-live-$wide", "en", wide, { NowPlayingScreen() }) { s ->
         runOnIdle { s.music.player.open = true; s.music.player.play(listOf(Song("r1", "Radio Lantern 98.7", "fake", "Singapore · AAC 64 kbps", live = true)), 0) }; wait()
-        onNodeWithText("Live").assertIsDisplayed(); onNodeWithText("Find lyrics").assertDoesNotExist(); onNodeWithText("Sleep timer").assertIsDisplayed()
+        onNodeWithText("Live").assertIsDisplayed(); onNodeWithText("Find lyrics").assertDoesNotExist(); if (wide) onNodeWithText("Sleep timer").assertIsDisplayed() else onNodeWithText("Lyrics").assertDoesNotExist()
         if (!wide) { onNodeWithText("Queue").performClick(); wait(); onNodeWithText("Nothing else in the queue").assertIsDisplayed(); onNodeWithText("Queue").performClick(); wait() }
     } }
     /** A touch on the small player opens Now playing. */
@@ -293,12 +335,12 @@ class MusicLooksTest {
         shot("music-queue-$lang", lang, false, { n -> nav = n; NavHolder.nav = n; NowPlayingScreen() }) { s ->
         playing(s, true); wait(); onNodeWithText(tr("Queue")).performClick(); wait()
         assertEquals(listOf("s1", "s2", "s3", "s4", "s5"), s.music.player.queue.songs.drop(1).map { it.id }); picture(this, "music-queue-$lang-first")
-        onAllNodesWithContentDescription(tr("More"))[1].performClick(); waitForIdle()
+        onAllNodesWithContentDescription(tr("Arrange"), useUnmergedTree = true).onFirst().performClick(); waitForIdle()
         runOnIdle { nav!!.sheet!!.actions.single { it.first == tr("Take out of the queue") }.second(); nav!!.sheet = null }; wait()
         assertEquals(listOf("s3", "s4", "s5"), s.music.player.queue.songs.drop(2).map { it.id })
         onAllNodesWithContentDescription(tr("Arrange"), useUnmergedTree = true).onFirst().performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(0f, 20f)); repeat(8) { moveBy(androidx.compose.ui.geometry.Offset(0f, 10f)) }; up() }; wait()
         s.music.player.queue.songs.drop(2).map { it.id }.let { assertEquals("s4", it.first()); assertEquals(setOf("s3", "s4", "s5"), it.toSet()) }; assertEquals("s1", s.music.player.now?.id)
-        onNodeWithText(tr("Save as playlist")).performClick(); waitForIdle(); assertEquals("Harbour Songs" to 5, s.saved.music.lists.first().let { it.name to it.songs.size })
+        onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText(tr("Save as playlist"))); onNodeWithText(tr("Save as playlist")).performClick(); waitForIdle(); assertEquals("Harbour Songs" to 5, s.saved.music.lists.first().let { it.name to it.songs.size })
         onNodeWithText(tr("Clear queue")).performScrollTo().performClick(); waitForIdle(); assertEquals(tr("Keep it"), nav!!.sheet!!.actions.first().first)
         runOnIdle { nav!!.sheet!!.actions.last().second(); nav!!.sheet = null }; wait(); assertEquals("s1", s.music.player.queue.songs.last().id); onNodeWithText(tr("Nothing else in the queue")).assertIsDisplayed()
     } } }
@@ -321,33 +363,32 @@ class MusicLooksTest {
         bar.performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionRight) }; waitForIdle(); bar.assertIsFocused()
     }
 
-    /** A phone's three, turned by a finger anywhere on them, the light in the bar following; in Arabic the other way. In the queue a song swiped is taken out, and the bar or the buttons turn. */
+    /** A phone's three, turned by a finger anywhere on them: the words, the cover it opens on, the queue; in Arabic the other way. In the queue a song swiped is taken out, and the rest of it turns. */
     @Test fun turned() { for (lang in listOf("en", "ar")) shot("music-turned-$lang", lang, false, { NowPlayingScreen() }, touch = true) { s ->
         playing(s, true); wait(10); val on = if (lang == "ar") -1f else 1f
         fun draw(y: Float, by: Float, up: Boolean = true) { onRoot().performTouchInput { down(androidx.compose.ui.geometry.Offset(if (by < 0) 330f.dp.toPx() else 60.dp.toPx(), y.dp.toPx())); repeat(10) { moveBy(androidx.compose.ui.geometry.Offset(by.dp.toPx() / 10, 0f)) }; if (up) up() } }
         var step = 0
-        fun shown(part: NowPart) { wait(8); step++; val wide = onRoot().fetchSemanticsNode().size.width; assertEquals(part == NowPart.Queue, onAllNodesWithText(tr("Clear queue")).fetchSemanticsNodes().any { it.positionInRoot.x >= 0 && it.positionInRoot.x < wide }, "step $step, $lang"); if (part != NowPart.Queue) assertEquals(part.name, s.saved.music.choices.views["Now"]) }
-        draw(400f, -150f * on, up = false); wait(2); picture(this, "music-turning-$lang"); assertTrue(onAllNodesWithText(tr("Now singing")).fetchSemanticsNodes().isEmpty(), "Turned, the words still follow the song"); onRoot().performTouchInput { up() }; shown(NowPart.Cover)
-        draw(400f, -200f * on); shown(NowPart.Queue)
+        fun shown(part: NowPart) { wait(8); step++; assertEquals(part == NowPart.Queue, inSight(hasText(tr("Shuffle"))) > 0, "queue, step $step, $lang"); assertEquals(part == NowPart.Cover, inSight(hasContentDescription(tr("Close"))) > 0, "cover, step $step, $lang") }
+        shown(NowPart.Cover); draw(300f, 150f * on, up = false); wait(2); picture(this, "music-turning-$lang"); onRoot().performTouchInput { up() }; shown(NowPart.Lyrics); assertTrue(onAllNodesWithText(tr("Now singing")).fetchSemanticsNodes().isEmpty(), "Turned, the words still follow the song")
+        draw(400f, 200f * on); shown(NowPart.Lyrics); draw(400f, -200f * on); shown(NowPart.Cover); draw(400f, -200f * on); shown(NowPart.Queue)
         // On a song of the queue: it is taken out, and the queue stays.
         val n = s.music.player.queue.songs.size; onNodeWithText("Kopi at Dawn").performTouchInput { swipe(center, center.copy(x = center.x - 900f), 200) }; wait(8)
-        assertEquals(n - 1, s.music.player.queue.songs.size); assertTrue(onAllNodesWithText(tr("Clear queue")).fetchSemanticsNodes().isNotEmpty())
-        // On the bar at the top it turns back; not far enough, it stays.
-        draw(80f, 40f * on); shown(NowPart.Queue); draw(80f, 200f * on, up = false); wait(2); picture(this, "music-turned-bar-$lang"); onRoot().performTouchInput { up() }; shown(NowPart.Cover); draw(400f, 200f * on); shown(NowPart.Lyrics); draw(400f, 200f * on); shown(NowPart.Lyrics)
-        onNodeWithText(tr("Queue")).performClick(); shown(NowPart.Queue)
+        assertEquals(n - 1, s.music.player.queue.songs.size); shown(NowPart.Queue)
+        // At its top it turns back; not far enough, it stays.
+        draw(30f, 40f * on); shown(NowPart.Queue); draw(30f, 200f * on); shown(NowPart.Cover)
     } }
-    /** The line under the cover fills the phone with the words; a touch brings what is around them, for four seconds; a line pressed then is played from; what it is left on is as before. */
+    /** The line under the cover fills the phone with the words; a touch brings what is around them, for four seconds; a line pressed then is played from. */
     @Test fun wordsWhole() { for (lang in listOf("en", "ta")) shot("music-whole-$lang", lang, false, { NowPlayingScreen() }) { s ->
-        playing(s, true); wait(10); onNodeWithText(tr("Cover")).performClick(); wait(8); onNodeWithContentDescription(tr("Lyrics")).performClick(); wait(12); picture(this, "music-whole-bare-$lang")
-        onNodeWithText(tr("Queue")).assertDoesNotExist(); onNodeWithContentDescription(tr("Pause")).assertDoesNotExist(); assertEquals("Cover", s.saved.music.choices.views["Now"])
+        playing(s, true); wait(10); onAllNodes(hasContentDescription(tr("Lyrics")) and hasAnyDescendant(hasText("past the boats that sleep")), useUnmergedTree = true).onFirst().performClick(); wait(12); picture(this, "music-whole-bare-$lang")
+        onNodeWithText(tr("Queue")).assertDoesNotExist(); onNodeWithContentDescription(tr("Pause")).assertDoesNotExist()
         onAllNodesWithText("past the boats that sleep").onFirst().performClick(); wait(8); picture(this, "music-whole-touched-$lang")
         onNodeWithContentDescription(tr("Pause")).assertIsDisplayed(); onNodeWithText(tr("Queue")).assertIsDisplayed()
         mainClock.advanceTimeBy(5_000); wait(8); onNodeWithContentDescription(tr("Pause")).assertDoesNotExist()
-        onAllNodesWithText("past the boats that sleep").onFirst().performClick(); wait(8); onNodeWithText(tr("Cover")).performClick(); wait(8); onNodeWithText(tr("Sleep timer")).assertIsDisplayed()
+        onAllNodesWithText("past the boats that sleep").onFirst().performClick(); wait(8); onNodeWithContentDescription(tr("Cover")).performClick(); wait(8); onNodeWithContentDescription(tr("Close")).assertIsDisplayed()
     } }
     /** Words that follow the song, or the words alone; a file looked at before it is used. */
     @Test fun wordsFromAFile() { for (lang in listOf("en", "ta", "zh", "ar")) shot("music-words-file-$lang", lang, false, { NowPlayingScreen() }) { s ->
-        playing(s, true); wait(10); onNodeWithText(tr("Find lyrics")).performClick(); wait(); picture(this, "music-find-$lang")
+        playing(s, true); wait(10); find(); picture(this, "music-find-$lang")
         onNodeWithText("Rain on Tin Roofs (Live)").assertExists(); onNodeWithText(tr("Words only")).performClick(); wait(); onNodeWithText("Rain on Tin Roofs (Live)").assertDoesNotExist(); onNodeWithText(tr("Follow the song")).performClick(); wait(); onNodeWithText("Rain on Tin Roofs (Live)").assertExists()
         onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(tr("Open a file"))); onNodeWithText(tr("Open a file")).performClick(); wait(10); picture(this, "music-file-$lang")
         onNodeWithText("After the Rain.lrc").assertIsDisplayed(); onNodeWithText(tr("{1} lines", 3) + " · " + tr("follows the song")).assertIsDisplayed()

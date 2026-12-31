@@ -23,6 +23,8 @@ class ReaderLooksTest {
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     /** The platform of the reader [shot] shows. */
     private lateinit var shown: Fake
+    /** Its store. */
+    private lateinit var store: Store
     private class Fake(real: Platform) : Platform by real {
         /** The words read off any page, where it is translated; never done reading where [stuck]. */
         var words: List<PageWords>? = null; var stuck = false
@@ -66,7 +68,7 @@ class ReaderLooksTest {
     private fun shot(name: String, kind: String, reading: Reading, chapters: Int = 1, lang: String = "en", phone: Boolean = false, look: (ReaderLook) -> ReaderLook = { it },
                      words: List<PageWords>? = null, stuck: Boolean = false, lateOne: String? = null, light: Boolean = true, more: ComposeUiTest.(Nav) -> Unit = {}) = runComposeUiTest {
         val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)).also { it.words = words; it.stuck = stuck; it.lateOne = lateOne; shown = it }
-        val store = Store(fake, scope); val nav = Nav()
+        val store = Store(fake, scope).also { this@ReaderLooksTest.store = it }; val nav = Nav()
         runBlocking {
             Lang.use(lang)
             store.start().join()
@@ -86,6 +88,21 @@ class ReaderLooksTest {
         runBlocking { Lang.use("en") }
     }
 
+    /** A chapter only looked at (Lims, Discord): nothing kept as it is read, turned on from or closed; its pill, under the bar, keeps the place from there. */
+    @Test fun previewed() { for (phone in listOf(true, false)) for (lang in if (phone) listOf("en", "ta", "ar") else listOf("en")) runComposeUiTest {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope); val nav = Nav(); var open by mutableStateOf(true)
+        val t = Title("Damn Reincarnation", "/s", "asura/Asura Scans", type = "Manga"); val all = (1..3).map { Episode("Chapter $it", null, it, """{"url":"m","n":$it}""", null, null, null) }
+        runBlocking { store.start().join(); store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join(); Lang.use(lang) }
+        val r = Screen.Read(t, all, 0, 0).also { it.preview = true }
+        fun rest() { waitUntil(timeoutMillis = 20_000) { onAllNodesWithContentDescription(tr("Scroll by itself")).fetchSemanticsNodes().isNotEmpty() }; repeat(12) { Thread.sleep(100); waitForIdle() } }
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides !phone) { Box(Modifier.size(if (phone) 390.dp else 1440.dp, if (phone) 760.dp else 900.dp).background(Ink.base)) { if (open) ReaderScreen(r, nav) } } }
+        rest(); onNodeWithTag("previewing").assertExists(); snap("reader-preview-${if (phone) "phone" else "wide"}-$lang"); assertEquals(null, store.progress(t))
+        runOnIdle { r.index = 1 }; rest(); assertEquals(null, store.progress(t)); assertTrue(store.marks(t).isEmpty())
+        onNodeWithTag("previewing").performClick(); waitForIdle(); val keep = nav.sheet!!.actions.last(); assertEquals(tr("Keep my place here"), keep.first)
+        runOnIdle { nav.sheet = null; keep.second() }; waitForIdle(); assertEquals(all[1].data, store.progress(t)!!.data); assertTrue(onAllNodesWithTag("previewing").fetchSemanticsNodes().isEmpty())
+        // On from there it is kept as ever.
+        runOnIdle { r.index = 2 }; rest(); assertEquals(all[2].data, store.progress(t)!!.data); runOnIdle { open = false }; waitForIdle(); runBlocking { Lang.use("en") }
+    } }
     /** A chapter open in a private space that locks under it (the app put away, or closed as it was: Neko Daioh, Discord) isn't in the profile's Keep watching, neither as its page is kept nor as it closes. */
     @Test fun spaceLocksUnderAChapter() = runComposeUiTest {
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope); val nav = Nav()
@@ -204,6 +221,34 @@ class ReaderLooksTest {
                 onNodeWithTag("page-bar").assertExists()
             }
     }
+    /** How pages turn is chosen (genome, Discord): slid, the next is seen coming after a tap; with None it is there. A finger's drag turns either, one page and two side by side. */
+    @Test fun pagesTurnAsChosen() { for (turn in listOf(PageTurn.Slide, PageTurn.None)) for ((name, way, phone) in listOf(Triple("phone", Reading.Pages, true), Triple("right", Reading.Right, true), Triple("wide", Reading.Pages, false)))
+        shot("reader-turn-$turn-$name", "m", way, phone = phone, light = false, look = { it.copy(turn = turn, ground = PageGround.White) }) {
+            val root = onAllNodes(isRoot()).onFirst(); val on = if (way == Reading.Right) .08f else .92f
+            // Two side by side: the first alone, then the second and third.
+            val then = if (phone) 2 else 3
+            fun at(n: Int) = onAllNodesWithText("$n / 4").fetchSemanticsNodes().isNotEmpty() || onAllNodesWithText("Page $n of 4").fetchSemanticsNodes().isNotEmpty()
+            root.performTouchInput { click(center) }; mainClock.advanceTimeBy(400); idle(); assertTrue(at(1))
+            // A tap waits 0.3 s to know it isn't the first of two (a zoom).
+            val drawn = turning(300) { root.performTouchInput { click(androidx.compose.ui.geometry.Offset(width * on, height * .5f)) } }
+            if (turn == PageTurn.None) assertTrue(drawn <= 3, "$name: there at once, drawn $drawn ways") else assertTrue(drawn > 4, "$name: slid, drawn $drawn ways")
+            idle(); assertTrue(at(then), "$turn $name")
+            // Back by a finger: the pages move with it, and let go it is the one before.
+            root.performTouchInput { down(androidx.compose.ui.geometry.Offset(width * (1 - on), height * .5f)); repeat(14) { moveBy(androidx.compose.ui.geometry.Offset(width * (if (on > .5f) .05f else -.05f), 0f)) } }; idle()
+            snap("reader-turn-$turn-$name-held"); root.performTouchInput { up() }; idle(); assertTrue(at(1), "$turn $name back")
+        }
+    }
+    /** Page turn under Reader settings: Curl where it can be, only Slide and None where graphics are light, where it already slides. */
+    @Test fun pageTurnChosen() { for ((lang, phone) in listOf("en" to true, "ta" to true, "zh" to true, "en" to false)) for (light in listOf(false, true)) shot("reader-turn-choice-$lang-$phone-$light", "m", Reading.Right, lang = lang, phone = phone, light = false, look = { it.copy(fit = PageFit.Whole) }) {
+        if (light) { store.setPrefs { it.copy(graphics = Graphics.Light) }; idle() }
+        onNodeWithContentDescription(tr("Reader settings")).performClick(); idle()
+        onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(tr("Page turn"))); idle()
+        snap("reader-turn-choice-$lang-$phone-$light-open")
+        assertEquals(if (light) 0 else 1, onAllNodesWithText(tr("Curl")).fetchSemanticsNodes().size)
+        // Slide is what it does there already: nothing is changed for the other devices.
+        if (light) { onNodeWithText(tr("Slide"), useUnmergedTree = true).performTouchInput { click(center) }; idle(); assertEquals(PageTurn.Curl, store.prefs.reader.turn) }
+        onAllNodesWithText(tr("None"), useUnmergedTree = true).onFirst().performTouchInput { click(center) }; idle(); assertEquals(PageTurn.None, store.prefs.reader.turn); assertEquals(PageTurn.Curl, store.prefs.ambience.turn)
+    } }
     /** Held along the bar, a page is seen before it is gone to (Lims, Discord): its picture and its number, one far ahead fetched for it, a webtoon's slice too; let go, it is gone to and the card is away. */
     @Test fun barPreview() { for ((name, kind, way) in listOf(Triple("pages", "m", Reading.Pages), Triple("right", "m", Reading.Right), Triple("strip", "w", Reading.Strip))) for (phone in listOf(true, false)) shot("reader-bar-preview-$name-$phone", kind, way, phone = phone) {
         val bar = onNodeWithTag("page-bar"); val to = if (way == Reading.Right) .34f else .66f
@@ -311,9 +356,9 @@ class ReaderLooksTest {
     @Test fun settingsOnAPhone() { for (lang in listOf("en", "ta", "zh")) shot("reader-settings-$lang", "m", Reading.Right, lang = lang, phone = true) {
         onNodeWithContentDescription(tr("Reader settings")).performClick(); idle()
         // The title's own way is the one set; where the ways are side by side (a short language), Automatic is there too, unlit.
-        onNodeWithText(tr("Crop borders")).assertExists(); onNodeWithText(tr("Right to left")).assertExists()
+        onNodeWithText(tr("Page turn")).assertExists(); onNodeWithText(tr("Right to left")).assertExists()
         snap("reader-settings-$lang-top")
-        onNodeWithText(tr("Crop borders")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 900f) }; idle()
+        onNodeWithText(tr("Page turn")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 900f) }; idle()
         onNodeWithText(tr("Keep the screen on")).assertExists()
     } }
     /** A wide window's settings at its side; a title's way set back to as its kind is read. */
@@ -351,9 +396,9 @@ class ReaderLooksTest {
         runBlocking { store.start().join(); Lang.use(lang) }
         setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides false) { Box(Modifier.size(390.dp, 760.dp).background(Ink.base)) { SettingPage(Part.Manga, nav) } } }
         idle()
-        onNodeWithText(tr("Crop borders")).assertExists(); onNodeWithText(tr("Scroll by itself")).assertDoesNotExist()
+        onNodeWithText(tr("Page turn")).assertExists(); onNodeWithText(tr("Scroll by itself")).assertDoesNotExist()
         snap("reader-settings-page-$lang-top")
-        onNodeWithText(tr("Crop borders")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 1100f) }; idle()
+        onNodeWithText(tr("Page turn")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 1100f) }; idle()
         onNodeWithText(tr("Speed of scrolling by itself")).assertExists(); onNodeWithText(tr("Tap zones")).assertExists(); onNodeWithText(TapZones.Ends.label).assertExists()
         snap("reader-settings-page-$lang")
         runBlocking { Lang.use("en") }
@@ -399,6 +444,28 @@ class ReaderLooksTest {
         }
         shot("reader-all-in-sight", "f", Reading.Strip, phone = true) { onNodeWithText("Page 2 of 2").assertExists() }
     } }
+    /** Straight on into the next chapter (Silent Monarch, Discord): its pages follow in the same strip, the first is read, the place is the second's; off, the strip ends as it did. */
+    @Test fun flowsIntoTheNext() { if (System.getenv("MANGA_PAGES") == null) {
+        for ((lang, on) in listOf("en" to true, "ta" to true, "en" to false)) shot("reader-flow-$lang-$on", "e", Reading.Strip, chapters = 2, lang = lang, phone = true, look = { it.copy(flow = on) }) {
+            fun at() = onNode(hasScrollToIndexAction()).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+            val t = store.saved.history.single().title; val one = """{"url":"e"}"""; val two = """{"url":"e","n":2}"""
+            assertEquals(one, store.progress(t)!!.data)
+            var said = false; var there = false
+            repeat(if (on) 22 else 12) { i -> onAllNodes(isRoot()).onFirst().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionDown) }; repeat(4) { Thread.sleep(100); waitForIdle() }
+                // Where it came to it stays, as the place goes from one chapter to the other too; and it never goes back to the first.
+                val now = at(); repeat(3) { Thread.sleep(80); waitForIdle() }; assertEquals(now, at(), "the strip jumped, press $i")
+                val inTwo = store.progress(t)!!.data == two; assertTrue(inTwo || !there, "back in the first chapter, press $i"); there = inTwo
+                if (on && !said && onAllNodesWithText("Chapter 2").fetchSemanticsNodes().isNotEmpty()) { said = true; snap("reader-flow-join-$lang") } }
+            assertEquals(1f, store.marks(t)[Episode("Chapter 1", null, 1, one, null, null, null).id])
+            if (on) { assertTrue(said); assertEquals(two, store.progress(t)!!.data); onNodeWithText("4 / 4").assertExists(); assertEquals(1f, store.marks(t)[Episode("Chapter 2", null, 2, two, null, null, null).id], "the second is read too") } else { assertEquals(one, store.progress(t)!!.data); onNodeWithText("End of the chapter").assertExists() }
+        }
+    } }
+    /** Where chapters begin in one strip, and which one its middle is in. */
+    @Test fun stripOfChapters() {
+        assertEquals(listOf(0, 5, 9), stripStarts(listOf(4, 3, 2))); assertEquals(listOf(0), stripStarts(listOf(7)))
+        val starts = stripStarts(listOf(4, 3)); fun of(vararg at: Int) = at.mapIndexed { i, x -> StripItem(x, i * 100, 100) }
+        assertEquals(0, stripChapter(of(2, 3, 4), 250, starts)); assertEquals(1, stripChapter(of(3, 4, 5), 250, starts)); assertEquals(0, stripChapter(emptyList(), 100, starts))
+    }
     /** Scrolling by itself starts and stops from the bar, and a finger resting on the strip holds it until it is lifted (Lims, Discord). */
     @Test fun scrollsByItself() = shot("reader-scrolls-by-itself", "w", Reading.Strip, phone = true) {
         fun down() = onNode(hasScrollToIndexAction()).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()

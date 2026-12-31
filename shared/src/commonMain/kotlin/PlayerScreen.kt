@@ -153,7 +153,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
     fun titleOf(i: Int) = feed?.takeIf { !it.inside }?.titleAt(i) ?: s.title
     suspend fun streamsOf(t: Title, data: String) = feed?.streamsFor(t, data) ?: store.streams(t, data)
     /** In Keep watching, and told to the trackers: not a title of the feed only swiped past ([Feed.keeps]). */
-    fun keeps() = feed?.keeps(s.title) ?: true
+    fun keeps() = !s.preview && (feed?.keeps(s.title) ?: true)
     /** Swipe's controls hidden, it stays so from title to title. On a phone or tablet only its buttons are (Back, the line of time and the bar stay, a tap pauses): its Hide beside the bar brings them back. Else the video alone, until a tap (or a key) brings them back; so there too where the person has everything hidden, and that tap pauses as well ([PlayerVars.alone]). */
     var bare by v::bare
     /** A remote's focus in Swipe's buttons (Left from the video takes it there): its arrows move it among them, Back gives it back to the video. */
@@ -545,8 +545,8 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
             // The link it last played with plays at once; the source's own are asked for meanwhile, to choose from and to go on to.
             val last = if (given == null && refresh == 0 && otherApp == null) store.lastLinkToPlay(s.title, episode.data) else null
             // A pack that holds this episode played the one before: the same torrent goes on with it. The source's own are asked
-            // for meanwhile, to go on to if it doesn't play; one the person picked, or the link this episode last played with, wins.
-            val packed = if (given == null && last == null && refresh == 0 && otherApp == null) held?.let { (st, l) -> samePack(st, l, episode.season, episode.number) } else null
+            // for meanwhile, to go on to if it doesn't play; one the person picked, the link this episode last played with, or a download of it wins.
+            val packed = if (given == null && last == null && refresh == 0 && otherApp == null && store.downloads.local(s.title, episode.data) == null) held?.let { (st, l) -> samePack(st, l, episode.season, episode.number) } else null
             if (packed != null) {
                 fromLast = true; streams = Streams(listOf(packed), emptyList())
                 start(streams!!, Attempt(0, prefs.software), begin)
@@ -595,7 +595,8 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
             fromLast = false
             val before = if (given != null || refresh > 0) null else playedBefore ?: store.keptPick(s.title)?.stream()
             // It played from another of the person's sources: that one is asked for this episode too, beside its own, and goes first.
-            val from = if (before == null) null else store.pickedFrom(s.title)?.takeIf { lookAround }
+            // Not where it is downloaded: the file was kept waiting for that source, 22 s at most, and its stream then played before it (YUMENOVA, Discord).
+            val from = if (before == null || store.downloads.local(s.title, episode.data) != null) null else store.pickedFrom(s.title)?.takeIf { lookAround }
             val there = from?.let { f -> val e = episode; scope.async { try { store.stillFrom(s.title, details, e, film, f) } catch (x: CancellationException) { throw x } catch (_: Throwable) { null } } }
             val own = given?.first ?: if (there == null) streamsOf(s.title, episode.data)
                 else try { streamsOf(s.title, episode.data) } catch (x: CancellationException) { there.cancel(); throw x } catch (_: Throwable) { Streams(emptyList(), emptyList()) }
@@ -608,7 +609,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
                 .let { l -> val i = if (before != null) sameAs(l, before) else if (given != null || refresh > 0 || theirs.isNotEmpty()) -1 else store.usualFor(s.title, l, RaceFor(most, weak, wanted, sound, mine, store.worked::hostRecord)); if (i > 0) listOf(l[i]) + l.filterIndexed { j, _ -> j != i } else l }
             val got = if (afar == null) own else own.copy(subtitles = (afar.subtitles + own.subtitles).distinctBy { it.url })
             val sameFirst = before != null && list.isNotEmpty() && sameAs(list.take(1), before) == 0; v.keptOne = sameFirst
-            if (list.isEmpty()) { streams = got; if (lookElsewhere()) streams?.let { playOrHold(it, 0, begin) } else error = store.onlyTorrents(episode.data) ?: store.scrapersWhy(episode.data) ?: tr("No streams found, here or in your other sources.") }
+            if (list.isEmpty()) { streams = got; if (lookElsewhere()) streams?.let { playOrHold(it, 0, begin) } else error = store.onlyTorrents(episode.data) ?: store.onlyTubes(episode.data) ?: store.scrapersWhy(episode.data) ?: tr("No streams found, here or in your other sources.") }
             else {
                 // Where its own server says it was left, in another of its apps, unless it was watched here.
                 val at = if (carried >= 0) carried else if (refresh > 0) lastAt else if (episode.data == s.opening && s.startMs > 0) s.startMs else if (got.resumeMs > 0 && store.progress(s.title)?.data != episode.data) got.resumeMs else if (episode.data == s.opening) s.startMs else 0
@@ -974,7 +975,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
         feed?.inside != false && s.index + 1 < s.episodes.size && !noNext && store.remoteHost.next == null && !store.party.followsOnly && store.prefs.autoNext && player.showing && !player.live && player.durationMs > 120_000 && player.durationMs - player.positionMs in 1..20_000 &&
             !(store.platform.hasTouch && player.shape == Way.Tall)
     } }
-    fun finish() { store.watchedIn(s, s.episodes[s.index], player.durationMs, player.durationMs); val gone = s.episodes[s.index].data; val after = s.episodes.drop(s.index + 1); go(nextAt()); store.downloads.watched(s.title, gone, after) }
+    fun finish() { store.watchedIn(s, s.episodes[s.index], player.durationMs, player.durationMs); val gone = s.episodes[s.index].data; val after = s.episodes.drop(s.index + 1); go(nextAt()); if (!s.preview) store.downloads.watched(s.title, gone, after) }
     // The next episode's links found ahead, Autoplay on or off (issue 31: Next pressed in the credits waited for them): from its last tenth,
     // its last minute to its last two and a half (links are kept 3 minutes, Store.streams), and played with the same stream (Store.picked).
     val nearEnd by remember { derivedStateOf { player.showing && player.durationMs > 120_000 && player.durationMs - player.positionMs < (player.durationMs / 10).coerceIn(60_000, 150_000) } }
@@ -1005,7 +1006,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
         }
         // The last of a title gone into: back to the feed, on to its next title. One not from Swipe closes the player, as any title does, below.
         if (it && f != null && f.inside && !f.solo && s.index + 1 >= s.episodes.size && !store.party.followsOnly) { store.watchedIn(s, s.episodes[s.index], player.durationMs, player.durationMs); if (store.prefs.autoNext) leaveInside(onward = true); return@collect }
-        if (it && store.party.followsOnly) store.watchedIn(s, s.episodes[s.index], player.durationMs, player.durationMs) else if (it) { store.watchedIn(s, s.episodes[s.index], player.durationMs, player.durationMs); store.downloads.watched(s.title, s.episodes[s.index].data, s.episodes.drop(s.index + 1)); if (s.index + 1 < s.episodes.size && store.prefs.autoNext && !noNext) { if (store.platform.playsUnseen) { if (player.shape != Way.Tall && feed == null) still.playedOn(); playOnUnseen(nextAt()) } else if (store.platform.hasTouch && (player.shape == Way.Tall || feed != null)) slideOn++ else { still.playedOn(); go(nextAt()) } } else nav.pop() } } }
+        if (it && store.party.followsOnly) store.watchedIn(s, s.episodes[s.index], player.durationMs, player.durationMs) else if (it) { store.watchedIn(s, s.episodes[s.index], player.durationMs, player.durationMs); if (!s.preview) store.downloads.watched(s.title, s.episodes[s.index].data, s.episodes.drop(s.index + 1)); if (s.index + 1 < s.episodes.size && store.prefs.autoNext && !noNext) { if (store.platform.playsUnseen) { if (player.shape != Way.Tall && feed == null) still.playedOn(); playOnUnseen(nextAt()) } else if (store.platform.hasTouch && (player.shape == Way.Tall || feed != null)) slideOn++ else { still.playedOn(); go(nextAt()) } } else nav.pop() } } }
     // In Keep watching once it has loaded: one that won't play never is. Until then the time is the last video's.
     LaunchedEffect(player) { snapshotFlow { player.showing to player.local }.collect { (on, _) -> if (on) { if (trying?.back != attempt) { proving = trying; trying = null }; if (switched?.back != attempt) switched = null; quietly = null; error = null; waitingLate = null; val e = s.episodes[s.index]; loaded = e.id; if (keeps()) store.openedIn(s, e); streams?.let { l -> (player.castStream ?: l.links.getOrNull(attempt.stream))?.takeIf { it.url != lent }?.let { playedLast = it; if (!s.unkept) { store.pickedFor(s.title, it, origin[it.url], picked); store.playedWith(s.title, e.data, it, l.subtitles) }; judge(it, true); store.streamPlayed(it, s.title.type ?: details?.title?.type); origin.remove(it.url)?.let { from -> v.cameFrom = it.url to from; store.worked.played(from, kindOf(s.title.type ?: details?.title?.type)) } } } } } }
     }
@@ -1013,7 +1014,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
     // Time spent watching, for the profile's page: added a minute at a time, and what is left of it on leaving.
     val seen = remember { longArrayOf(0) }
     Own {
-    LaunchedEffect(Unit) { while (true) { delay(10_000); if (player.playing) { seen[0] += 10_000; if (seen[0] >= 60_000 && store.isHere(s.whose)) { store.addWatched(seen[0], s.title); seen[0] = 0 } } } }
+    LaunchedEffect(Unit) { while (true) { delay(10_000); if (player.playing && !s.preview) { seen[0] += 10_000; if (seen[0] >= 60_000 && store.isHere(s.whose)) { store.addWatched(seen[0], s.title); seen[0] = 0 } } } }
     DisposableEffect(Unit) { onDispose { if (store.isHere(s.whose)) store.addWatched(seen[0], s.title); seen[0] = 0 } }
     // While it is open, places go up every quarter of an hour, and at once on leaving (Sync.PLAYING_EVERY).
     DisposableEffect(Unit) { store.sync.playing++; onDispose { store.sync.playing-- } }
@@ -1267,9 +1268,8 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
     }
 
     // In a private space that says so: paused once another window is chosen (Alt+Tab, ⌘Tab) or the app is put away; not when it floats.
-    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     Own {
-    LaunchedEffect(focused) { if (!focused && !away && !store.platform.floating && store.pausesAway && player.going) player.pause() }
+    OnLeft(store) { if (!away && !store.platform.floating && store.pausesAway && player.going) player.pause() }
 
     // A step goes exactly that far: to the nearest picture that shows at once, where those are far apart, +10 s came back to where it was.
     Own { LaunchedEffect(aim) { if (aim >= 0) { delay(350); player.seekExactly(aim); party.seekBegan(aim / 1000.0); aim = -1 } } }
@@ -1481,12 +1481,10 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
     // The rating a moment as each episode starts; not where it came too late for its start.
     var ratedFor by v::ratedFor
     var ratingUp by v::ratingUp
-    // The episode whose rating has had its moment: the controls and the paused screen show its pill from then on.
+    // The episode whose rating has had its moment: the paused screen says it from then on.
     var shownFor by v::shownFor
     // Where the controls' title at the top ends (its logo, its facts, a phone's keys under it), in the window: the rating as it starts goes below it while they show. 0 with none.
     var barFoot by v::barFoot
-    // Where the controls have their rating pill, in the window, while they show it; null with none.
-    var adviceSlot by v::adviceSlot
     // Where the controls' title starts across, while they show at the top: the rating alone goes below it, in line with it.
     var titleAt by v::titleAt
     var showingAt by v::showingAt
@@ -1499,7 +1497,6 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
         kotlinx.coroutines.withTimeoutOrNull(showingAt + 20_000 - store.platform.now()) { snapshotFlow { rated.first != null || !advice.isNullOrEmpty() }.first { it } } ?: return@LaunchedEffect
         if (prefs.startAdvice && advice == null) kotlinx.coroutines.withTimeoutOrNull(6000) { snapshotFlow { advice }.first { it != null } }
         ratedFor = episode.data
-        // The controls' own pill only from this moment: shown before it, it hid as the one as it starts came and showed again (the owner: it blinked).
         val now = episode.data
         try { delay(800); shownFor = now; ratingUp = true; delay(5500) } finally { shownFor = now; ratingUp = false }
     }
@@ -1912,15 +1909,13 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
             onParty = { nav.partyPlay = null; nav.party = it }, onFloat = { controls = false; store.platform.float() },
             onMinimise = if (store.platform.isTv) null else { { if (desk && store.platform.full && !store.prefs.fullScreen) store.platform.toggleFull(); nav.shrink(s) } }, onRotate = { held = true; way = if (way == Way.Wide) Way.Tall else Way.Wide; touched++ }, onLock = { locked = true; touched++ }, desk = desk, statsOn = showStats, onStats = toggleStats, onQuick = { quick = it }, onFit = fitNext, episodes = s.episodes.size > 1, onCast = castButton, casting = player.casting, waiting = waitingAWhile,
             marks = kept.map { it.second.ms }, marked = keptNear != null, onMark = if (canMark) ::mark else v.stub(v.isEarly(player) && store.space == null && s.title.canBeMarked), logo = rated.second, onTop = { barFoot = it }, onTitleAt = { titleAt = it },
-            facts = BarFacts(s.title.year ?: details?.title?.year, details?.tags?.firstOrNull()?.let { tr(it) }, rated.first, emptyList(), details?.minutes,
-                held = shownFor != episode.data || (ratingUp && prefs.startAdvice)), onSlot = { adviceSlot = it },
+            facts = BarFacts(s.title.year ?: details?.title?.year, details?.tags?.firstOrNull()?.let { tr(it) }, rated.first, details?.minutes),
         ) { panel = it; lastPanel = it; openedFrom = it }
         else if (feed == null && !store.platform.hasTouch && !desk && (player.showing && (controls || menu || error != null) || v.isEarly(player)) && panel != Panel.Effects) Controls(
             s.title, episode, player, { if (aim >= 0) aim else player.positionMs }, skips, s.index > 0, hasNext, bar, { if (it) inBar = true }, aim = aim, onSend = castButton, onSeek = { aim = -1; seek(it); touched++ }, onToggle = { toggle(); touched++ }, onTurn = { if (mine()) go(if (it == 1) nextAt() else s.index + it) }, onParty = { nav.partyPlay = null; nav.party = it },
             statsOn = showStats, onStats = toggleStats, episodes = s.episodes.size > 1, onFit = fitNext, waiting = waitingAWhile,
             marks = kept.map { it.second.ms }, marked = keptNear != null, onMark = if (canMark) ::mark else v.stub(v.isEarly(player) && store.space == null && s.title.canBeMarked), logo = rated.second,
-            facts = BarFacts(s.title.year ?: details?.title?.year, details?.tags?.firstOrNull()?.let { tr(it) }, rated.first, emptyList(), details?.minutes,
-                held = shownFor != episode.data || (ratingUp && prefs.startAdvice)), onSlot = { adviceSlot = it },
+            facts = BarFacts(s.title.year ?: details?.title?.year, details?.tags?.firstOrNull()?.let { tr(it) }, rated.first, details?.minutes),
         ) { panel = it; lastPanel = it; openedFrom = it }
         }
         if ((glancing || slide.on) && feed == null && !controls && !menu && !locked && !small && !resting && player.showing && error == null) SeekGlance(player, { if (slide.on) slide.to else if (aim >= 0) aim else player.positionMs }, skips, slide, if (remote) aim else -1, if (slide.on) 0 else leapt) { insideLines.isNotEmpty() }
@@ -1946,7 +1941,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
         if ((store.platform.hasTouch || desk) && (opening || error != null) && !menu && !small && !v.isEarly(player)) Box(Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 12.dp).pressable(25.dp) { nav.pop() }.background(Color(0x80101216), RoundedCornerShape(25.dp)).size(50.dp), Alignment.Center) { Icon(PlayerIcons.back, 24.dp, Color.White) }
         if (showStats && !small && !opening && error == null && !menu) StatsCard(v.stats, torrentStats, player.buffering, statsSmall, locked) { if (!desk) controls = false }
         // Its rating as it starts, gliding under the controls' title while they are up ([RatingMark]).
-        RatingMark(ratingUp && !small && error == null, ratingUp, rated.first, advice.orEmpty(), prefs.startAdvice, adviceSlot, barFoot, titleAt)
+        RatingMark(ratingUp && !small && error == null, ratingUp, rated.first, advice.orEmpty(), prefs.startAdvice, barFoot, titleAt)
         // Held for 2x: a small, see-through pill at the very top, the accent's fast-forward sign beside it, out of the picture's way (Luffy, Discord).
         if (fast) Row(Modifier.align(Alignment.TopCenter).padding(top = store.platform.topBar).safeDrawingPadding().padding(top = 12.dp).background(Color(0x99000000), RoundedCornerShape(50)).padding(start = 12.dp, end = 14.dp, top = 6.dp, bottom = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             Icon(Icons.ahead, 16.dp, Ink.pandan); Txt("2x", type.label.copy(color = Color.White))
@@ -1964,7 +1959,8 @@ fun PlayerScreen(s: Screen.Play, nav: Nav, /** Made small inside the app ([Playe
             else if (x != null) Row(lift.pressable(24.dp) { take(x) }.background(Ink.ivory, RoundedCornerShape(24.dp)).height(46.dp).padding(horizontal = 20.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
                 val on = x.kind == SkipKind.Credits && hasNext
                 Icon(if (on) Icons.next else Icons.ahead, 18.dp, Ink.base); Txt(if (on) tr("Next") else x.kind.label, type.label.copy(color = Ink.base))
-            } else if (s.places != null) NextSourcePill(s, nav, player, controls, lift, root)
+            } else if (s.places != null && !s.preview) NextSourcePill(s, nav, player, controls, lift, root)
+            if (s.preview) PreviewPill(s, nav, player, controls || feed != null, barFoot, root)
             // Marking skip times: its start, then its end, pressed on the video as it plays; then the panel to send it. × stops.
             s.marked?.takeIf { it.episode == episode.data && store.prefs.sendSkips }?.let { m ->
                 Row(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 40.dp, bottom = if (store.platform.hasTouch || desk) (if (controls) 104.dp else 40.dp) else if (controls) 190.dp else 56.dp)
@@ -2121,7 +2117,7 @@ private fun UpNext(e: Episode, player: Player, held: Boolean, onUnheld: () -> Un
 
 /**
  * Paused a while: what is playing, on a shade from the left. A show's logo where it has one, else its name; the episode and what happens in it;
- * its rating pill (as it starts and in the controls); how much is left; and the key that carries on, where there is one ([hint]).
+ * its rating and what is in it (as it starts); how much is left; and the key that carries on, where there is one ([hint]).
  */
 @Composable
 internal fun Resting(t: Title, e: Episode, d: Details?, rated: Pair<String?, String?>, look: EpisodeLook?, film: Boolean, advice: List<Pair<String, Int>>, atMs: Long, lengthMs: Long, hint: String?) {
@@ -2135,7 +2131,7 @@ internal fun Resting(t: Title, e: Episode, d: Details?, rated: Pair<String?, Str
             if (!noLogo) coil3.compose.AsyncImage(logo, t.name, Modifier.padding(top = 16.dp).height(if (wide) 88.dp else 60.dp).widthIn(max = if (wide) 380.dp else 260.dp),
                 alignment = Alignment.CenterStart, contentScale = androidx.compose.ui.layout.ContentScale.Fit, onError = { noLogo = true })
             else Txt(t.name, (if (wide) type.hero else type.title).copy(color = Color.White, shadow = dark), Modifier.padding(top = 12.dp), 2)
-            // As the controls say it: its year, its length, what it is; the rating in its box where there is no pill to carry it.
+            // As the controls say it: its year, its length, what it is; the rating in its box where no list of what is in it carries it.
             if (film) Row(Modifier.padding(top = 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 val f = d?.title ?: t
                 rated.first?.takeIf { advice.isEmpty() }?.let { Txt(it, type.small.copy(color = Color.White.copy(alpha = .86f)), Modifier.border(1.dp, Color.White.copy(alpha = .45f), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp), maxLines = 1) }
@@ -2152,7 +2148,7 @@ internal fun Resting(t: Title, e: Episode, d: Details?, rated: Pair<String?, Str
                 }
                 (ownTitle(e.name, e.number) ?: look?.name)?.takeIf { it != t.name }?.let { Txt(it, (if (wide) type.title else type.row).copy(color = Color.White, shadow = dark), Modifier.padding(top = 6.dp), 2) }
             }
-            if (advice.isNotEmpty()) RatingPill(rated.first, advice, Modifier.padding(top = 14.dp))
+            if (advice.isNotEmpty()) AdviceMark(rated.first, advice, Modifier.padding(top = 14.dp, bottom = 6.dp))
             // An episode's own story, else TMDB's for it, else the show's: most Asian dramas' episodes have none of their own.
             listOfNotNull(if (film) null else e.plot, if (film) null else look?.plot, if (film) null else LocalStore.current.episodePlot(t, e), d?.plot).firstOrNull { it.isNotBlank() }?.let { Txt(remember(it) { story(it) }, type.body.copy(color = Color.White.copy(alpha = .85f), shadow = dark), Modifier.padding(top = 12.dp), if (wide) 4 else 3) }
             // Where it is of how long, as the controls say it, and how much is left, a line of the accent's as the seek bar has it; none for what has no end (live).
@@ -2169,43 +2165,31 @@ internal fun Resting(t: Title, e: Episode, d: Details?, rated: Pair<String?, Str
 }
 
 /**
- * Its age rating and what is in it, on one pill of the player's glass: the rating lit in the accent, then each kind and how much by three dots
- * (white for mild, amber for moderate, red for severe), the words said to a screen reader. The same pill as it starts (top left) and under the
- * title in the controls, so the one becomes the other (the owner: two looks for one thing didn't fit). [shown], 0 to 1, opens it from the
- * rating to the right, each kind coming in as the glass reaches it and then its dots filling; back to 0 closes it the same way. Read where
- * it is drawn, so its opening doesn't compose it again.
+ * Its age rating and what is in it, a line for each, how much said in words (Violence · Severe), beside a line of the accent's: as it starts
+ * and paused a while. In words again since three dots for how much weren't read at a glance (Probably Lying, Discord; the owner too).
+ * [shown], 0 to 1, brings it in: the accent's line down from its top, each line of words as it is come to; back to 0 takes it away the
+ * same way. Read where it is drawn, so its coming doesn't compose it again.
  */
 @Composable
-internal fun RatingPill(rating: String?, advice: List<Pair<String, Int>>, modifier: Modifier = Modifier, shown: () -> Float = { 1f }) {
+internal fun AdviceMark(rating: String?, advice: List<Pair<String, Int>>, modifier: Modifier = Modifier, shown: () -> Float = { 1f }) {
     val type = LocalType.current
-    val kinds = advice.mapNotNull { (k, m) -> adviceKind(k)?.let { it to m.coerceIn(1, 3) } }
-    if (rating == null && kinds.isEmpty()) return
-    val shape = RoundedCornerShape(18.dp)
-    val dens = androidx.compose.ui.platform.LocalDensity.current
-    // How far the rating reaches, from the pill's start: where it opens from.
-    var first by remember { mutableIntStateOf(0) }
-    val start = if (rating != null) 6.dp else 12.dp
-    androidx.compose.foundation.layout.FlowRow(modifier.glass(shape).clip(shape).layout { m, c ->
-        val p = m.measure(c); val t = shown().coerceIn(0f, 1f)
-        layout((first + (p.width - first) * t).roundToInt().coerceIn(0, p.width), p.height) { p.place(0, 0) }
-    }.padding(start = start, end = 12.dp, top = 4.dp, bottom = 4.dp), Arrangement.spacedBy(12.dp), Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-        rating?.let { r ->
-            Txt(r, type.small.copy(color = Ink.on, fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold), Modifier
-                .onGloballyPositioned { first = with(dens) { (start + 8.dp).roundToPx() } + it.size.width }
-                .semantics { contentDescription = "${tr("Age rating")} · $r" }
-                .background(Ink.pandan, RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 1.dp), maxLines = 1)
-        }
-        val each = 1f / (kinds.size + 1)
-        kinds.forEachIndexed { n, (what, much) ->
-            val hue = when (much) { 1 -> Color.White; 2 -> Color(0xFFF2B84B); else -> Ink.chili }
-            // This one's own part of the whole coming in.
-            fun part() = ((shown() - n * each * .8f) / (each * 1.8f)).coerceIn(0f, 1f)
-            Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "$what · ${adviceMuch(much)}" }.graphicsLayer { val p = part(); alpha = p; translationX = (1f - p) * -14.dp.toPx() },
-                Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                Txt(what, type.small.copy(color = Color.White), maxLines = 1)
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) { for (i in 1..3) Box(Modifier.size(5.dp).drawBehind {
-                    drawCircle(if (i <= much && part() >= i / 3.5f) hue else Color.White.copy(alpha = .28f))
-                }) }
+    val lines = listOfNotNull(rating?.let { tr("Age rating") to it }) + advice.mapNotNull { (k, m) -> adviceKind(k)?.let { it to adviceMuch(m) } }
+    if (lines.isEmpty()) return
+    // Read over any picture, a bright one too: a dark edge close round the letters.
+    val dark = remember { androidx.compose.ui.graphics.Shadow(Color(0xF2000000), Offset(0f, 1f), 10f) }
+    val accent = Ink.pandan
+    Row(modifier.height(IntrinsicSize.Min)) {
+        Box(Modifier.width(3.dp).fillMaxHeight().graphicsLayer { scaleY = shown().coerceIn(0f, 1f); transformOrigin = androidx.compose.ui.graphics.TransformOrigin(.5f, 0f) }.background(accent, RoundedCornerShape(2.dp)))
+        Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val each = 1f / lines.size
+            lines.forEachIndexed { n, (what, much) ->
+                // One text a line, for a language read from the right to put the two in its own order.
+                Txt(androidx.compose.ui.text.buildAnnotatedString {
+                    append(what)
+                    pushStyle(androidx.compose.ui.text.SpanStyle(color = Color.White.copy(alpha = .88f), fontWeight = androidx.compose.ui.text.font.FontWeight.Normal)); append(" · $much"); pop()
+                }, type.row.copy(color = Color.White, shadow = dark), Modifier.graphicsLayer {
+                    val p = ((shown() - n * each * .8f) / (each * 1.8f).coerceAtMost(1f)).coerceIn(0f, 1f); alpha = p; translationX = (1f - p) * -14.dp.toPx()
+                }, maxLines = 1)
             }
         }
     }
@@ -2213,13 +2197,7 @@ internal fun RatingPill(rating: String?, advice: List<Pair<String, Int>>, modifi
 
 /** What the player's bar says under a title's name: its year, its length (else its first kind) and its age rating. */
 data class BarFacts(val year: Int? = null, val genre: String? = null, val rating: String? = null,
-    /** What is in it (IMDb's parents guide): on the pill with its rating, in place of the rating alone. */ val advice: List<Pair<String, Int>> = emptyList(),
-    val minutes: Int? = null,
-    /**
-     * Theirs kept, unseen: before the rating's moment (its room made already, so nothing under the title moves when it comes), and while the
-     * pill as it starts is over its place, to settle into.
-     */
-    val held: Boolean = false)
+    val minutes: Int? = null)
 
 /** A kind of thing in a title, by IMDb's parents guide, in words; null for a kind not shown. */
 private fun adviceKind(kind: String) = when (kind) { "NUDITY" -> tr("Nudity"); "VIOLENCE" -> tr("Violence"); "PROFANITY" -> tr("Profanity"); "ALCOHOL" -> tr("Alcohol and drugs"); "FRIGHTENING" -> tr("Frightening scenes"); else -> null }
@@ -2232,22 +2210,13 @@ private fun adviceMuch(much: Int) = when (much) { 1 -> tr("Mild"); 2 -> tr("Mode
 @Composable
 private fun FactsLine(e: Episode, f: BarFacts, lengthMs: Long, quality: String?, style: androidx.compose.ui.text.TextStyle, modifier: Modifier = Modifier) {
     val words = if (e.number != null) e.full() else listOfNotNull(f.year?.toString(), lengthSaid(f.minutes, lengthMs)?.let(::runTime) ?: f.genre).joinToString("  ·  ")
-    if (words.isEmpty() && (f.rating == null || f.advice.isNotEmpty()) && quality == null) return
+    if (words.isEmpty() && f.rating == null && quality == null) return
     @Composable fun Boxed(it: String) = Txt(it, style.copy(fontSize = style.fontSize * .9f), Modifier.border(1.dp, Color.White.copy(alpha = .55f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp), maxLines = 1)
     Row(modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         if (words.isNotEmpty()) Txt(words, style, Modifier.weight(1f, fill = false), maxLines = 1)
-        // Said once: on the pill beneath where there is one.
-        f.rating?.takeIf { f.advice.isEmpty() }?.let { Boxed(it) }
+        f.rating?.let { Boxed(it) }
         quality?.let { Boxed(it) }
     }
-}
-
-/** The rating pill in the controls, under their title; where it is told to [onSlot], and kept unseen while the one as it starts settles into it. */
-@Composable
-private fun AdvicePlace(f: BarFacts, onSlot: (Offset?) -> Unit, modifier: Modifier) {
-    DisposableEffect(Unit) { onDispose { onSlot(null) } }
-    // Where it is, not what of it is seen: coming in, it is clipped to nothing, whose bounds are the window's corner (the one as it starts flew in from there).
-    RatingPill(f.rating, f.advice, modifier.onGloballyPositioned { if (it.size.width > 0 && it.isAttached) onSlot(it.positionInRoot()) }.alpha(if (f.held) 0f else 1f))
 }
 
 /**
@@ -2266,7 +2235,7 @@ private fun BarTitle(name: String, logo: String?, height: Dp, widest: Dp, style:
 private fun BoxScope.Controls(
     title: Title, e: Episode, player: Player, at: () -> Long, skips: List<Skip>, hasPrevious: Boolean, hasNext: Boolean, bar: FocusRequester, onBar: (Boolean) -> Unit,
     onSeek: (Long) -> Unit, onToggle: () -> Unit, onTurn: (Int) -> Unit, onParty: (PartyView) -> Unit, statsOn: Boolean = false, onStats: StatsPlace? = null, episodes: Boolean, onFit: () -> Unit, waiting: Boolean,
-    marks: List<Long>, marked: Boolean, onMark: (() -> Unit)?, /** Its logo, drawn for its name where there is one. */ logo: String? = null, facts: BarFacts = BarFacts(), onSlot: (Offset?) -> Unit = {}, /** Where the remote is on its way to; -1 for nowhere. */ aim: Long = -1, /** To a phone, or another screen: null where there is none. */ onSend: (() -> Unit)? = null, onPanel: (Panel) -> Unit,
+    marks: List<Long>, marked: Boolean, onMark: (() -> Unit)?, /** Its logo, drawn for its name where there is one. */ logo: String? = null, facts: BarFacts = BarFacts(), /** Where the remote is on its way to; -1 for nowhere. */ aim: Long = -1, /** To a phone, or another screen: null where there is none. */ onSend: (() -> Unit)? = null, onPanel: (Panel) -> Unit,
 ) = ControlsSized {
     val type = LocalType.current; val wide = LocalWide.current; val store = LocalStore.current; val p = store.prefs
     // Its bar's buttons where the person put them, or where the app has them (Settings → Player → Controls; PlayerLook.kt).
@@ -2288,7 +2257,6 @@ private fun BoxScope.Controls(
                 val (on, next) = programmeLines(title)
                 if (on != null) Txt(on, type.label.copy(color = Ink.pandan).shadowed(), Modifier.padding(top = 4.dp), 1)
                 if (next != null) Txt(next, type.small.copy(color = Ink.ivory.copy(alpha = .75f), fontWeight = androidx.compose.ui.text.font.FontWeight.Normal).shadowed(), Modifier.padding(top = 2.dp), 1)
-                ArrivingPart(facts.advice.isNotEmpty()) { AdvicePlace(facts, onSlot, Modifier.padding(top = 8.dp)) }
             }
         }
         if (live != LiveKind.Edge) Timeline(player, at, skips, marks = marks, aim = aim, onSeek = onSeek)
@@ -2336,7 +2304,7 @@ private fun BoxScope.RisingControls(rises: Boolean, content: @Composable () -> U
 private fun BoxScope.TouchControls(
     title: Title, e: Episode, player: Player, at: () -> Long, skips: List<Skip>, hasPrevious: Boolean, hasNext: Boolean, step: Int, onBack: () -> Unit, onSeek: (Long) -> Unit, onStep: (Long) -> Unit, onToggle: () -> Unit, onTurn: (Int) -> Unit, onHold: () -> Unit,
     onParty: (PartyView) -> Unit, onFloat: () -> Unit, /** Made small inside the app; null where it can't be (a TV). */ onMinimise: (() -> Unit)?, onRotate: () -> Unit, onLock: () -> Unit, desk: Boolean, statsOn: Boolean, onStats: StatsPlace?, onQuick: (Quick) -> Unit, onFit: () -> Unit, episodes: Boolean, onCast: (() -> Unit)?, casting: Boolean, waiting: Boolean,
-    marks: List<Long>, marked: Boolean, onMark: (() -> Unit)?, /** Its logo, drawn for its name where there is one. */ logo: String? = null, facts: BarFacts = BarFacts(), onSlot: (Offset?) -> Unit = {}, /** Where its title at the top ends, in the window; 0 once gone. */ onTop: (Float) -> Unit = {}, /** Where its title starts across, in the window. */ onTitleAt: (Float) -> Unit = {}, onPanel: (Panel) -> Unit,
+    marks: List<Long>, marked: Boolean, onMark: (() -> Unit)?, /** Its logo, drawn for its name where there is one. */ logo: String? = null, facts: BarFacts = BarFacts(), /** Where its title at the top ends, in the window; 0 once gone. */ onTop: (Float) -> Unit = {}, /** Where its title starts across, in the window. */ onTitleAt: (Float) -> Unit = {}, onPanel: (Panel) -> Unit,
 ) = RisingControls(!desk && LocalStore.current.prefs.doubleTap) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current; val p = store.prefs
     // Each button on the bar the person put it on, in their order, or where the app has them (Settings → Player → Controls; PlayerLook.kt).
@@ -2390,7 +2358,6 @@ private fun BoxScope.TouchControls(
                 val (on, next) = programmeLines(title)
                 if (on != null) Txt(on, type.small.copy(color = Ink.pandan).shadowed(), Modifier.padding(top = 1.dp), 1)
                 if (next != null) Txt(next, type.small.copy(color = Color(0xCCFFFFFF), fontWeight = androidx.compose.ui.text.font.FontWeight.Normal).shadowed(), Modifier.padding(top = 1.dp), 1)
-                ArrivingPart(facts.advice.isNotEmpty()) { AdvicePlace(facts, onSlot, Modifier.padding(top = 6.dp)) }
             }
         }
         }
@@ -3067,9 +3034,9 @@ internal fun EndsWhenStuck(player: CastAware, short: Boolean, next: Boolean) {
     }
 }
 
-/** The rating pill as a title starts: over the picture, else docked under the controls' title while they are up; gone once it has been. */
+/** The rating and what is in it as a title starts: over the picture, else under the controls' title while they are up; gone once it has been. */
 @Composable
-private fun BoxScope.RatingMark(shown: Boolean, ratingUp: Boolean, rating: String?, a: List<Pair<String, Int>>, startAdvice: Boolean, adviceSlot: Offset?, barFoot: Float, titleAt: Float) {
+private fun BoxScope.RatingMark(shown: Boolean, ratingUp: Boolean, rating: String?, a: List<Pair<String, Int>>, startAdvice: Boolean, barFoot: Float, titleAt: Float) {
     val store = LocalStore.current
     var markTop by remember { mutableFloatStateOf(0f) }
     var markAt by remember { mutableStateOf<Offset?>(null) }
@@ -3077,33 +3044,30 @@ private fun BoxScope.RatingMark(shown: Boolean, ratingUp: Boolean, rating: Strin
     val whole = startAdvice && a.isNotEmpty()
     // Shown as it starts only, then gone (a user found it in the controls all the time ugly): the controls keep the rating alone, boxed under
     // their title. While they are up as it starts, it goes below their title, in line with it, out of its way.
-    val dock = adviceSlot?.takeIf { whole }
     val at = markAt
-    val aimX = if (at == null) 0f else dock?.let { it.x - at.x } ?: if (barFoot > 0f && titleAt > 0f) titleAt - at.x else 0f
-    val aimY = if (at == null) 0f else dock?.let { it.y - at.y } ?: if (barFoot > 0f) (barFoot + gap - markTop).coerceAtLeast(0f) else 0f
-    // A little larger on its own over the picture than in the controls, where it is at their size.
-    val aimGrow = if (dock != null) 1f else 1.15f
-    val markX = remember { Animatable(0f) }; val markY = remember { Animatable(0f) }; val markGrow = remember { Animatable(1.15f) }
+    val aimX = if (at == null) 0f else if (barFoot > 0f && titleAt > 0f) titleAt - at.x else 0f
+    val aimY = if (at == null) 0f else if (barFoot > 0f) (barFoot + gap - markTop).coerceAtLeast(0f) else 0f
+    val markX = remember { Animatable(0f) }; val markY = remember { Animatable(0f) }
     // Where it first shows it is at once (under the title, the controls being up then: it opens there); it glides only when they come or go after.
     var placed by remember { mutableStateOf(false) }
     LaunchedEffect(ratingUp) { if (!ratingUp) placed = false }
-    LaunchedEffect(aimX, aimY, aimGrow, at != null, ratingUp) {
+    LaunchedEffect(aimX, aimY, at != null, ratingUp) {
         if (at == null || !ratingUp) return@LaunchedEffect
         // Unseen a frame or two while the controls' place for it settles; anything that moves meanwhile starts this again.
-        if (!placed) { markX.snapTo(aimX); markY.snapTo(aimY); markGrow.snapTo(aimGrow); withFrameNanos { }; withFrameNanos { }; placed = true; return@LaunchedEffect }
+        if (!placed) { markX.snapTo(aimX); markY.snapTo(aimY); withFrameNanos { }; withFrameNanos { }; placed = true; return@LaunchedEffect }
         val t = tween<Float>(if (store.light) 0 else 320, easing = FastOutSlowInEasing)
-        launch { markX.animateTo(aimX, t) }; launch { markY.animateTo(aimY, t) }; markGrow.animateTo(aimGrow, t)
+        launch { markX.animateTo(aimX, t) }; markY.animateTo(aimY, t)
     }
     androidx.compose.animation.AnimatedVisibility(shown, Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(start = if (LocalWide.current) 48.dp else 24.dp, top = 32.dp)
         .onGloballyPositioned { val o = it.positionInRoot(); markTop = o.y; markAt = o }.offset { IntOffset(markX.value.roundToInt(), markY.value.roundToInt()) }
-        .graphicsLayer { scaleX = markGrow.value; scaleY = markGrow.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f); if (!placed) alpha = 0f },
-        // Its rating first, then it opens to the right; it closes back into the rating, then goes. Settled in the controls, it is theirs at once.
+        .graphicsLayer { if (!placed) alpha = 0f },
+        // A line at a time from its top; it goes the same way.
         enter = if (store.light) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.fadeIn(tween(200)),
-        exit = if (store.light || dock != null) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.fadeOut(tween(200, 320))) {
-        val open by transition.animateFloat({ tween(if (store.light || (dock != null && targetState != androidx.compose.animation.EnterExitState.Visible)) 0 else if (targetState == androidx.compose.animation.EnterExitState.Visible) 260 + 110 * a.size else 380,
+        exit = if (store.light) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.fadeOut(tween(200, 320))) {
+        val open by transition.animateFloat({ tween(if (store.light) 0 else if (targetState == androidx.compose.animation.EnterExitState.Visible) 260 + 110 * a.size else 380,
             if (targetState == androidx.compose.animation.EnterExitState.Visible && !store.light) 200 else 0, androidx.compose.animation.core.FastOutSlowInEasing) }, label = "open") {
             if (it == androidx.compose.animation.EnterExitState.Visible) 1f else 0f }
-        RatingPill(rating, if (whole) a else emptyList(), Modifier.widthIn(max = 640.dp), shown = { open })
+        AdviceMark(rating, if (whole) a else emptyList(), Modifier.widthIn(max = 640.dp), shown = { open })
     }
 }
 
@@ -3279,7 +3243,6 @@ private class PlayerVars(s: Screen.Play, private val store: Store, feed: Feed?, 
     var ratingUp by mutableStateOf(false)
     var shownFor by mutableStateOf<String?>(null)
     var barFoot by mutableFloatStateOf(0f)
-    var adviceSlot by mutableStateOf<Offset?>(null)
     var titleAt by mutableFloatStateOf(0f)
     var showingAt by mutableLongStateOf(0L)
     var resting by mutableStateOf(false)

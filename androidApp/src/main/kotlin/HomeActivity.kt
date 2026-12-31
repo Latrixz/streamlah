@@ -55,7 +55,7 @@ class HomeActivity : com.lagradost.cloudstream3.MainActivity() {
             AndroidCrashes.step("focus let go"); true
         }
     }
-    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean { Shared.touched(ev); return super.dispatchTouchEvent(ev) }
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean { Shared.touched(ev); return Shared.dragged(this, ev) { super.dispatchTouchEvent(it) } }
     private fun offer(intent: android.content.Intent?) {
         intent?.data?.let { Shared.offer(it.toString(), intent.type) }; intent?.data = null
         // A notification of something new: its title's page.

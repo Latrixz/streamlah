@@ -19,7 +19,9 @@ data class Backup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_
     /** Only in one locked with a password (as are the subtitle sites' and debrid services' keys in [saved], [Keys.unlocked]): the sign-ins to trackers ([trackerSecrets]) and media servers ("server-<id>"), as kept apart here. */
     val secrets: Map<String, String> = emptyMap(),
     /** Each profile's friends, requests sent and come, blocks, and what it says of itself, by profile; its key for friends goes in [secrets] ("friend-key-<profile>"), so only in a locked one. */
-    val friends: Map<String, FriendBook> = emptyMap()) {
+    val friends: Map<String, FriendBook> = emptyMap(),
+    /** Made on a television; null in one from before this was said. */
+    val tv: Boolean? = null) {
     /** [id]'s lists and history, as the backup has them. */
     fun shelfOf(id: String) = if (id == saved.profile) saved.shelf() else shelves[id]
     /** [p]'s extensions, as the backup has them; null where they were kept apart and aren't in it. */
@@ -28,6 +30,17 @@ data class Backup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_
         return if (kitFile(p) == kitFile(now)) saved.kit() else kits[kitFile(p)]
     }
 }
+
+/**
+ * The settings of a backup as they are taken on a device with [here]. Asked once of each TV, its look stays answered: unanswered in a
+ * phone's backup, the question came up over the restoring and ended it, no extension installed (Deco, Discord). From another kind of
+ * device ([same] false: a phone's on a TV, a TV's on a phone), what suits this one's screen, player and speed stays its own too: a phone's
+ * full look and reading ahead made a TV slow.
+ */
+internal fun Prefs.takenOn(here: Prefs, same: Boolean): Prefs = copy(downloadPlace = here.downloadPlace, lookAsked = here.lookAsked, turning = turning.copy(langAsked = here.turning.langAsked)).let { q ->
+    if (same) q else q.copy(graphics = here.graphics, moves = here.moves, solid = here.solid, glassy = here.glassy, textSize = here.textSize, posterSize = here.posterSize, compact = here.compact,
+        quality = here.quality, upscale = here.upscale, upscaleAll = here.upscaleAll, upscaleHinted = here.upscaleHinted, buffer = here.buffer, keepBehind = here.keepBehind,
+        software = here.software, secondPlayer = here.secondPlayer, surround = here.surround, player = here.player, livePlayer = here.livePlayer) }
 
 const val BACKUP_APP = "StreamLah"
 internal val backupJson = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }

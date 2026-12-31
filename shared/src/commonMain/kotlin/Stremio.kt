@@ -266,7 +266,12 @@ fun linesSaid(parts: List<String>): String? = parts.flatMap { it.lines() }.map {
 
 /** Streams that can be played straight, and [torrents]: played only as they are chosen, where this device can. */
 class AddonStreams(val links: List<Stream>, val torrents: List<Stream>, /** Those given with a stream, each knowing which. */ val subtitles: List<Subtitle> = emptyList(),
-    /** What went wrong, as the add-on says it in a stream that isn't one (AIOStreams' "[❌]" ones): its own words. */ val errors: List<String> = emptyList())
+    /** What went wrong, as the add-on says it in a stream that isn't one (AIOStreams' "[❌]" ones): its own words. */ val errors: List<String> = emptyList(),
+    /** Videos on YouTube (Stremio's "ytId": trailers, mostly): told of and played by YouTube's own player, never in the title's place. */ val tubes: List<TubeStream> = emptyList())
+/** A video an add-on gave by its YouTube [id]: what the add-on calls it, and the add-on's name. */
+@Immutable data class TubeStream(val id: String, val name: String, val from: String)
+/** A YouTube video's id is eleven of these. */
+private val tubeId = Regex("^[A-Za-z0-9_-]{11}$")
 fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
     val all = lax.parseToJsonElement(text).jsonObject.list("streams").map { it.jsonObject }
     // A stream's own subtitles (Stremio's "subtitles" in a stream): made for its file, not for another's.
@@ -298,7 +303,8 @@ fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
         val words = words(s)
         keepSubtitles(s, magnet)
         Stream(words.ifEmpty { addon }, magnet, qualityIn(words), TORRENT, emptyMap(), false, (s["behaviorHints"] as? JsonObject)?.s("filename"), from = addon, bytes = sizeOf(s["behaviorHints"] as? JsonObject), lines = linesSaid(said(s)))
-    }.distinctBy { it.url }, given.distinctBy { it.url }, all.mapNotNull(::errorIn).distinct())
+    }.distinctBy { it.url }, given.distinctBy { it.url }, all.mapNotNull(::errorIn).distinct(),
+        all.mapNotNull { s -> s.s("ytId")?.trim()?.takeIf { tubeId.matches(it) && s.s("url") == null }?.let { TubeStream(it, words(s).ifEmpty { addon }, addon) } }.distinctBy { it.id })
 }.getOrDefault(AddonStreams(emptyList(), emptyList()))
 
 /**

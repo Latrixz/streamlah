@@ -192,6 +192,8 @@ class FindDownloadsTest {
         files[DOWNS_FILE] = json.encodeToString(list, listOf(d)); val s = ready(); s.downloads.keepLast(); assertTrue("A film" in files[DOWNS_LAST].orEmpty())
         files[DOWNS_FILE] = "\u0000\u0000"; assertEquals(listOf("a"), ready().downloads.all.map { it.id })
         files[DOWNS_FILE] = json.encodeToString(list, listOf(d)).dropLast(1) + ",{\"id\":3}]"; assertEquals(listOf("a"), ready().downloads.all.map { it.id })
+        // The one before writes its mended list a moment after it is ready: let through first, or it comes back over this one.
+        until("mended") { runCatching { json.decodeFromString(list, files[DOWNS_FILE]!!) }.isSuccess }
         files[DOWNS_FILE] = "[]"; assertEquals(0, ready().downloads.all.size)
     }
     @Test fun whichEpisode() {

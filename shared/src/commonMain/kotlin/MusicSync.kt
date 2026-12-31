@@ -6,7 +6,7 @@ import kotlinx.serialization.json.Json
 /*
  * A profile's music between StreamLah devices, in sealed entries of StreamLah's own, as its collections are: a liked
  * song, an artist followed (or an album or playlist saved), a playlist's name, each of its songs and where in it, and
- * what was played lately (one entry, the latest few), the lists kept downloaded (one entry each) and the choices of how songs
+ * what was played lately (one entry, the latest few), the lists kept downloaded and the playlists pinned (one entry each), the sources' order and those hidden (one entry), and the choices of how songs
  * downloaded elsewhere come (one entry, sent only once they aren't as they begin), the words of a song that the person chose or moved, and what they say a song is. SkyStream Dev passes over them.
  */
 
@@ -29,6 +29,8 @@ fun musicEntries(profile: String, m: MusicSaved): Map<String, String> {
     }
     if (m.recent.isNotEmpty()) out["SLmR|$profile"] = json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Song.serializer()), m.recent.take(SENT_RECENT))
     for (id in m.keptDown) out["SLmK|$profile|$id"] = "1"
+    for (id in m.pinned) out["SLmN|$profile|$id"] = "1"
+    if (m.sources != SourceOrder()) out["SLmO|$profile"] = json.encodeToString(SourceOrder.serializer(), m.sources)
     for (w in m.words) out["SLmW|$profile|" + md5(w.key)] = json.encodeToString(SongWords.serializer(), w)
     for (d in m.details) out["SLmD|$profile|" + md5(d.key)] = json.encodeToString(SongDetails.serializer(), d)
     if (m.choices != MusicChoices()) out["SLmC|$profile"] = json.encodeToString(MusicChoices.serializer(), m.choices)
@@ -45,7 +47,7 @@ fun musicChanges(profile: String, old: MusicSaved, now: MusicSaved): Map<String,
 
 /** [m] with what came from other devices: entries by key, null for gone. */
 fun MusicSaved.taking(came: Map<String, String?>): MusicSaved {
-    var liked = liked; var following = following; var kept = kept; var recent = recent; var keptDown = keptDown; var choices = choices; var words = words
+    var liked = liked; var following = following; var kept = kept; var recent = recent; var keptDown = keptDown; var choices = choices; var words = words; var pinned = pinned; var sources = sources
     val said = ArrayList<Pair<String, SongDetails?>>()
     val lists = LinkedHashMap<String, OwnPlaylist>(); this.lists.forEach { lists[it.id] = it }
     val songs = LinkedHashMap<String, LinkedHashMap<String, Placed?>>()
@@ -65,6 +67,8 @@ fun MusicSaved.taking(came: Map<String, String?>): MusicSaved {
             // Played lately as the device that changed it last has it (newest wins), so a song taken out, or all cleared, goes
             // everywhere; past the [SENT_RECENT] it sends, the older ones here stay.
             "SLmK" -> { val id = p.getOrNull(2) ?: continue; keptDown = if (v == null) keptDown - id else if (id in keptDown) keptDown else keptDown + id }
+            "SLmN" -> { val id = p.getOrNull(2) ?: continue; pinned = if (v == null) pinned - id else if (id in pinned) pinned else pinned + id }
+            "SLmO" -> sources = if (v == null) SourceOrder() else runCatching { json.decodeFromString(SourceOrder.serializer(), v) }.getOrNull() ?: sources
             // As they begin where it was set back ("" gone), else as they were chosen.
             "SLmC" -> choices = if (v == null) MusicChoices() else runCatching { json.decodeFromString(MusicChoices.serializer(), v) }.getOrNull() ?: choices
             "SLmR" -> if (v == null) recent = emptyList() else runCatching { json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Song.serializer()), v) }.getOrNull()?.let { theirs ->
@@ -81,7 +85,7 @@ fun MusicSaved.taking(came: Map<String, String?>): MusicSaved {
         for ((k, x) in changed) if (x == null) placed.remove(k) else placed[k] = x
         lists[id] = l.copy(songs = placed.values.sortedBy { it.at }.map { it.song })
     }
-    return copy(liked = liked.distinctBy { it.key }, following = following.distinctBy { it.key }, kept = kept.distinctBy { it.key }, lists = lists.values.toList(), recent = recent, keptDown = keptDown, choices = choices, words = words)
+    return copy(liked = liked.distinctBy { it.key }, following = following.distinctBy { it.key }, kept = kept.distinctBy { it.key }, lists = lists.values.toList(), recent = recent, keptDown = keptDown, choices = choices, words = words, pinned = pinned, sources = sources)
         // Last, over what came of the songs themselves, which a device that hadn't heard of it yet may have sent as they were.
         .let { m -> said.fold(m) { a, (k, d) -> a.saying(k, d) }.detailed() }
 }

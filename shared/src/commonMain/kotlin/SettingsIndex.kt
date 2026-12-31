@@ -52,9 +52,13 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Live to "Channels in the row",
     Part.Watching to "History",
     Part.Watching to "Keep what I watch",
+    Part.Watching to "Ask before moving my place",
     Part.Watching to "Each profile's settings",
     Part.Watching to "Clear what I watched",
     Part.Watching to "From your trackers too",
+    Part.Watching to "Library",
+    Part.Watching to "Every kind in one Library",
+    Part.Watching to "Shelves of the Library",
     Part.Watching to "Look for new episodes",
     Part.Watching to "Notify me of new episodes",
     Part.Watching to "New chapters",
@@ -72,6 +76,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Backup to "From other apps",
     Part.Backup to "Import from CloudStream",
     Part.Backup to "Import from Mihon, Aniyomi or Kototoro",
+    Part.Backup to "Import from QuickNovel",
     Part.Backup to "Import a Nuvio collection",
     Part.Appearance to "Theme",
     Part.Appearance to "Your themes",
@@ -182,6 +187,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Novels to "Tint strength",
     Part.Novels to "While reading",
     Part.Novels to "How chapters are read",
+    Part.Novels to "Page turn",
     Part.Novels to "Two pages side by side",
     Part.Novels to "Speed of scrolling by itself",
     Part.Novels to "Keep the screen on",
@@ -210,6 +216,10 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Downloads to "Connections per download",
     Part.Downloads to "Remove what is watched",
     Part.Downloads to "Keep the next ones ready",
+    Part.Downloads to "Manga and novels",
+    Part.Downloads to "Save manga as",
+    Part.Downloads to "Save novels as",
+    Part.Downloads to "Change the ones you have",
     Part.Downloads to "Download new chapters",
     Part.Downloads to "Translate chapters as they download",
     Part.Downloads to "While they download",
@@ -265,6 +275,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Space to "Move extensions in",
     Part.Space to "Move NSFW titles in",
     Part.Space to "Move them in by themselves",
+    Part.Space to "Choose titles to move in",
     Part.Space to "Move other titles out",
     Part.Space to "Remove this private space",
     Part.Space to "How it works",
@@ -397,6 +408,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Servers to "Your servers",
     Part.Manga to "Pages",
     Part.Manga to "Page fit",
+    Part.Manga to "Page turn",
     Part.Manga to "Look",
     Part.Manga to "Tint strength",
     Part.Manga to "Brightness",
@@ -417,6 +429,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Manga to "Time and battery",
     Part.Manga to "See-through background",
     Part.Manga to "Load the whole chapter at once",
+    Part.Manga to "Go straight on to the next chapter",
     Part.Manga to "Pull to change chapter",
     Part.Manga to "Scroll by itself",
     Part.Manga to "Tap zones",
@@ -459,24 +472,27 @@ fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean
     Part.Appearance to "Categories on Home" -> Lite.on && p.categories
     Part.Appearance to "Home style", Part.HomeRows to "Out today in the banner" -> !Lite.on
     Part.Downloads to "Add new songs by itself", Part.Downloads to "Folders to look in" -> store.ownSongs.files != null
+    Part.Downloads to "Change the ones you have" -> store.downloads.changing != null || store.downloads.oldWay.isNotEmpty()
     Part.Downloads to "Songs you removed" -> store.ownSongs.files != null && store.ownSongs.kept.removed.isNotEmpty()
     Part.Backup to "Books in the backup" -> store.ownBooks.books.isNotEmpty()
     Part.Player to "Video cache" -> store.platform.videoCache != null
     Part.Player to "Clear video cache" -> store.platform.videoCache != null && p.videoCacheMb(store.platform.isTv) > 0
     Part.Live to "Channel numbers" -> store.surfs
+    Part.Watching to "Every kind in one Library" -> p.categories
     Part.Player to "Darkness" -> p.controlShade == Shade.Own
     Part.Player to "Streams in other languages or qualities" -> mineOf(p) != null
     Part.Player to "Intro and openings", Part.Player to "Recap", Part.Player to "Credits and endings" -> p.skips
     Part.Player to "Outline thickness" -> p.edge == Edge.Outline
     Part.Novels to "Tint strength" -> p.bookTint != PageTint.None
     Part.Novels to "Background strength" -> p.ambience.moving
+    Part.Novels to "Page turn" -> p.bookPages
     Part.Novels to "Two pages side by side" -> p.bookPages && wide
     Part.Novels to "See-through background" -> p.ambience.clock.on && !p.bookPages
     Part.Manga to "See-through background" -> p.reader.clock.on
     Part.Manga to "Tint strength" -> p.reader.tint != PageTint.None
     Part.Manga to "Translation", Part.Manga to "Translate into", Part.Manga to "Translate with" -> store.platform.readsPictures
     Part.Services to "Translation style" -> ownAiOf(p, store.saved.keys) != null
-    Part.Space to "Locking", Part.Space to "What's in it", Part.Space to "Only in this space", Part.Space to "Speed videos start at", Part.Space to "Move NSFW titles in", Part.Space to "Move them in by themselves", Part.Space to "Move other titles out" -> store.space != null
+    Part.Space to "Locking", Part.Space to "What's in it", Part.Space to "Only in this space", Part.Space to "Speed videos start at", Part.Space to "Move NSFW titles in", Part.Space to "Move them in by themselves", Part.Space to "Choose titles to move in", Part.Space to "Move other titles out" -> store.space != null
     Part.Space to "Secure DNS" -> store.space != null && store.platform.hasDns
     Part.Downloads to "Moving downloads" -> store.downloads.moving != null
     // A TV's or computer's lines of the phone remote, and a phone's.

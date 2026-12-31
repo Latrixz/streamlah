@@ -42,11 +42,11 @@ internal fun Nav.backToShelves() { if (downloadsPart) downloadsPart = false else
 /** A category's Library opens on that category's titles; another category chosen, a page of the last one's is left. */
 @Composable
 internal fun LibraryOpens(nav: Nav) {
-    val store = LocalStore.current; val media = store.prefs.mediaNow
-    if (store.prefs.categories) remember(media) { if (nav.libraryFor != media) {
+    val store = LocalStore.current; val media = libraryOwn(store)
+    if (media != null) remember(media) { if (nav.libraryFor != media) {
         // The very first time, a page asked for before the Library was ever seen (Updates, after an import) stays.
         val over = nav.shelfOver.takeIf { nav.libraryFor == null }
-        nav.libraryFor = media; nav.shelf = libraryOwn(store)?.let { "media:" + it.name }; nav.shelfOver = over
+        nav.libraryFor = media; nav.shelf = "media:" + media.name; nav.shelfOver = over
     } }
 }
 

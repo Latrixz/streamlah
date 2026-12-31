@@ -55,7 +55,9 @@ data class MusicItem(val kind: MusicKind, val id: String, val name: String, val 
 /** Where a track plays from. */
 @Immutable data class MusicStream(val url: String, val headers: Map<String, String> = emptyMap())
 
-class MusicError(message: String) : Exception(message)
+open class MusicError(message: String) : Exception(message)
+/** None of the sources has the song: they answered, and it isn't there. */
+class SongNotFound(message: String) : MusicError(message)
 
 /** A title's type for what Music keeps (its downloads). */
 const val MUSIC = "Music"

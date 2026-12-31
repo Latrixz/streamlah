@@ -21,6 +21,7 @@ class StruggleTest {
     @Test fun lighter() {
         assertEquals(Upscaling(Upscale.C, strength = 80), Upscaling(Upscale.C, best = true, strength = 80).lighter())
         assertEquals(Upscaling(Upscale.C, least = true), Upscaling(Upscale.C).lighter())
-        val off = Upscaling(Upscale.C, least = true).lighter(); assertFalse(off.drawn); assertEquals(Upscale.C, off.mode)
+        assertEquals(Upscaling(Upscale.C, least = true, simple = true), Upscaling(Upscale.C, least = true).lighter())
+        val off = Upscaling(Upscale.C, least = true, simple = true).lighter(); assertFalse(off.drawn); assertEquals(Upscale.C, off.mode)
     }
 }

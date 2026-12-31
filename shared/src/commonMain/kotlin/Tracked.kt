@@ -33,17 +33,35 @@ internal fun behindTracker(episodes: List<Episode>, marks: Map<String, Float>, a
 }
 
 /**
- * Where a manga or an anime stands on AniList and MyAnimeList, and a manga or a novel on MangaBaka, on its page: the list it is on and how far, as each says.
- * Chapters or episodes they count as done are marked here too (never unmarked), as other readers do on a title's page.
+ * Where a manga or an anime stands on the person's trackers, on its page: the list it is on and how far, as each says; pressed, it is
+ * changed there ([TrackingPanel]). What they count as done is marked here too (never unmarked), as other readers do on a title's page,
+ * a show's by Trakt and Simkl as well, though they have no card here: a show's lines under its buttons say the same.
  */
 @Composable
-fun TrackedBand(nav: Nav, start: Title, d: Details?, modifier: Modifier) {
+fun TrackedBand(nav: Nav, start: Title, d: Details?, where: SavedWhere, modifier: Modifier) {
     val store = LocalStore.current; val type = LocalType.current
-    val on = store.trackers.shown.keys.any { it.reads }
+    val on = store.trackers.shown.keys.any { it.reads }; val edits = store.trackers.lists.edits
     var shown by remember(start.key) { mutableStateOf<List<Standing>>(emptyList()) }
-    LaunchedEffect(start.key, d != null, on) {
+    var anime by remember(start.key) { mutableStateOf(start.animeKind) }
+    // Trakt's and Simkl's, as their lists were last read: the more of the two that counts as this source does.
+    val order = remember(start.key, d) { d?.let { orderOf(start, it) }.orEmpty() }
+    val theirs = where.tracked.filter { (t, _) -> (t == Tracker.Trakt || t == Tracker.Simkl) && t in store.trackers.shown }
+    LaunchedEffect(start.key, order, theirs.map { (t, x) -> t to x.seen }) {
+        val (t, x) = theirs.filter { (_, x) -> seenIn(order, x) != null }.maxByOrNull { it.second.seen ?: 0 } ?: return@LaunchedEffect
+        val n = seenIn(order, x) ?: return@LaunchedEffect
+        // Once for each it has more: marked as not watched here, it stays so.
+        if (d == null || !store.trackers.lists.fresh(t, start, n)) return@LaunchedEffect
+        val late = unmarked(d, order, n, store.marks(start))
+        store.trackers.lists.mark(t, start, n)
+        if (late.isEmpty()) return@LaunchedEffect
+        store.setWatched(start, late, true, d, tell = false)
+        val (s, e) = order[n - 1]
+        store.notice = if (order.all { it.first == s }) tr("Watched up to episode {1}, as {2} has it", e, t.label) else tr("Watched up to {1}, as {2} has it", place(s, e) ?: "$e", t.label)
+    }
+    LaunchedEffect(start.key, d != null, on, edits) {
         if (d == null || !on) { shown = emptyList(); return@LaunchedEffect }
         val w = standingOf(store, start, d) ?: return@LaunchedEffect
+        anime = !w.manga
         val all = store.trackers.standing(w)
         shown = all
         val best = all.maxByOrNull { it.at } ?: return@LaunchedEffect
@@ -52,11 +70,14 @@ fun TrackedBand(nav: Nav, start: Title, d: Details?, modifier: Modifier) {
         store.setWatched(start, late, true, tell = false)
         store.notice = if (w.manga) tr("Read up to chapter {1}, as {2} has it", best.at, best.tracker.label) else tr("Watched up to episode {1}, as {2} has it", best.at, best.tracker.label)
     }
-    if (shown.isEmpty()) return
+    // An anime's: beside the others, so that one that has less is seen. A show's have their lines under its buttons.
+    val beside = if (d == null || d.episodes.isEmpty() || !anime) emptyList() else theirs.map { (t, x) -> Standing(t, x.shelf, x.seen ?: 0, x.total, x.title.name, x.title.poster) }
+    val cards = (shown + beside).sortedBy { it.tracker.ordinal }
+    if (cards.isEmpty() || d == null) return
     val manga = start.read
     Column(modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
         Txt(tr("Tracking"), type.label.copy(fontSize = type.label.fontSize * 1.15f), Modifier.padding(top = 6.dp))
-        for (s in shown) TrackedCard(s, manga, start) { s.page?.let { nav.open(store, s.tracker.label, it) } }
+        for (s in cards) TrackedCard(s, manga, start) { nav.tracking = TrackingOf(start, d, s.tracker, s.page) }
     }
 }
 

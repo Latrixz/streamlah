@@ -32,7 +32,7 @@ import kotlinx.coroutines.delay
 
 /**
  * Once on a device, a word that anime upscaling is there: an anime at 720p or less playing a while, upscaling off, where this
- * device can draw it. It goes by itself after [SHOWN_MS], or swiped away (any side, or up), or ×; Turn on chooses Fast ([turnOn]). On a
+ * device can draw it, and not only in one pass ([Platform.upscalesSimply]: there it is for who looks for it). It goes by itself after [SHOWN_MS], or swiped away (any side, or up), or ×; Turn on chooses Fast ([turnOn]). On a
  * television the player's own keys answer it ([PlayerScreen]): OK turns it on, Back closes it.
  */
 class UpscaleHint {
@@ -56,7 +56,7 @@ fun rememberUpscaleHint(type: String?, height: Int, playing: Boolean, /** What p
     val store = LocalStore.current
     val p = store.prefs
     val hint = remember { UpscaleHint() }
-    val due = store.platform.upscales && p.upscale.mode == Upscale.Off && !p.upscaleHinted && Anime4K.drawnOver(type) && height in 1..UpscaleHint.SMALL
+    val due = store.platform.upscales && !store.platform.upscalesSimply && p.upscale.mode == Upscale.Off && !p.upscaleHinted && Anime4K.drawnOver(type) && height in 1..UpscaleHint.SMALL
     LaunchedEffect(due, playing) {
         if (!due || !playing) return@LaunchedEffect
         delay(UpscaleHint.AFTER_MS)

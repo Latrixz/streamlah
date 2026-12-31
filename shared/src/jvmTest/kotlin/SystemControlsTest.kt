@@ -13,6 +13,8 @@ import kotlin.test.*
 class SystemControlsTest {
     private val scope = CoroutineScope(SupervisorJob() + Executors.newSingleThreadExecutor { r -> Thread(r).apply { isDaemon = true } }.asCoroutineDispatcher())
     @AfterTest fun over() { scope.cancel() }
+    /** Tests never take this computer's play and skip keys from the app playing beside them. */
+    @Test fun testsLeaveTheKeys() = assertNull(desktopControls())
     private class Video : Player {
         override var positionMs = 0L; override var durationMs by mutableStateOf(1_400_000L); override val bufferedMs = 0L; override var playing by mutableStateOf(true); override val buffering = false
         override var ended by mutableStateOf(false); override var live by mutableStateOf(false); override val failure: Failure? = null; override val height = 1080; override var showing by mutableStateOf(false)

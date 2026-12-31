@@ -28,10 +28,11 @@ class SongFinder(private val sources: suspend () -> List<MusicSource>) {
         lock.withLock { known[t.key] }?.let { (id, x) -> all.firstOrNull { it.id == id }?.let { opened(it, x) }?.let { return it } }
         val words = listOfNotNull(SongMatch.artists(t.artist).firstOrNull(), SongMatch.sought(t.title)).joinToString(" ")
         return coroutineScope {
-            val asked = all.map { s -> s to async { withTimeoutOrNull(WAIT) { try { s.search(words).tracks } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }.orEmpty() } }
-            var got: MusicStream? = null
+            val asked = all.map { s -> s to async { withTimeoutOrNull(WAIT) { try { s.search(words).tracks } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } } } }
+            var got: MusicStream? = null; var answered = false
             for ((s, found) in asked) {
-                for (x in SongMatch.best(t, found.await()).take(3)) {
+                val some = found.await(); if (some != null) answered = true
+                for (x in SongMatch.best(t, some.orEmpty()).take(3)) {
                     got = opened(s, x) ?: continue
                     lock.withLock { known.remove(t.key); known[t.key] = s.id to x; if (known.size > KEPT) known.remove(known.keys.first()) }
                     break
@@ -39,8 +40,10 @@ class SongFinder(private val sources: suspend () -> List<MusicSource>) {
                 if (got != null) break
             }
             asked.forEach { it.second.cancel() }
+            // With no internet none of them says anything of it.
+            if (got == null && !answered && all.isNotEmpty()) throw MusicError(tr("It didn't answer"))
             got
-        } ?: throw MusicError(tr("None of your sources has this song. Add one that plays, such as YouTube Music"))
+        } ?: throw SongNotFound(tr("None of your sources has this song. Add one that plays, such as YouTube Music"))
     }
 
     private companion object { const val WAIT = 12_000L; const val KEPT = 400 }

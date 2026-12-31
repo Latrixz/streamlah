@@ -27,6 +27,7 @@ class SourceSiteTest {
                 val site = if (name == "Reelfren") ""","mainUrl":"https://reelfren.example"""" else if (name == "Odd") ",\"mainUrl\":\"\"" else ""
                 return """{"id":1,"result":{"providers":[{"name":"$name","hasMainPage":true,"sections":[]$site}]}}"""
             }
+            override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?) = """{"value":{"id":"webnovel"}}"""
             override suspend fun download(url: String, name: String) = File(dir, name).apply { writeText("dex") }.path
             override val visits get() = browser
             override suspend fun visit(url: String, agent: String?): Map<String, String>? { visited += url; return mapOf("cf_clearance" to "x") }
@@ -48,6 +49,23 @@ class SourceSiteTest {
         assertTrue(s.hasSite(reel)); assertFalse(s.hasSite(odd))
         assertTrue(s.visitSource(reel)); assertEquals(listOf("https://reelfren.example"), visited.toList())
         assertFalse(s.visitSource(odd)); assertEquals(1, visited.size)
+    }
+
+    /** An LNReader plugin's (Lims, Discord): its list names its site, one installed by an older version has it as its description alone; one with none offers nothing. */
+    @Test fun novelPlugins() = on {
+        val s = store(); s.start().join()
+        val list = Repo("n", "LNReader", novel = true)
+        val web = NovelParts.plugin(kotlinx.serialization.json.buildJsonObject {
+            for ((k, v) in listOf("id" to "webnovel", "name" to "Webnovel", "site" to "https://www.webnovel.com", "lang" to "English", "version" to "1.1.0", "url" to "u1")) put(k, kotlinx.serialization.json.JsonPrimitive(v))
+        })!!
+        s.toggleInstall(web, list).join()
+        s.toggleInstall(PluginInfo("old", "Old", "u2", 1, description = "https://old.example/", tvTypes = listOf(NovelParts.KIND)), list).join()
+        s.toggleInstall(PluginInfo("none", "None", "u3", 1, tvTypes = listOf(NovelParts.KIND)), list).join()
+        fun named(n: String) = s.sources.first { it.name == n }.also { assertTrue(it.novel) }
+        assertTrue(s.hasSite(named("Webnovel"))); assertTrue(s.visitSource(named("Webnovel")))
+        assertTrue(s.hasSite(named("Old"))); assertTrue(s.visitSource(named("Old")))
+        assertEquals(listOf("https://www.webnovel.com/", "https://old.example/"), visited.toList())
+        assertFalse(s.hasSite(named("None"))); assertFalse(s.visitSource(named("None"))); assertEquals(2, visited.size)
     }
 
     /**

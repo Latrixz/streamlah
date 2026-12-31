@@ -67,10 +67,10 @@ internal suspend fun Trackers.bakaPut(id: String, state: String, at: Int?): Bool
     val a = ask(Tracker.MangaBaka, url, body, json, method = "PATCH") ?: return false
     return if (a.code == 404) ask(Tracker.MangaBaka, url, body, json)?.ok == true else a.ok
 }
+internal fun bakaWord(s: OnList) = when (s) { OnList.Watching -> "reading"; OnList.Planning -> "plan_to_read"; OnList.Paused -> "paused"; OnList.Completed -> "completed"; OnList.Dropped -> "dropped" }
 internal suspend fun Trackers.bakaMove(id: String, to: OnList?, x: Listed): Boolean {
     if (to == null) return ask(Tracker.MangaBaka, "$BAKA_API/v1/my/library/$id", null, method = "DELETE")?.let { it.ok || it.code == 404 } == true
-    val state = when (to) { OnList.Watching -> "reading"; OnList.Planning -> "plan_to_read"; OnList.Paused -> "paused"; OnList.Completed -> "completed"; OnList.Dropped -> "dropped" }
-    return bakaPut(id, state, x.total?.takeIf { to == OnList.Completed })
+    return bakaPut(id, bakaWord(to), x.total?.takeIf { to == OnList.Completed })
 }
 
 /** The person's whole library there, a hundred at a time. */

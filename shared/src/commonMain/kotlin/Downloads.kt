@@ -33,7 +33,10 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
     /** A song fetched by itself, as one of the person's other devices has it ([MusicStore.fetchWanted]): said in a card a moment, then a ring, never in the bar. */ val quiet: Boolean = false,
     /** The language it is translated into, once that is done; [unsaid] of its pages (a novel's chapter: 1) couldn't be. */ val saidIn: String? = null, val unsaid: Int = 0,
     /** How far its translation is: [turned] of [toTurn] pages (a novel's chapter: 0 of 1). */ val turned: Int = 0, val toTurn: Int = 0,
+    /** A chapter to be made a file of its own ([path] a CBZ), or put in its novel's book ([path] the EPUB): done when it can be ([Downloads.pack]). */ val pack: Boolean = false,
+    /** Which chapter of its novel's book it is ([Bound.id]), [path] the book. */ val inBook: String? = null,
     /** Found in the folder rather than downloaded under this list ([Downloads.find]): never moved nor renamed, and its title may be chosen again. */ val found: Boolean = false,
+    /** A novel's chapter kept as sound, and who says it ([Downloads.addSpoken]); [title] is then its book ([spokenOf]). */ val spoken: SpokenBy? = null,
 ) {
     val manga get() = title.type == MangaParts.KIND
     val novel get() = title.type == NovelParts.KIND
@@ -41,8 +44,10 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
     val reading get() = title.read
     /** Here, and being translated (or to be, once the app opens again). */
     val translating get() = state == Saved2.Done && readIn != null && saidIn == null
+    /** A chapter in a file any app reads: its own CBZ, or its novel's EPUB. */
+    val packed get() = reading && path != null && !path.endsWith(".html")
     val episode get() = Episode(name, season, number, data, null, null, dub)
-    val label get() = if (film) title.name else if (title.read) name ?: number?.let { tr("Chapter {1}", it) } ?: tr("Chapter") else listOfNotNull(place(season, number), name?.takeIf { it.isNotBlank() && it != title.name }).joinToString("  ·  ").ifEmpty { tr("Episode") }
+    val label get() = if (film) title.name else if (spoken != null) name ?: tr("Chapter") else if (title.read) name ?: number?.let { tr("Chapter {1}", it) } ?: tr("Chapter") else listOfNotNull(place(season, number), name?.takeIf { it.isNotBlank() && it != title.name }).joinToString("  ·  ").ifEmpty { tr("Episode") }
 }
 /** Where they can be kept; [shared] where other apps see them too (Android's Download folder): a private space's folders there are hidden from galleries. */
 /** Where files of one kind are kept and chosen ([Platform.pickText]): remembered by [name] on this device, [first] the folder (a path) to open before anything is. */
@@ -158,6 +163,9 @@ fun sizeText(b: Long): String = when { b < 0 -> ""; b < 1_000_000 -> "${b / 1000
 /** Downloads being moved to another place: [done] of [titles] titles, [part] of all their bytes. */
 @Immutable data class Moving(val done: Int, val titles: Int, val part: Float)
 
+/** A novel's chapters go in its book when this many wait, though more are coming; and at most so many at once, held in memory. */
+private const val BIND_AT = 25; private const val BIND_MOST = 100
+
 class Downloads(private val store: Store, private val platform: Platform, private val scope: CoroutineScope) {
     /** Every download known now: the device's, and an open private space's. */
     private var every by mutableStateOf<List<Download>>(emptyList())
@@ -178,7 +186,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     val open get() = all.count { it.state != Saved2.Done }
     fun of(t: Title, data: String) = all.firstOrNull { it.data == data && it.title.key == t.key }
         // One found in the folder, played before its title or its source's own episode was known: by its file.
-        ?: if (data.startsWith("file://")) all.firstOrNull { it.found && (it.path ?: it.dir) == data.removePrefix("file://") } else null
+        ?: if (data.startsWith("file://")) all.firstOrNull { it.found && (it.path ?: it.dir) + (it.inBook?.let { b -> "#$b" } ?: "") == data.removePrefix("file://") } else null
 
     /** Tests: these, as if read from disk. */
     internal fun seed(list: List<Download>) { every = list; ready = true }
@@ -189,10 +197,14 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         every = read.orEmpty().map { inFolder(if (it.state == Saved2.Running) it.copy(state = Saved2.Waiting) else it) }
         ready = true
         runCatching { store.music.nameYouTube() }
+        // The app closed as a book was written anew: the one it had is back.
+        for (p in every.filter { it.packed }.mapNotNull { it.path }.distinct()) swapMended(platform, p)
         // Their files gone (a phone wiped and its apps' data put back, files deleted in another app): they go from the list.
         val gone = withContext(Dispatchers.Default) { lost(every.filter { it.space == null }) }
         if (gone.isNotEmpty() || read != null && how != ReadAs.Well) { every = every.filter { it.id !in gone }; keep() }
         if (every.any { it.state == Saved2.Waiting }) scope.launch { delay(6000); pump() }
+        // Downloaded, and not made files of yet (the app closed, or they were being read).
+        else if (every.any { it.pack }) scope.launch { delay(6000); pack() }
         // Being translated as the app closed: on from where it was (pages translated are kept beside them).
         if (all.any { it.translating }) scope.launch { delay(8000); all.filter { it.translating }.forEach { translateKept(it.id) } }
         // Kept before the subtitles inside a video were looked at: looked at now, once.
@@ -263,11 +275,20 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             // A folder the person chose on a computer may hold films of their own: there, only what is named as this app names it.
             withContext(Dispatchers.Default) { foundIn(p, files, mark, strict = place.shared && nameOf(p.trimEnd('/', '\\')) != "StreamLah") }
         }
-        val files = every.mapNotNull { it.path }.mapTo(HashSet(), ::at)
+        val files = every.filter { it.inBook == null }.mapNotNull { it.path }.mapTo(HashSet(), ::at)
+        val bound = every.filter { it.inBook != null && it.path != null }.mapTo(HashSet()) { at(it.path!!) + "#" + it.inBook }
+        // A folder of the person's own: only comics that say they were downloaded here.
+        val own = places.filter { it.shared && nameOf(it.path.trimEnd('/', '\\')) != "StreamLah" }.map { at(it.path).trimEnd('/') + "/" }
+        suspend fun opened(f: FoundTitle, v: FoundVideo): List<FoundVideo> = when {
+            !v.packed -> listOf(v)
+            f.kind == "Novels" -> boundIn(platform, v.path).orEmpty().filter { at(v.path) + "#" + it.id !in bound }.map { b -> FoundVideo(v.path, null, b.number, b.name, b.bytes, b.at, emptyList(), emptyList(), packed = true, inBook = b.id) }
+            own.any { at(v.path).startsWith(it) } && platform.readingAt(v.path) { r -> runCatching { BookZip(r).read("ComicInfo.xml")?.decodeToString() }.getOrNull() }?.contains(COMIC_MARK) != true -> emptyList()
+            else -> listOf(v)
+        }
         // One on its way, or kept as pieces: all in its folder is its own.
         val dirs = every.filter { !it.loose && it.dir.isNotEmpty() }.map { at(it.dir).trimEnd('/') + "/" }
         return got.mapNotNull { f ->
-            val new = f.videos.filter { v -> at(v.path).let { p -> p !in files && dirs.none { p.startsWith(it) } } }
+            val new = f.videos.filter { v -> at(v.path).let { p -> p !in files && dirs.none { p.startsWith(it) } } }.flatMap { opened(f, it) }
             // Not where manga can't be read (Android 6 and 7).
             if (new.isEmpty() || f.kind == "Manga" && !platform.reads) null else FoundTitle(f.name, f.year, f.kind, f.film, new)
         }
@@ -275,7 +296,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     /** A title known by its folder alone: it plays, and may be said to be another. */
     /** An audiobook found in its kind's folder, known by its folder alone: heard as one, though no source says it is ([BookPlayer.isBook]). */
     fun foundBook(t: Title) = t.source == DIRECT && t.url.startsWith("file://") && "/$BOOKS/" in t.url.replace('\\', '/') && foundOf(t)
-    private fun plain(f: FoundTitle) = if (f.kind == "Manga" || f.kind == "Novels") Title(f.name, "file://" + f.videos[0].dir.substringBeforeLast('/'), DIRECT, type = kindOfReading(f)) else Title(f.name, "file://" + f.videos[0].path, DIRECT, type = if (f.kind == "Anime") (if (f.film) "AnimeMovie" else "Anime") else if (f.film) "Movie" else if (f.kind == "Shorts") SHORTS_KIND else "TvSeries", year = f.year)
+    private fun plain(f: FoundTitle) = if (f.kind == "Manga" || f.kind == "Novels") Title(f.name, "file://" + f.videos[0].let { if (it.packed) it.dir else it.dir.substringBeforeLast('/') }, DIRECT, type = kindOfReading(f)) else Title(f.name, "file://" + f.videos[0].path, DIRECT, type = if (f.kind == "Anime") (if (f.film) "AnimeMovie" else "Anime") else if (f.film) "Movie" else if (f.kind == "Shorts") SHORTS_KIND else "TvSeries", year = f.year)
     private fun kindOfReading(f: FoundTitle) = if (f.kind == "Novels") NovelParts.KIND else MangaParts.KIND
     /** The songs of an artist's folder added to the list, each the person's own of that name where one of their lists has it (its picture, its source), else by its folders' names. Whether any was. */
     private fun listSongs(f: FoundTitle, sp: String?): Boolean {
@@ -294,14 +315,17 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val had = every.filter { it.title.key == t.key && it.space == sp && it.state == Saved2.Done }
         // A chapter by its folder's name: two may share a number (44 and 44.5, two groups').
         val reads = f.kind == "Manga" || f.kind == "Novels"
-        val new = f.videos.filter { v -> had.none { d -> if (reads) fileName(fileTag(d.title, d.season, d.number, d.name), 80) == v.name else if (f.film) d.film else v.number != null && d.number == v.number && (d.season ?: 1) == (v.season ?: 1) } }.map { v ->
-            val id = fold(sp.orEmpty() + "found|" + v.path)
+        val new = f.videos.filter { v -> had.none { d -> if (reads) fileName(fileTag(d.title, d.season, d.number, d.name), 80) == fileName(v.name.orEmpty(), 80) else if (f.film) d.film else v.number != null && d.number == v.number && (d.season ?: 1) == (v.season ?: 1) } }.map { v ->
+            val id = fold(sp.orEmpty() + "found|" + v.path + (v.inBook?.let { "#$it" } ?: ""))
+            // In its title's own folder: a folder for it alone is only named, never the title's, which goes with what is taken away.
+            if (v.packed) return@map Download(id, t, v.name, null, v.number, "file://" + v.path + (v.inBook?.let { "#$it" } ?: ""), state = Saved2.Done, dir = v.dir + "/.found-$id", path = v.path,
+                bytes = v.size, total = v.size, part = 1f, at = v.at, space = sp, found = true, inBook = v.inBook)
             if (reads) return@map Download(id, t, v.name, null, v.number, "file://" + if (v.pages.isEmpty()) v.path else v.dir, state = Saved2.Done, dir = v.dir, path = v.path.takeIf { v.pages.isEmpty() },
                 bytes = v.size, total = v.size, part = 1f, at = v.at, pages = v.pages, space = sp, found = true)
             Download(id, t, v.name, v.season, v.number, "file://" + v.path, state = Saved2.Done, dir = v.path.replace('\\', '/').substringBeforeLast('/') + "/.found-$id", path = v.path,
                 quality = Regex("(?<![0-9])(\\d{3,4})p(?![a-z0-9])", RegexOption.IGNORE_CASE).find(nameOf(v.path))?.groupValues?.get(1)?.toInt() ?: 0,
                 bytes = v.size, total = v.size, part = 1f, texts = v.texts, at = v.at, film = f.film, audio = v.audio, space = sp, loose = true, found = true)
-        }.filter { n -> every.none { it.id == n.id || it.path == n.path } }
+        }.filter { n -> every.none { it.id == n.id || it.path == n.path && it.inBook == n.inBook } }
         if (new.isEmpty()) return false
         every = every + new; keep()
         learn(t, new.map { it.id })
@@ -316,7 +340,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             val x = try { withTimeoutOrNull(60_000) { store.details(t) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return@launch
             for (id in ids) {
                 val d = d(id)?.takeIf { it.title.key == t.key } ?: continue
-                val e = if (d.film) (x.movieData ?: x.episodes.singleOrNull()?.data)?.let { Episode(d.name, null, null, it, null, null, null) } else if (d.reading) x.episodes.firstOrNull { e -> fileName(fileTag(t, e.season, e.number, e.name), 80) == d.name && every.none { it.id != id && it.space == d.space && it.title.key == t.key && it.data == e.data } }
+                val e = if (d.film) (x.movieData ?: x.episodes.singleOrNull()?.data)?.let { Episode(d.name, null, null, it, null, null, null) } else if (d.reading) x.episodes.firstOrNull { e -> fileName(fileTag(t, e.season, e.number, e.name), 80) == fileName(d.name.orEmpty(), 80) && every.none { it.id != id && it.space == d.space && it.title.key == t.key && it.data == e.data } }
                     ?: d.takeIf { MangaParts.numberIn(it.name)?.let { n -> n % 1 == 0.0 } == true }?.let { sameEpisode(it, x.episodes) }
                 else sameEpisode(d, x.episodes)
                 // Never the same as one in the list.
@@ -420,7 +444,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         scope.launch { runCatching { if (!platform.fileThere("$top/.nomedia")) platform.writeBytes("$top/.nomedia", ByteArray(0)) } }
     }
     /** Downloads taken away with their space: their files too. */
-    fun forget(list: List<Download>) { scope.launch { for (d in list) { dropLoose(d); platform.deleteTree(d.dir) } } }
+    fun forget(list: List<Download>) { scope.launch { for (d in list) { dropLoose(d); platform.deleteTree(d.dir) }; dropPacked(list) } }
 
     /** [size] 0 for the best there is; [from] names one stream and no other. */
     fun add(t: Title, episodes: List<Episode>, film: Boolean, art: String?, size: Int, from: String? = null, langs: List<String>? = null, translate: Boolean = store.prefs.downloadTranslate, larger: Boolean = store.prefs.downloadLarger, translateFrom: String? = store.prefs.downloadTranslateFrom, readIn: String? = readInFor(t), sounds: List<String>? = null) {
@@ -444,6 +468,76 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         keep(); pump()
         val manga = t.read
         store.notice = if (new.isEmpty()) tr("Already there") else if (new.size == 1) tr("Downloading {1}", if (film) t.name else (if (manga) null else place(new[0].season, new[0].number)) ?: new[0].name ?: t.name) else if (manga) tr("Downloading {1} chapters", new.size) else tr("Downloading {1} episodes", new.size)
+    }
+    /** [novel]'s [chapters] (each with its place among all of them) kept as sound, said by [by]: an audiobook beside the novel. Those already here, or on their way, stay as they are. */
+    fun addSpoken(novel: Title, chapters: List<Pair<Int, Episode>>, by: SpokenBy) {
+        val place = store.prefs.downloadPlace?.let { p -> platform.places().firstOrNull { it.path == p } } ?: platform.homePlace()
+        if (place == null) { store.notice = tr("There is nowhere to keep it"); return }
+        platform.mayNotify(); platform.mayKeep(place)
+        val t = spokenOf(novel)
+        val new = chapters.filter { (_, e) -> of(t, e.data).let { d -> d == null || d.state == Saved2.Failed || d.state == Saved2.Paused } }
+        val kept = every.filter { d -> d.space != inSpace || new.none { it.second.data == d.data && d.title.key == t.key } }
+        val taken = kept.map { platform.pathNow(it.dir) }.toMutableSet()
+        every = kept + new.map { (i, e) ->
+            val id = fold(inSpace.orEmpty() + t.key + "|" + e.data)
+            val name = e.name?.takeIf { it.isNotBlank() } ?: e.number?.let { tr("Chapter {1}", it) }
+            val dir = dirFor(place.path, t, false, id, null, i + 1, name, taken).also { taken += it }
+            if (place.shared) hideFromGalleries(place.path, dir)
+            Download(id, t, name, null, i + 1, e.data, art = novel.poster, dir = dir, at = platform.now(), space = inSpace, spoken = by, inside = emptyList())
+        }
+        keep(); pump()
+        store.notice = if (new.isEmpty()) tr("Already there") else if (new.size == 1) tr("Saving {1} as audio", new[0].second.label) else tr("Saving {1} chapters as audio", new.size)
+    }
+    /** The chapters of the audiobook [t] that are here, in order. */
+    fun spokenParts(t: Title): List<Episode> = all.filter { it.title.key == t.key && it.state == Saved2.Done }.sortedBy { it.number ?: 0 }.map { it.episode }
+    /**
+     * A novel's chapter said by an online voice, a few paragraphs asked for at a time, each kept in its folder as it comes, so one paused
+     * (or stopped by the app closing) goes on from there; then all made one MP3. Without a connection it waits for one.
+     */
+    private suspend fun saveSpoken(d: Download, by: SpokenBy) {
+        val novel = novelOf(d.title); val e = d.episode.copy(number = null)
+        val raw = store.novelChapter(novel, e)
+        // Read translated: said so, from the translation kept with the chapter where it is downloaded.
+        val words = if (by.into == null) (if (store.swapsTerms(novel)) store.glossary(novel)?.swapped(raw) else null) ?: raw else {
+            var partly = false
+            readIn(novel, d.data, raw, by.into, store.source(novel.source)?.lang, store.glossary(novel)) { partly = true }?.takeIf { !partly } ?: throw SaveError(tr("This chapter couldn't be translated"), stale = true)
+        }
+        val parts = withContext(Dispatchers.Default) { speechParts(words) }
+        if (parts.isEmpty()) throw SaveError(tr("This chapter has no words"))
+        val files = parts.mapIndexed { i, p -> "${d.dir}/${(i + 1).toString().padStart(4, '0')}-${fold(by.voice + "|" + p)}.part" }
+        var bytes = 0L
+        for ((i, p) in parts.withIndex()) {
+            val had = if (platform.fileThere(files[i])) platform.readBytes(files[i])?.size ?: 0 else 0
+            bytes += if (had > 0) had else { val s = say(d.id, p, by.voice); platform.writeBytes(files[i], s); s.size }
+            change(d.id, false) { it.copy(part = (i + 1f) / parts.size, bytes = bytes) }; tell()
+        }
+        val name = d.name ?: d.label
+        val sound = files.map { platform.readBytes(it) ?: throw SaveError(tr("It stopped"), stale = true) }
+        val whole = withContext(Dispatchers.Default) {
+            val tags = spokenTags(name, d.title.name, by.name, d.number ?: 1)
+            ByteArray(tags.size + sound.sumOf { it.size }).also { out -> tags.copyInto(out); var at = tags.size; for (s in sound) { s.copyInto(out, at); at += s.size } }
+        }
+        val path = "${d.dir}/" + videoName(null, fileStem(d.title, null, d.number, d.name, false), "mp3")
+        platform.writeBytes(path, whole)
+        for (f in files) platform.delete(f)
+        val up = loosen(d, path, emptyList(), emptyList())
+        change(d.id) { it.copy(state = Saved2.Done, path = up?.path ?: path, bytes = whole.size.toLong(), total = whole.size.toLong(), part = 1f, why = null, at = platform.now(), loose = up != null, inside = emptyList()) }
+        tell(); sayDone(d, tr("{1} is downloaded", d.title.name + "  " + name))
+    }
+    /** How long it waits before it tries a connection again, in ms. */
+    internal var triesAgain = 10_000L
+    /** One piece said. Nothing is sent once online voices are turned off. No answer at all is a connection gone: waited for, as long as an hour. */
+    private suspend fun say(id: String, text: String, voice: String): ByteArray {
+        var tries = 0
+        while (true) {
+            val v = store.voice?.takeIf { it.canGoOnline && store.prefs.onlineVoices } ?: throw SaveError(tr("Online voices are off"))
+            try { return v.record(text, voice).also { if (d(id)?.why != null) change(id, false) { it.copy(why = null) } } }
+            catch (x: CancellationException) { throw x } catch (x: Throwable) {
+                // The service answered, and wouldn't.
+                if (x.message?.startsWith("HTTP") == true || x.message == "It gave no sound" || ++tries > 360) throw x
+                change(id, false) { it.copy(why = tr("Waiting for a connection")) }; delay(triesAgain)
+            }
+        }
     }
     /** The folder of [t]'s kind its downloads go in ([kindFolder]): by its kind, else by its source's (an anime extension's, a source of audiobooks or of short dramas). */
     private fun kindOf(t: Title, film: Boolean): String {
@@ -498,10 +592,11 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             for (id in held) { jobs.remove(id)?.cancel(); change(id) { it.copy(state = Saved2.Paused) } }
             // Chapters being translated write beside their pages: stopped while they move, on again after (from where they were).
             val translating = turns.keys.toList(); for (id in translating) turns.remove(id)?.cancel()
+            still = true; packer?.cancelAndJoin()
             var failed = 0
             try { failed = moveAll(to.path.trimEnd('/', '\\')) }
             finally {
-                moving = null
+                moving = null; still = false
                 every = every.map { if (it.id in held && it.state == Saved2.Paused) it.copy(state = Saved2.Waiting) else it }; keep(); pump(); tell()
                 for (id in translating) translateKept(id)
             }
@@ -606,7 +701,8 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     fun pauseAll() { for (d in all) if (d.state == Saved2.Running || d.state == Saved2.Waiting) { jobs.remove(d.id)?.cancel(); change(d.id) { it.copy(state = Saved2.Paused) } }; pump() }
     fun resumeAll() { every = every.map { if (it.space == inSpace && (it.state == Saved2.Paused || it.state == Saved2.Failed)) it.copy(state = Saved2.Waiting, why = null) else it }; keep(); pump() }
     /** [decline]: deleted by the person, so what came by itself isn't fetched again here; not when a song left every list ([MusicStore.tidy]). */
-    fun remove(ids: Collection<String>, decline: Boolean = true) {
+    /** [ask]: whether the system may ask the person about files it won't delete by itself; not where they go by themselves, over what plays. */
+    fun remove(ids: Collection<String>, decline: Boolean = true, ask: Boolean = decline) {
         val gone = all.filter { it.id in ids }; val running = gone.mapNotNull { jobs.remove(it.id) } + gone.mapNotNull { turns.remove(it.id) }
         every = every.filter { it !in gone }; keep()
         // A sound kept from YouTube was only its download: gone, it leaves Played lately too (other songs still play from their source).
@@ -620,11 +716,18 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             // Its kind's too, where it was the last of that kind.
             for (d in gone) {
                 dropLoose(d); platform.deleteTree(d.dir)
+            }
+            dropPacked(gone)
+            // Put there by the app before it was installed again, or by another Streamlah beside it (the test one): not deleted, and unsaid
+            // where it wasn't found by itself (YUMENOVA, Discord). Android asks the person, for all of them at once.
+            val left = gone.filter { it.inBook == null }.flatMap { d -> listOfNotNull(d.path) + d.audio + d.texts.map { it.path } + d.pages }.distinct().filter { platform.fileThere(it) }
+            if (ask && left.isNotEmpty()) platform.askToDelete(left)
+            for (d in gone) {
                 var up = d.dir.substringBeforeLast('/')
                 while (up !in places && places.any { p -> up.startsWith("$p/") }) { platform.deleteIfEmpty(up); up = up.substringBeforeLast('/') }
             }
-            // One from before the app was installed again: Android lets only a file manager take it away.
-            if (gone.any { d -> d.found && (d.path ?: d.pages.firstOrNull())?.let { platform.fileThere(it) } == true }) store.notice = tr("Out of the list. Its file is still in the folder: delete it in your file manager")
+            // Refused, or not a kind of file Android asks about: only a file manager takes it away.
+            if (gone.any { d -> d.inBook == null && (d.path ?: d.pages.firstOrNull())?.let { platform.fileThere(it) } == true }) store.notice = tr("Out of the list. Its file is still in the folder: delete it in your file manager")
         }
         pump()
     }
@@ -634,11 +737,14 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         if (!ready) return
         val most = store.prefs.downloadsAtOnce.coerceIn(1, 4)
         while (jobs.size < most) {
-            val d = every.firstOrNull { it.state == Saved2.Waiting && it.id !in jobs } ?: break
+            // Chapters to be said come one after the other: their voices' service is asked for one at a time.
+            val saying = every.any { it.spoken != null && it.id in jobs }
+            val d = every.firstOrNull { it.state == Saved2.Waiting && it.id !in jobs && !(saying && it.spoken != null) } ?: break
             // Known before it begins: on Android it begins inside launch, and one that failed at once held its place in the queue for good.
             val job = scope.launch(start = CoroutineStart.LAZY) { try { run(d.id) } finally { if (jobs[d.id] === currentCoroutineContext()[Job]) jobs.remove(d.id); scope.launch { pump() } } }
             jobs[d.id] = job; job.start()
         }
+        pack()
         tell()
     }
     /** Downloads (by their data, or a song's key) whose coming in a page in front says of its own (the Browser's card): not said at the foot of the screen too. */
@@ -653,7 +759,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         // None of these going: a model's download, where one goes ([Models.busy]), with Pause.
         if (r.isEmpty()) store.models.busy?.let { (what, part) -> platform.busyPause { store.models.pauseAll() }; platform.busy(what, part); return }
         platform.busyPause(null)
-        platform.busy(if (r.isEmpty()) null else if (r.any { it.space != null }) (if (r.size == 1) tr("Downloading") else tr("{1} downloads", r.size)) else if (r.size == 1) (if (r[0].film) r[0].title.name else r[0].title.name + "  " + (place(r[0].season, r[0].number) ?: "")) else tr("{1} downloads", r.size), (r.sumOf { it.part.toDouble() } / r.size.coerceAtLeast(1)).toFloat())
+        platform.busy(if (r.isEmpty()) null else if (r.any { it.space != null }) (if (r.size == 1) tr("Downloading") else tr("{1} downloads", r.size)) else if (r.size == 1) (if (r[0].film) r[0].title.name else r[0].title.name + "  " + (if (r[0].spoken != null) r[0].label else place(r[0].season, r[0].number) ?: "")) else tr("{1} downloads", r.size), (r.sumOf { it.part.toDouble() } / r.size.coerceAtLeast(1)).toFloat())
     }
     private fun d(id: String) = every.firstOrNull { it.id == id }
 
@@ -914,7 +1020,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             change(d.id, false) { it.copy(part = (n + 1f) / pages.size) }; tell()
         }
         val bytes = platform.treeBytes(d.dir)
-        change(d.id) { it.copy(state = Saved2.Done, pages = got, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now()) }
+        change(d.id) { it.copy(state = Saved2.Done, pages = got, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now(), pack = packs(it)) }
         tell(); sayDone(d, tr("{1} is downloaded", (d.title.name + "  " + d.name.orEmpty()).trim()))
         if (d.readIn != null) translateKept(d.id)
     }
@@ -939,16 +1045,31 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val path = "${d.dir}/$NOVEL_PAGE"
         platform.writeBytes(path, novelPage(d.title.name, d.label, got, files).encodeToByteArray())
         val bytes = platform.treeBytes(d.dir)
-        change(d.id) { it.copy(state = Saved2.Done, path = path, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now()) }
+        change(d.id) { it.copy(state = Saved2.Done, path = path, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now(), pack = packs(it), inBook = null) }
         tell(); sayDone(d, tr("{1} is downloaded", (d.title.name + "  " + d.name.orEmpty()).trim()))
         if (d.readIn != null) translateKept(d.id)
     }
     /** Where a downloaded novel chapter's translation into [lang] is kept: a page beside its own. */
     private fun saidPage(d: Download, lang: String) = "${d.dir}/" + NOVEL_PAGE.removeSuffix(".html") + ".$lang.html"
+    /**
+     * A chapter in [into]: from its page beside the download where it was downloaded translated, else translated now. One with words of the
+     * novel's glossary is asked for with them, the downloaded page shown meanwhile and kept to where that can't be (no connection).
+     */
+    suspend fun readIn(t: Title, data: String, raw: List<Passage>, into: String, spoken: String?, glossary: Glossary?, sofar: (List<Passage>) -> Unit = {}, google: Boolean = false, partly: () -> Unit = {}): List<Passage>? {
+        val had = saidOf(t, data, into)
+        if (had != null && glossary?.isIn(raw.filterIsInstance<Passage.Text>().map { it.text }) != true) return had
+        if (had != null) sofar(had)
+        var some = false
+        val got = translateChapter(platform, t.key + "|" + data, raw, into, spoken, glossary, sofar = if (had == null) sofar else ({}), google = google) { some = true }
+        if (had != null && (some || got == null)) return had
+        if (some) partly()
+        return got
+    }
     /** A downloaded novel chapter translated into [lang], where that is kept beside it; null where it isn't. */
     suspend fun saidOf(t: Title, data: String, lang: String): List<Passage>? {
         val d = of(t, data)?.takeIf { it.state == Saved2.Done && it.novel && it.saidIn == lang } ?: return null
-        val html = platform.readBytes(saidPage(d, lang))?.decodeToString() ?: return null
+        val html = platform.readBytes(saidPage(d, lang))?.decodeToString()
+        if (html == null) return d.inBook?.let { b -> swapping.withLock { boundChapter(platform, d.path!!, b, lang, platform::pagePath) } }
         return withContext(Dispatchers.Default) { passages(html, here = d.dir) }.takeIf { got -> got.any { it is Passage.Text } }
     }
 
@@ -973,7 +1094,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             try { turning.withLock { turn(id, to) } } catch (e: CancellationException) { throw e } catch (e: Throwable) {
                 platform.note("translate download: ${e.message}")
                 change(id) { it.copy(saidIn = to, unsaid = maxOf(1, it.toTurn - it.turned)) }
-            } finally { turns.remove(id); tell() }
+            } finally { turns.remove(id); tell(); pack() }
         }
     }
     private suspend fun turn(id: String, to: String) {
@@ -981,17 +1102,21 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val spoken = store.source(d.title.source)?.lang
         if (d.novel) {
             change(id) { it.copy(toTurn = 1, turned = 0) }; tell()
-            val words = passagesOf(d.title, d.data) ?: throw SaveError(tr("This chapter has no words"))
+            val words = wordsOf(d) ?: throw SaveError(tr("This chapter has no words"))
             var partly = false
-            val said = translateChapter(platform, d.title.key + "|" + d.data, words, to, spoken) { partly = true }
+            val said = translateChapter(platform, d.title.key + "|" + d.data, words, to, spoken, store.glossary(d.title)) { partly = true }
             if (said != null && !partly) {
-                val files = said.filterIsInstance<Passage.Picture>().filter { it.url.startsWith("file://${d.dir}/") }.associate { it.url to it.url.substringAfterLast('/') }
+                val files = said.filterIsInstance<Passage.Picture>().filter { it.url.startsWith("file://${d.dir}/") }.associate { it.url to it.url.substringAfterLast('/') }.toMutableMap()
+                // Its chapter in the book already: its pictures beside the page until that is put in too.
+                if (d.inBook != null) for (p in said.filterIsInstance<Passage.Picture>().map { it.url }.distinct()) if (p.startsWith("file://") && p !in files) platform.readBytes(p.removePrefix("file://"))?.let { b ->
+                    val n = (files.size + 1).toString().padStart(4, '0') + "." + p.substringAfterLast('.'); platform.writeBytes("${d.dir}/$n", b); files[p] = n }
                 platform.writeBytes(saidPage(d, to), novelPage(d.title.name, d.label, said, files).encodeToByteArray())
             }
-            change(id) { it.copy(saidIn = to, unsaid = if (said != null && !partly) 0 else 1, turned = 1) }
+            change(id) { it.copy(saidIn = to, unsaid = if (said != null && !partly) 0 else 1, turned = 1, pack = it.pack || it.inBook != null && said != null && !partly) }
             return
         }
-        val pages = d.pages.filter { platform.fileThere(it) }
+        // One in a file of its own: its pages out of it, where it was downloaded, and into it again with what they say.
+        val pages = if (d.packed) comicPages(platform, d.path!!) { "${d.dir}/$it" }.orEmpty() else d.pages.filter { platform.fileThere(it) }
         val online = store.prefs.pagesOnline && platform.readsOnline
         // Already in that language, or in one this device can't read (and Lens isn't chosen): nothing to translate, as the reader does.
         if (sameLanguage(spoken, to)) { change(id) { it.copy(saidIn = to, toTurn = 0) }; return }
@@ -1005,12 +1130,19 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             if (t == null) missed++
             change(id, false) { it.copy(turned = n + 1) }; tell()
         }
-        change(id) { it.copy(saidIn = to, unsaid = missed) }
+        if (d.packed && pages.isNotEmpty()) packing.withLock { if (d(id) != null) { packComic(platform, pages, d.path!!, infoOf(d, pages.size), swapTo(d.path)); platform.deleteTree(d.dir) } }
+        val size = if (d.packed) platform.fileSize(d.path!!) else d.bytes
+        change(id) { it.copy(saidIn = to, unsaid = missed, bytes = size, total = size) }
     }
     /** A downloaded novel chapter's words and pictures, where its page is still here; null where it isn't downloaded (whole). */
     suspend fun passagesOf(t: Title, data: String): List<Passage>? {
         val d = of(t, data)?.takeIf { it.state == Saved2.Done && it.novel } ?: return null
+        if (d.inBook == null) opened += d.id
+        return wordsOf(d)
+    }
+    private suspend fun wordsOf(d: Download): List<Passage>? {
         val path = d.path ?: return null
+        if (d.inBook != null) return swapping.withLock { boundChapter(platform, path, d.inBook, null, platform::pagePath) }
         val html = platform.readBytes(path)?.decodeToString() ?: return null
         return withContext(Dispatchers.Default) { passages(html, here = path.substringBeforeLast('/')) }.takeIf { got -> got.any { it is Passage.Text } }
     }
@@ -1062,7 +1194,131 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         tell(); if (d.quiet) Unit else sayDone(d, tr("{1} is downloaded", named.title))
     }
     /** A downloaded chapter's pictures, where they are all still here. */
-    fun pagesOf(t: Title, data: String): List<String>? = of(t, data)?.takeIf { it.state == Saved2.Done && it.pages.isNotEmpty() }?.pages?.takeIf { it.all(platform::fileThere) }
+    suspend fun pagesOf(t: Title, data: String): List<String>? {
+        val d = of(t, data)?.takeIf { it.state == Saved2.Done && it.manga } ?: return null
+        // Out of its file into the app's passing pages, which are emptied by themselves.
+        if (d.packed) return try { swapping.withLock { comicPages(platform, d.path!!) { platform.pagePath("cbz-${d.id}-${d.bytes}-$it") } } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        return d.pages.takeIf { it.isNotEmpty() && it.all(platform::fileThere) }?.also { opened += d.id }
+    }
+
+    /** Chapters read from where they were downloaded, since the app opened: their files may be on the screen, so they are packed the next time. */
+    private val opened = HashSet<String>()
+    /** Those that couldn't be packed: left as they are, tried again when the app opens next. */
+    private val unpackable = HashSet<String>()
+    /** One file written at a time. */
+    private val packing = kotlinx.coroutines.sync.Mutex()
+    /** Held as a file is put in another's place, or read. */
+    private val swapping = kotlinx.coroutines.sync.Mutex()
+    private var packer: Job? = null; private var more = false; private var still = false
+    private fun swapTo(to: String): suspend (String) -> Boolean = { made -> swapping.withLock { swapIn(platform, made, to) } }
+    /** Whether [d], downloaded now, is to be a CBZ or go in its novel's book: unless the person keeps the old way (Settings, Downloads). */
+    private fun packs(d: Download) = if (d.manga) !store.prefs.turning.mangaFolders else d.novel && !store.prefs.turning.novelPages
+    /** Chapters kept the old way that can be changed: not those only found in the folder, which are never touched. */
+    val oldWay get() = all.filter { it.state == Saved2.Done && it.reading && !it.packed && !it.pack && !it.found && packs(it) }
+    /** Those kept the old way being changed: how many are, of how many; null while none are. */
+    var changing by mutableStateOf<Pair<Int, Int>?>(null); private set
+    private var toChange: Set<String> = emptySet()
+    /** Every chapter kept the old way made a file as new ones are: nothing is downloaded again, and what it was goes once the new file is whole. */
+    fun changeOld() {
+        val ids = oldWay.map { it.id }.toSet(); if (ids.isEmpty()) return
+        opened -= ids; unpackable -= ids; toChange = toChange + ids; changing = 0 to toChange.size
+        every = every.map { if (it.id in ids) it.copy(pack = true) else it }; keep(); pack()
+    }
+    private fun toldChange() {
+        if (toChange.isEmpty()) return
+        val left = every.count { it.id in toChange && it.pack && it.id !in unpackable }; val all = toChange.size
+        if (left > 0) { changing = all - left to all; return }
+        val failed = every.count { it.id in toChange && !it.packed }
+        changing = null; toChange = emptySet()
+        store.notice = if (failed == 0) tr("Your chapters are changed") else tr("Some couldn't be changed ({1})", failed)
+    }
+
+    /** The chapters downloaded made files ([Download.pack]), one after another, where nothing is moving. */
+    private fun pack() {
+        if (!ready || still || every.none { it.pack && it.id !in unpackable }) return
+        if (packer?.isActive == true) { more = true; return }
+        packer = scope.launch { do { more = false; packing.withLock { packAll() } } while (more) }
+    }
+    private fun mayPack(d: Download) = d.pack && d.state == Saved2.Done && d.id !in opened && d.id !in unpackable && !d.translating && d.id !in turns
+    private suspend fun packAll() {
+        while (true) { val d = every.firstOrNull { it.manga && mayPack(it) } ?: break; tried(listOf(d)) { packManga(d) } }
+        while (true) {
+            // A novel's all at once, as the book is written anew each time: when none of it is still coming, or many wait.
+            val some = every.filter { it.novel && mayPack(it) }.groupBy { Triple(it.title.key, it.space, it.dir.substringBeforeLast('/')) }.values.firstOrNull { l ->
+                l.size >= BIND_AT || every.none { it.title.key == l[0].title.key && it.space == l[0].space && (it.state == Saved2.Running || it.state == Saved2.Waiting || it.translating) } }?.take(BIND_MOST) ?: break
+            tried(some) { bind(some) }
+        }
+        toldChange()
+    }
+    /** What fails leaves [some] as they were: they read as before. */
+    private suspend fun tried(some: List<Download>, f: suspend () -> Unit) {
+        try { f() } catch (e: CancellationException) { throw e } catch (e: Throwable) { platform.note("pack chapters: ${e.message}"); unpackable += some.map { it.id } }
+        // Never the same again and again.
+        if (some.any { s -> d(s.id)?.pack == true }) unpackable += some.map { it.id }
+        toldChange()
+    }
+    private fun infoOf(d: Download, pages: Int): String {
+        val x = store.known(d.title); val n = MangaParts.numberIn(d.name)?.let { if (it % 1 == 0.0) it.toInt().toString() else it.toString() } ?: d.number?.toString()
+        return comicInfo(d.title.name, d.name, n, pages, store.source(d.title.source)?.lang, x?.ids?.get("web")?.takeIf { it.startsWith("http") }, x?.cast?.firstOrNull()?.name, x?.tags.orEmpty(), sourceLabel(d.title).takeIf { d.title.source != DIRECT })
+    }
+    private suspend fun packManga(d: Download) {
+        val pages = d.pages.takeIf { it.isNotEmpty() && it.all(platform::fileThere) } ?: throw SaveError(tr("This chapter has no pages"))
+        val to = generateSequence(1) { it + 1 }.map { n -> d.dir + (if (n == 1) "" else " ($n)") + ".cbz" }.first { !platform.fileThere(it) }
+        packComic(platform, pages, to, infoOf(d, pages.size), swapTo(to))
+        // Taken away meanwhile, or its space locked: its folder is as it was.
+        if (d(d.id)?.pack != true) { platform.delete(to); return }
+        val size = platform.fileSize(to)
+        change(d.id) { it.copy(path = to, pages = emptyList(), bytes = size, total = size, pack = false) }
+        platform.deleteTree(d.dir)
+    }
+    /** The book [some] (of one novel) go in: the one its others are in, else one named as it is, never another's. */
+    private suspend fun bookOf(some: List<Download>): String {
+        val d = some[0]; val top = d.dir.substringBeforeLast('/')
+        every.firstOrNull { it.inBook != null && !it.found && it.title.key == d.title.key && it.space == d.space && it.path?.substringBeforeLast('/') == top }?.path?.takeIf { platform.fileThere(it) }?.let { return it }
+        val name = fileName(d.title.name, 80).ifEmpty { d.id }
+        return generateSequence(1) { it + 1 }.map { n -> "$top/$name" + (if (n == 1) "" else " ($n)") + ".epub" }.first { !platform.fileThere(it) }
+    }
+    private suspend fun bind(some: List<Download>) {
+        val d = some[0]; val book = d.path?.takeIf { d.inBook != null } ?: bookOf(some); val x = store.known(d.title)
+        val add = some.map { c ->
+            val words = (if (c.inBook != null) boundChapter(platform, c.path!!, c.inBook, null, platform::pagePath) else platform.readBytes(c.path!!)?.decodeToString()?.let { passages(it, here = c.dir) }) ?: throw SaveError(tr("This chapter has no words"))
+            val said = LinkedHashMap<String, List<Passage>>()
+            if (c.inBook != null) for (l in boundIn(platform, c.path!!).orEmpty().firstOrNull { it.id == c.inBook }?.langs.orEmpty()) boundChapter(platform, c.path, c.inBook, l, platform::pagePath)?.let { said[l] = it }
+            val stem = NOVEL_PAGE.removeSuffix(".html") + "."
+            for (f in platform.filesIn(c.dir).map(::nameOf)) if (f.startsWith(stem) && f != NOVEL_PAGE && f.endsWith(".html")) platform.readBytes("${c.dir}/$f")?.let { said[f.removePrefix(stem).removeSuffix(".html")] = passages(it.decodeToString(), here = c.dir) }
+            ToBind(Bound(c.inBook ?: c.id, c.label, c.number, c.at), words, said)
+        }
+        val listed = x?.episodes.orEmpty().withIndex().associate { it.value.data to it.index }
+        val places = every.filter { it.title.key == d.title.key && it.space == d.space }.mapNotNull { c -> listed[c.data]?.let { (c.inBook ?: c.id) to it } }.toMap()
+        // As its source lists them; where it isn't known, by their numbers.
+        fun order(l: List<Bound>) = if (l.all { it.id in places }) l.sortedBy { places[it.id] } else l.sortedBy { MangaParts.numberIn(it.name) ?: it.number?.toDouble() ?: Double.MAX_VALUE }
+        val sizes = bindBook(platform, book, "urn:streamlah:" + md5(d.title.key), d.title.name, x?.cast?.firstOrNull()?.name, x?.plot, store.source(d.title.source)?.lang, add, emptySet(), ::order,
+            { d.title.poster?.takeIf { it.startsWith("http") }?.let { u -> try { withTimeoutOrNull(20_000) { platform.send(u, mapOf("User-Agent" to PICTURE_AGENT), null) }?.takeIf { it.ok && it.bytes.isNotEmpty() }?.bytes } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } } }, swapTo(book))
+        val here = some.filter { d(it.id)?.pack == true }.map { it.id }.toSet()
+        every = every.map { c -> if (c.id !in here) c else { val b = sizes[c.inBook ?: c.id] ?: c.bytes; c.copy(path = book, inBook = c.inBook ?: c.id, bytes = b, total = b, pack = false) } }; keep()
+        for (c in some) if (c.id in here) platform.deleteTree(c.dir)
+        // Taken away while they were put in: out again. A space locked meanwhile has them in their folders still, and puts them in anew.
+        val gone = some.filter { it.id !in here && it.space == inSpace }
+        if (gone.isNotEmpty()) unbind(book, gone.map { it.id }.toSet())
+    }
+    /** Chapters taken out of a book, which goes with its last. */
+    private suspend fun unbind(book: String, ids: Set<String>) {
+        val had = boundIn(platform, book) ?: return
+        if (had.none { it.id in ids }) return
+        if (had.all { it.id in ids }) { swapping.withLock { platform.delete(book) }; return }
+        val f = platform.readingAt(book) { r -> runCatching { Epub(BookZip(r)).facts(nameOf(book)) }.getOrNull() } ?: return
+        bindBook(platform, book, "", f.title, f.author, f.about, f.lang?.takeIf { it != "und" }, emptyList(), ids, { it }, { null }, swapTo(book))
+    }
+    /** The files of those of [gone] kept in one: a CBZ taken away, a chapter out of its book. */
+    private suspend fun dropPacked(gone: List<Download>) {
+        // One being packed now is waited for: it leaves nothing behind.
+        if (gone.none { it.packed || it.pack }) return
+        val some = gone.filter { it.packed }
+        packing.withLock {
+            for (d in some) if (d.inBook == null) platform.delete(d.path!!)
+            for ((book, l) in some.filter { it.inBook != null }.groupBy { it.path!! }) try { unbind(book, l.map { it.inBook!! }.toSet()) } catch (e: CancellationException) { throw e } catch (e: Throwable) { platform.note("take out of the book: ${e.message}") }
+        }
+    }
 
     private fun parts() = downloadParts(store.prefs.downloadParts, platform.lowMemory)
     /**
@@ -1089,6 +1345,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         if (d.manga) return saveChapter(d)
         if (d.novel) return saveNovelChapter(d)
         if (d.song != null) return saveSong(d)
+        if (d.spoken != null) return saveSpoken(d, d.spoken)
         val got = store.links(d.title, d.data)
         val size = if (d.size > 0) d.size else 0
         // A torrent's magnet through the debrid service, which hands back a link to download as any other.
@@ -1199,7 +1456,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     /** [data] of [t] watched to its end: taken away where the person wants it so, and the next few of [after] downloaded where it was and they want that. */
     fun watched(t: Title, data: String, after: List<Episode> = emptyList()) {
         val had = of(t, data)
-        if (store.prefs.downloadsGo) had?.takeIf { it.state == Saved2.Done }?.let { remove(listOf(it.id)) }
+        if (store.prefs.downloadsGo) had?.takeIf { it.state == Saved2.Done }?.let { remove(listOf(it.id), ask = false) }
         // Kept ahead: the next ones that aren't here yet, at the size it was asked at.
         val ahead = store.prefs.downloadsAhead
         if (ahead <= 0 || had == null || had.film || had.reading || had.song != null) return

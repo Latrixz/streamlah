@@ -13,7 +13,7 @@ import kotlinx.serialization.json.Json
  */
 
 /** Where a title of an imported backup says it comes from, by its key ([MihonBackup.Manga.source]): Mihon's are plain ids, the others as Kototoro writes them. */
-enum class CameFrom { Mihon, Aniyomi, Tsundoku, IReader, LNReader, CloudStream, /** Kototoro's and Kotatsu's own, Legado's, TVBox's: nothing here gives them. */ Other }
+enum class CameFrom { Mihon, Aniyomi, Tsundoku, IReader, LNReader, CloudStream, /** A site, as [quickPlace] says it. */ QuickNovel, /** Kototoro's and Kotatsu's own, Legado's, TVBox's: nothing here gives them. */ Other }
 fun cameFrom(key: String) = when {
     key.toLongOrNull() != null -> CameFrom.Mihon
     key.startsWith("ANIYOMI_") -> CameFrom.Aniyomi
@@ -21,6 +21,7 @@ fun cameFrom(key: String) = when {
     key.startsWith("IREADER_") -> CameFrom.IReader
     key.startsWith("JSON_LNREADER_") -> CameFrom.LNReader
     key.startsWith("CLOUDSTREAM_") -> CameFrom.CloudStream
+    key.startsWith("QUICKNOVEL_") -> CameFrom.QuickNovel
     else -> CameFrom.Other
 }
 /** The id in "ANIYOMI_123", or a Mihon source's as it is. */
@@ -70,6 +71,8 @@ fun kotoChapter(episodes: List<Episode>, key: String, url: String, chapter: Long
         CameFrom.LNReader -> episodes.withIndex().filter { (_, e) -> chapter - (e.data.hashCode().toLong() and 0x7FFFFFFF) in 0..episodes.size + 50L }
             .minByOrNull { (i, e) -> val off = chapter - (e.data.hashCode().toLong() and 0x7FFFFFFF) - i; if (off < 0) -off else off }?.index ?: -1
         CameFrom.CloudStream -> episodes.indexOfFirst { e -> listOf("None", "Dubbed", "Subbed").any { d -> longHash("$key|episode|$d|${e.season}|${e.number}") == chapter || e.season == 1 && longHash("$key|episode|$d|null|${e.number}") == chapter || longHash("$key|episode|$d|${e.data}") == chapter } }
+        // It says which one it is, counted from 0.
+        CameFrom.QuickNovel -> if (chapter in episodes.indices) chapter.toInt() else -1
         CameFrom.Other -> -1
     }
     return at.takeIf { it >= 0 }

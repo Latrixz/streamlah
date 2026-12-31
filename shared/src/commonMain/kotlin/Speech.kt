@@ -21,6 +21,8 @@ interface Voice {
         set(_) {}
     /** The sentence after the one being said, asked for ahead where that takes time (an online voice). */
     suspend fun prepare(text: String, language: String?, rate: Float, voice: String?) {}
+    /** [text] said by [voice], an online one, at its own pace, as an MP3's bytes, to keep ([Downloads.addSpoken]). */
+    suspend fun record(text: String, voice: String): ByteArray = throw UnsupportedOperationException()
 }
 
 /**

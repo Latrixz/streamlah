@@ -70,7 +70,7 @@ class MovingTest {
         val pre = s.saved.profile + "|" + old.key; val other = Title("Other", "old/o", old.source, type = "Manga")
         s.changeForTests { x -> x.copy(library = listOf(other, old), collections = listOf(OwnList("c1", "Sea", listOf(other, old), order = listOf(md5(old.key), md5(other.key)))),
             history = listOf(Progress(other, "o", "Chapter 1", 1, 2, 9_000), Progress(old, "old/0/148", "Chapter 148", 40, 100, 8_000, number = 148, within = .5f)), marks = mapOf(old.key to marks),
-            taste = mapOf(pre to Taste(old, 3, true)), bookmarks = listOf(b, lost).associateBy { pre + "|" + bookmarkPlace(it) }) }
+            glossary = mapOf("$pre|" + termPlace("Wen") to Term("Wen", said = "Wen Li"), "$pre|$SWAPS" to Term("", swap = true)), taste = mapOf(pre to Taste(old, 3, true)), bookmarks = listOf(b, lost).associateBy { pre + "|" + bookmarkPlace(it) }) }
         return s
     }
     private val oldPage get() = page(old, (1..148).map { ep(it, at = "old") } + Episode("Chapter 44.5", null, null, "old/half", null, null, null))
@@ -89,6 +89,7 @@ class MovingTest {
         assertTrue(s.taste(new)!!.like); assertNull(s.taste(old)); assertEquals(new.key, s.taste(new)!!.title.key)
         assertEquals(listOf(20), s.bookmarks(new).map { it.second.number }); assertEquals("new/0/20", s.bookmarks(new)[0].second.data); assertEquals("here", s.bookmarks(new)[0].second.note)
         assertEquals(listOf("Omake"), s.bookmarks(old).map { it.second.name })
+        assertEquals("Wen Li", s.terms(new).single().second.said); assertTrue(s.swapsTerms(new)); assertTrue(s.terms(old).isEmpty())
         assertSame(m, s.moved); assertNotNull(s.shelved(new)); assertEquals(was.library.size, now.library.size)
         s.undoMove(m); assertEquals(before, s.saved); assertNull(s.moved); assertNull(s.shelved(new))
     }

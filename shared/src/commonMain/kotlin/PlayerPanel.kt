@@ -294,7 +294,7 @@ fun PlayerPanel(
                     // Torrents it gave that can't play here: said, so that they aren't thought missing.
                     val off = store.leftOutOf(s.episodes[s.index].data)
                     if (off > 0) { item(key = "gap torrents") { Spacer(Modifier.height(0.dp)) }; line { Pick(tr("Torrents not shown ({1})", off), false, note = store.leftOutWhy(), opens = false, lead = tile(Icons.close, Hue.slate)) {} } }
-                    if (looking) { item(key = "gap looking") { Spacer(Modifier.height(0.dp)) }; line { Pick(store.asking ?: tr("Looking in other sources"), false, lead = { Busy(Modifier.width(30.dp)) }) {} } }
+                    if (looking) { item(key = "gap looking") { Spacer(Modifier.height(0.dp)) }; line { Pick(store.asking ?: tr("Looking in other sources"), false, note = if (store.askingSome) tr("Only those most likely to have it are asked. The ones you put in “{1}” go first", tr("Which plays first")) else null, noteLines = 4, lead = { Busy(Modifier.width(30.dp)) }) {} } }
                     // Its sources still asked: said while it waits on them, not once it plays (what they find joins the list quietly), as a person
                     // read it as the video still being looked for. Said while the person chooses (pick -1), the episode before still on the screen.
                     else if (store.lateAsking != null) { if (!player.showing || pick < 0) { item(key = "gap late") { Spacer(Modifier.height(0.dp)) }; line { Pick(store.lateAsking.orEmpty(), false) {} } } }

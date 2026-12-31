@@ -2,6 +2,8 @@
 #import <Foundation/Foundation.h>
 #import <OpenJDKRuntime/jni.h>
 #import "Engine.h"
+#import "EngineRest.h"
+#import <UIKit/UIKit.h>
 
 // The Zero interpreter keeps Java frames on the native stack, and iOS gives GCD
 // workers only 512 KB, so every JNI call runs on one of these 8 MB threads. Requests only
@@ -138,6 +140,7 @@ static NSString *StartVM(NSString *engineDir, NSString *dataDir) {
   for (NSUInteger i = 0; i < optionStrings.count; i++) free(options[i].optionString);
   free(options);
   if (created != JNI_OK) return [NSString stringWithFormat:@"JNI_CreateJavaVM failed (%d)", created];
+  RestStart(gVM);
 
   jclass entry = (*env)->FindClass(env, "dev/akash/cs3engine/jvm/EmbeddedEntry");
   if (entry == NULL) return PendingExceptionMessage(env) ?: @"EmbeddedEntry not found";
@@ -269,6 +272,15 @@ static NSString *StartVM(NSString *engineDir, NSString *dataDir) {
 void engine_listen(engine_answer answer, engine_event event) {
   gAnswer = answer;
   gEvent = event;
+  // Out of sight the engine takes its rest, or iOS closes the app and the music with it (EngineRest.h).
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(NSNotification *n) { RestAway(1); }];
+    [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil usingBlock:^(NSNotification *n) { RestAway(0); }];
+    // Started out of sight (to look for new episodes): so from the first.
+    dispatch_async(dispatch_get_main_queue(), ^{ if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) RestAway(1); });
+  });
 }
 
 void engine_ask(int64_t token, const char *json, const char *data_dir) {

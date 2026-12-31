@@ -3,6 +3,7 @@ package com.streamlah
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -381,6 +382,33 @@ fun LookPicture(look: VideoLook, modifier: Modifier = Modifier.size(40.dp, 30.dp
     }
 }
 private fun Float.raised(e: Float) = kotlin.math.exp(kotlin.math.ln(kotlin.math.max(this, 1e-6f)) * e)
+
+/** How a page goes over to the next: curled over mid-turn, two side by side, or one alone; [on] for the one set. */
+@Composable
+internal fun PageTurnPicture(turn: PageTurn, on: Boolean) {
+    val mark = if (on) Ink.pandan else Ink.mute
+    Canvas(Modifier.size(62.dp, 44.dp)) {
+        val h = size.height; val w = 30.dp.toPx(); val r = CornerRadius(3.dp.toPx()); val left = (size.width - w) / 2
+        fun shape(vararg p: Pair<Float, Float>) = androidx.compose.ui.graphics.Path().apply { p.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(left + x * w, y * h) else lineTo(left + x * w, y * h) }; close() }
+        when (turn) {
+            // The page beneath, what is still to turn, and the back of what is folded over.
+            PageTurn.Curl -> {
+                drawRoundRect(mark.copy(alpha = .25f), Offset(left, 0f), Size(w, h), r)
+                drawPath(shape(0f to 0f, .84f to 0f, .52f to 1f, 0f to 1f), mark.copy(alpha = .5f))
+                drawPath(shape(.84f to 0f, .52f to 1f, .2f to .82f, .48f to .05f), mark)
+            }
+            PageTurn.Slide -> { drawRoundRect(mark.copy(alpha = .45f), Offset.Zero, Size(w, h), r); drawRoundRect(mark, Offset(size.width - w, 0f), Size(w, h), r) }
+            PageTurn.None -> drawRoundRect(mark, Offset(left, 0f), Size(w, h), r)
+        }
+    }
+}
+
+/** How a page goes over to the next ([PageTurn]), as pictures: in both readers' settings. Where graphics are light nothing curls, so that isn't there, and what is done [instead] is lit. */
+internal fun LazyListScope.pageTurn(store: Store, now: PageTurn, instead: PageTurn, set: (PageTurn) -> Unit) = item("page turn", SettingRow) {
+    val here = now.here(store.light, instead)
+    PictureTiles(tr("Page turn"), if (store.light) PageTurn.entries - PageTurn.Curl else PageTurn.entries, here, { it.label }, note = tr("How a page goes over to the next"),
+        lead = { SettingIcon(Icons.paper, Hue.blue) }, height = 56.dp, picture = { x, on -> PageTurnPicture(x, on) }) { x -> if (x != here) set(x) }
+}
 
 /**
  * A page with its tap zones ([TapZones]): the third that goes back and the one that goes on shaded, each with its arrow,

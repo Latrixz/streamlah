@@ -47,6 +47,10 @@ class MihonScaleTest {
         println("Imported in ${(System.nanoTime() - t0) / 1_000_000} ms, sync.json written ${fake.syncWrites - writes} times")
         val s = store.saved
         assertEquals(1600, s.library.size)
+        // All of its history too, and Keep reading made of it without holding a screen.
+        assertEquals(1600, s.history.size)
+        val took = (1..5).minOf { val t1 = System.nanoTime(); assertEquals(1600, store.watchingIn(Media.Manga, true).size); (System.nanoTime() - t1) / 1_000_000 }
+        println("Keep reading made in $took ms"); assertTrue(took < 300, "$took ms")
         assertEquals(800, s.library.count { goneMihonId(it.source) != null })
         assertEquals(cats.toSet(), s.collections.map { it.name }.toSet())
         assertTrue(s.collections.all { it.items.size in 177..178 })

@@ -119,6 +119,22 @@ class TitleSearchTest {
         val before = joinTitles(listOf(got(null, m, t("The Mentalist", TMDB, 2023, "TvSeries", "o")), seasons) + yearless, "the mentalist", null); assertEquals(listOf(1, 1, 7), before.titles.map { it.at.size })
         for ((x, n) in listOf("Dark Season Two" to 2, "Dark: The Complete Second Season" to 2, "Dark Complete Season 2" to 2)) assertEquals("Dark" to n, seasonOf(x), x)
     }
+    /** "hail Mary" (Telegram 3515): the film of 2026 again at the end, twice. TMDB has a The Hail Mary of 2026 too, and ten more so named. */
+    @Test fun hailMary() {
+        fun m(name: String, year: Int?, id: String) = t(name, TMDB, year, "Movie", id)
+        val hail = m("Hail Mary", 2026, "1"); val the = m("The Hail Mary", 2026, "2"); val godard = m("Hail Mary", 1985, "3")
+        val explore = got(null, hail, godard, m("Hail Mary", 2011, "4"), the, m("Hail Mary", 2025, "5"), m("Hail Mary", null, "6"), m("The Hail Mary", 2021, "7"))
+        val views = mapOf(hail.key to 16.3, godard.key to 1.7, the.key to 1.5)
+        val dated = got(src("S"), t("Hail Mary (2026)", "S", 2026)); val bare = got(src("C"), t("Hail Mary", "C", type = "Movie")); val other = got(src("T"), t("The Hail Mary", "T", 2026, "Movie"))
+        fun at(l: List<SearchAnswer>, views: Map<String, Double>) = joinTitles(l, "hail mary", null, popular = { views[it.key] }).titles.associate { it.title.key to it.at.mapNotNull { a -> a.source?.name }.sorted() }
+        for (l in listOf(listOf(explore, dated, bare, other), listOf(explore, other, bare, dated), listOf(dated, other, explore, bare), listOf(other, explore, dated, bare))) {
+            val j = at(l, views); assertEquals(7, j.size); assertEquals(listOf("C", "S"), j[hail.key]); assertEquals(listOf("T"), j[the.key])
+        }
+        // Written with The and told no year, it isn't the better known one without.
+        assertTrue("U" !in at(listOf(explore, got(src("U"), t("The Hail Mary", "U", type = "Movie"))), views)[hail.key].orEmpty())
+        // None of them far better known: neither for sure, as before.
+        val even = at(listOf(explore, dated, bare), views + (godard.key to 9.0)); assertEquals(8, even.size); assertEquals(listOf("S"), even[hail.key])
+    }
     /** A channel isn't a show, whatever its source calls it. */
     @Test fun channelsApart() {
         assertTrue(channelOf(t("📺 24/7 The Mentalist", "P", type = "TvSeries"), "the mentalist")); assertTrue(channelOf(t("ESPN", "P", type = "Live"), "espn"))

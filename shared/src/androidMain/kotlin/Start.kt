@@ -76,6 +76,12 @@ object Shared {
         when (e.keyCode) { android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN, android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT, android.view.KeyEvent.KEYCODE_TAB -> platform.arrowsUsed(true) }
     }
     fun touched(e: android.view.MotionEvent) { if (store != null && e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_FINGER) platform.arrowsUsed(false) }
+    private var drags: MouseDrag? = null
+    /** A touch on its way to the screen: on a television a mouse's drag goes on as a finger's ([MouseDrag]). */
+    fun dragged(at: android.app.Activity, e: android.view.MotionEvent, send: (android.view.MotionEvent) -> Boolean): Boolean {
+        if (store == null || !platform.isTv) return send(e)
+        return (drags ?: MouseDrag(android.view.ViewConfiguration.get(at).scaledTouchSlop.toFloat()).also { drags = it }).pass(e, send)
+    }
     internal fun floating(on: Boolean) { platform.floating = on }
     internal fun left() = platform.left()
     internal fun back() = platform.back()

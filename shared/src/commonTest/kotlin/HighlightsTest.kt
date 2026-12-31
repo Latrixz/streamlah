@@ -28,7 +28,14 @@ class HighlightsTest {
         assertNull(spanOf(b, all))
     }
     @Test fun lines() {
-        val got = linesOf(listOf(span(1, 24, 2, 9), span(2, 5, 2, 12), span(2, 15, 2, 17)), all)
-        assertEquals(mapOf(1 to listOf(24..37), 2 to listOf(0..11, 15..16)), got)
+        val got = linesOf(listOf(span(1, 24, 2, 9), span(2, 5, 2, 12), span(2, 15, 2, 17)).map { it to Pen.Orange }, all)
+        assertEquals(mapOf(1 to listOf(Lit(24..37, Pen.Orange)), 2 to listOf(Lit(0..11, Pen.Orange), Lit(15..16, Pen.Orange))), got)
+    }
+    /** Two colours over each other: the newest's (the first), never both. */
+    @Test fun colours() {
+        val got = linesOf(listOf(span(2, 5, 2, 9) to Pen.Blue, span(2, 0, 2, 12) to Pen.Yellow), all)
+        assertEquals(mapOf(2 to listOf(Lit(0..4, Pen.Yellow), Lit(5..8, Pen.Blue), Lit(9..11, Pen.Yellow))), got)
+        assertEquals(Pen.Orange, MarkedWords(0, 0, 1).pen); assertEquals(Pen.Orange, MarkedWords(0, 0, 1, "of a later version").pen)
+        assertEquals("green", b.marked(span(1, 4, 1, 17), all, Pen.Green).mark!!.ink)
     }
 }

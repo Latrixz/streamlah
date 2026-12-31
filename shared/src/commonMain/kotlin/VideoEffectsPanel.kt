@@ -185,16 +185,18 @@ fun VideoEffectsPanel(player: Player, type: String?, /** How the picture is made
                     val cards: @Composable (Modifier) -> Unit = { m ->
                         Cards(Upscale.entries, up.mode, first, m, { it.name }) { u, pick -> EffectCard(u.label, tr(u.about), u.letter, u == up.mode, pick, { EyePicture(u) }) { scale { it.copy(mode = u) } } }
                     }
-                    val quality: @Composable (Modifier) -> Unit = { m -> SwitchLine(listOf(tr("Lightest"), tr("Fast"), tr("Best")), if (up.best) 2 else if (up.least) 0 else 1, m, 38.dp) { scale { u -> u.copy(best = it == 2, least = it == 0) } } }
+                    val quality: @Composable (Modifier) -> Unit = { m -> SwitchLine(listOf(tr("Lightest"), tr("Fast"), tr("Best")), if (up.best) 2 else if (up.least) 0 else 1, m, 38.dp) { scale { u -> u.copy(best = it == 2, least = it == 0, simple = it == 0 && u.simple) } } }
+                    // Where there is only the one way to draw it, there's nothing to choose between.
+                    val simply = store.platform.upscalesSimply
                     val every: @Composable (Modifier) -> Unit = { m ->
                         Row(m.pressable(12.dp) { store.setPrefs { it.copy(upscaleAll = !it.upscaleAll) } }.padding(horizontal = 4.dp, vertical = 5.dp).testTag("everyVideo"), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                             Txt(tr("Every video"), LocalType.current.small.copy(color = Ink.ivory), Modifier.weight(1f).padding(end = 8.dp), 2); Toggle(prefs.upscaleAll)
                         }
                     }
-                    if (narrow) { cards(Modifier); Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { Anime4KMark(Modifier.padding(start = 4.dp)); strength?.invoke(Modifier.weight(1f)) }; Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) { quality(Modifier.weight(1.35f)); every(Modifier.weight(1f)) } }
+                    if (narrow) { cards(Modifier); Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { Anime4KMark(Modifier.padding(start = 4.dp)); strength?.invoke(Modifier.weight(1f)) }; Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) { if (!simply) quality(Modifier.weight(1.35f)); every(Modifier.weight(1f)) } }
                     else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         cards(Modifier.weight(1f))
-                        Column(Modifier.width(212.dp), Arrangement.spacedBy(6.dp)) { Anime4KMark(Modifier.padding(start = 4.dp, top = 2.dp)); quality(Modifier.fillMaxWidth()); every(Modifier.fillMaxWidth()) }
+                        Column(Modifier.width(212.dp), Arrangement.spacedBy(6.dp)) { Anime4KMark(Modifier.padding(start = 4.dp, top = 2.dp)); if (!simply) quality(Modifier.fillMaxWidth()); every(Modifier.fillMaxWidth()) }
                     }
                     if (up.drawn && !anime && !prefs.upscaleAll) Txt(tr("Only anime and cartoons are upscaled. Turn on Every video for this one too."), LocalType.current.small.copy(color = Ink.pandan), Modifier.padding(horizontal = 4.dp), 3)
                 }

@@ -84,6 +84,17 @@ class MangaHostTest {
         assertTrue(text.length > 200)
     }
 
+    /** A cookie for a whole site, given by its www (Wattpad's): the runtime's OkHttp asks its list of public suffixes. */
+    @Test fun readsPublicSuffixes() {
+        val loader = MangaRuntime::class.java.getDeclaredField("host").apply { isAccessible = true }.get(host)!!.javaClass.classLoader!!
+        val urls = loader.loadClass("okhttp3.HttpUrl"); val cookies = loader.loadClass("okhttp3.Cookie")
+        assertTrue("the runtime's own OkHttp", urls != okhttp3.HttpUrl::class.java)
+        val url = urls.getMethod("get", String::class.java).invoke(null, "https://www.wattpad.com/")
+        fun parsed(cookie: String) = cookies.getMethod("parse", urls, String::class.java).invoke(null, url, cookie)
+        assertTrue(parsed("lang=1; path=/; domain=.wattpad.com") != null)
+        assertTrue("not for all of .com", parsed("lang=1; path=/; domain=.com") == null)
+    }
+
     /** IReader's extensions (GitHub issue 30): its .apk loaded on IReader's own API, a chapter's text. Instrumentation argument "ireaderApk". */
     @Test fun readsAnIReaderChapter() {
         val url = InstrumentationRegistry.getArguments().getString("ireaderApk")

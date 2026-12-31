@@ -29,7 +29,7 @@ class MihonCounts {
     var library by mutableStateOf(false)
     var mine by mutableIntStateOf(0); var lists by mutableIntStateOf(0); var chapters by mutableIntStateOf(0)
     var opening by mutableStateOf<Pair<Int, Int>?>(null)
-    var reading by mutableIntStateOf(0); var unopened by mutableIntStateOf(0)
+    var reading by mutableIntStateOf(0)
     var missing by mutableStateOf<List<String>>(emptyList())
     var done by mutableStateOf(false)
 }
@@ -44,6 +44,10 @@ class MihonImport(val plan: Store.MihonPlan, val canKeep: Boolean) {
     var movedOut by mutableStateOf<Int?>(null)
     /** Its titles of sources that Streamlah can't open ([Store.MihonPlan.closed]) come into the library all the same. */
     var keepClosed by mutableStateOf(true)
+    /** Those read or watched there but never saved ([MihonBackup.unsaved]) come too, into Keep reading and Keep watching. */
+    var keepUnsaved by mutableStateOf(true)
+    /** Its NSFW titles, those only read among them where they come too; null for none. */
+    val nsfw get() = plan.nsfw?.let { if (keepUnsaved) it else it.withoutUnsaved() }?.takeIf { it.titles > 0 }
     var installing by mutableStateOf(false)
     var installed by mutableStateOf<List<String>>(emptyList())
     /** NSFW titles kept for the space, put in it now: null until so. */
@@ -59,7 +63,7 @@ class MihonImport(val plan: Store.MihonPlan, val canKeep: Boolean) {
 fun MihonImportPage(nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val m = store.mihon ?: run { LaunchedEffect(Unit) { nav.pop() }; return }
-    val p = m.plan; val b = p.backup; val nsfw = p.nsfw
+    val p = m.plan; val b = p.backup; val nsfw = remember(m, m.keepUnsaved) { m.nsfw }
     val edge = if (wide) 28.dp else 20.dp
     val first = remember { FocusRequester() }
     val list = rememberLazyListState()
@@ -79,12 +83,21 @@ fun MihonImportPage(nav: Nav) {
                 if (p.install.isNotEmpty()) {
                     heading(tr("Sources to install"))
                     for (x in p.install) item(contentType = SettingRow) { Pick(x.second.name.removePrefix("Tachiyomi: "), false, opens = false) {} }
-                    aside(tr("From the lists of extensions in your backup"))
+                    // QuickNovel's has none: LNReader's own list gives them.
+                    if (b.app != QUICKNOVEL) aside(tr("From the lists of extensions in your backup"))
                 }
                 if (p.missing.isNotEmpty()) {
                     heading(tr("Not found here"))
                     for (x in p.missing) item(contentType = SettingRow) { Pick(x, false, opens = false) {} }
                     aside(tr("Their titles are kept all the same. They open once a source of theirs is installed in Extensions"))
+                }
+                // Of all it holds, NSFW ones too: one answer for both.
+                val unsaved = b.unsaved.size + (p.nsfw?.unsaved?.size ?: 0)
+                if (unsaved > 0) {
+                    heading(tr("{1} titles in your history that aren't in your library", unsaved))
+                    item(contentType = SettingRow) { Pick(tr("Bring them too"), m.keepUnsaved, note = tr("With the place you were at, but not in My list")) { m.keepUnsaved = true } }
+                    item(contentType = SettingRow) { Pick(tr("Leave them out"), !m.keepUnsaved) { m.keepUnsaved = false } }
+                    aside(tr("Those whose source isn't installed open once it is"))
                 }
                 if (p.closed.isNotEmpty()) {
                     heading(tr("{1} titles that Streamlah can't open", p.closed.size))
@@ -93,12 +106,12 @@ fun MihonImportPage(nav: Nav) {
                     aside(tr("From sources only the other app has: {1}", p.closed.groupBy { b.sources[it.source] ?: it.source }.entries.sortedByDescending { it.value.size }.joinToString(", ") { it.key }))
                 }
                 p.others?.let { o ->
-                    heading(tr("{1} titles that aren't NSFW", o.library.size))
+                    heading(tr("{1} titles that aren't NSFW", if (m.keepUnsaved) o.titles else o.library.size))
                     item(contentType = SettingRow) { Pick(tr("Put them in my library"), m.othersOut, note = tr("Outside this private space")) { m.othersOut = true } }
                     item(contentType = SettingRow) { Pick(tr("Put them in this private space too"), !m.othersOut) { m.othersOut = false } }
                 }
                 if (nsfw != null) {
-                    heading(tr("{1} NSFW titles", nsfw.library.size))
+                    heading(tr("{1} NSFW titles", nsfw.titles))
                     if (m.canKeep) item(contentType = SettingRow) { Pick(tr("Keep them for my private space"), m.way == NsfwWay.Keep, note = tr("Locked here. They're in it the next time you open it")) { m.way = NsfwWay.Keep } }
                     item(contentType = SettingRow) { Pick(tr("Put them in now"), m.way == NsfwWay.Now, note = tr("Asks for your private space's password, or makes one")) { m.way = NsfwWay.Now } }
                     item(contentType = SettingRow) { Pick(tr("Leave them out"), m.way == NsfwWay.Out) { m.way = NsfwWay.Out } }
@@ -128,7 +141,7 @@ fun MihonImportPage(nav: Nav) {
                 item(contentType = SettingRow) { Pick(if (b.plain) tr("Chapters marked read") else tr("Chapters and episodes marked"), false, value = c.chapters.toString(), opens = false) {} }
                 m.movedOut?.let { n -> item(contentType = SettingRow) { Pick(tr("Put in your library, outside this private space"), false, value = n.toString(), opens = false) {} } }
                 if (nsfw != null) item(contentType = SettingRow) {
-                    val n = nsfw.library.size
+                    val n = nsfw.titles
                     when {
                         m.putIn != null -> Pick(tr("Put in your private space"), false, value = (m.putIn ?: 0).toString(), opens = false) {}
                         m.way == NsfwWay.Keep && (m.kept ?: 0) > 0 -> Pick(tr("Kept for your private space"), false, value = n.toString(), opens = false) {}
@@ -142,7 +155,6 @@ fun MihonImportPage(nav: Nav) {
                     aside(tr("Their titles are kept all the same. They open once a source of theirs is installed in Extensions"))
                 }
                 if (b.placed) aside(tr("What you read and watched is marked as each title is opened or updated, by how far you were: it may be a little off"), top = 6.dp)
-                if (c.unopened > 0) aside(tr("{1} couldn't be opened just now: import again later.", c.unopened), top = 6.dp)
                 if (!store.platform.reads) aside(tr("Manga can't be read on this device. Import it on another, and sync brings it here."), top = 6.dp)
             }
         }

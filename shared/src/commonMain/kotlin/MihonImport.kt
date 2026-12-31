@@ -44,10 +44,15 @@ data class MihonBackup(val manga: List<Manga>, val categories: List<String>, val
     /** How many of the library are what, by name. */
     val kinds: List<Pair<String, Int>> get() {
         val of = library.groupingBy { m -> when (cameFrom(m.source)) {
-            CameFrom.Mihon -> 0; CameFrom.Tsundoku, CameFrom.IReader, CameFrom.LNReader -> 1; CameFrom.Aniyomi -> 2; CameFrom.CloudStream -> 3
+            CameFrom.Mihon -> 0; CameFrom.Tsundoku, CameFrom.IReader, CameFrom.LNReader, CameFrom.QuickNovel -> 1; CameFrom.Aniyomi -> 2; CameFrom.CloudStream -> 3
             CameFrom.Other -> when (m.type) { NovelParts.KIND -> 1; "Video" -> 3; else -> 0 } } }.eachCount()
         return listOf(tr("Manga"), tr("Novels"), tr("Anime"), tr("Films and shows")).mapIndexed { i, n -> n to (of[i] ?: 0) }
     }
+    /** Read or watched there but never put in its library; not those taken out of its history since (Mihon keeps them without a date), nor those of sources only the other app has, which would never open. */
+    val unsaved by lazy { manga.filter { !it.favorite && (it.history.values.any { at -> at > 0 } || (it.place?.at ?: 0) > 0) && cameFrom(it.source) != CameFrom.Other } }
+    fun withoutUnsaved() = copy(manga = library)
+    /** How many titles an import of it brings. */
+    val titles get() = library.size + unsaved.size
     /** Its categories that the library uses. */
     val usedCategories by lazy { val used = library.flatMapTo(HashSet()) { it.categories }; categories.filter { it in used } }
 }

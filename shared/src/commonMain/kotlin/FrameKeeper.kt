@@ -22,7 +22,7 @@ class FrameKeeper(private val store: Store) {
     fun facts(profile: String = saved.profile): FrameFacts {
         val mine = saved.tallies.filterKeys { it.substringBefore('|') == profile }.values
         return factsOf(mine, store.watchedMs(profile), store.friends.book(profile).contacts.count { it.bond == Bond.Friend }, role(profile),
-            saved.ownKeys[profile]?.let { saved.given[it] }.orEmpty().toSet(), serverDay ?: localDay(store.platform.now()))
+            saved.ownKeys[profile]?.let { saved.given[it] }.orEmpty().toSet(), serverDay ?: localDay(store.platform.now()), store.listenedMs(profile))
     }
     /** The team frame the server's list gives [profile], as last heard. */
     fun role(profile: String = saved.profile): String? = saved.ownKeys[profile]?.let { saved.team[it] }

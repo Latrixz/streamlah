@@ -21,7 +21,15 @@ data class MusicSaved(
     val words: List<SongWords> = emptyList(),
     /** What the person says songs of theirs are ([SongDetails]). */
     val details: List<SongDetails> = emptyList(),
+    /** Playlists kept first, by their ids. */
+    val pinned: List<String> = emptyList(),
+    /** The sources in the person's order, and those hidden. */
+    val sources: SourceOrder = SourceOrder(),
+    /** What Music showed last ([MusicStore.shown]): this device's own, never synced. */
+    val shown: String? = null,
 ) {
+    /** The playlists as they are shown: the pinned first. */
+    val listsShown by lazy(LazyThreadSafetyMode.PUBLICATION) { if (pinned.isEmpty()) lists else lists.sortedBy { it.id !in pinned } }
     private val detailsBy by lazy(LazyThreadSafetyMode.PUBLICATION) { details.associateBy { it.key } }
     fun detailsFor(s: Song) = if (details.isEmpty()) null else detailsBy[s.key]
     private val wordsOf by lazy(LazyThreadSafetyMode.PUBLICATION) { words.associateBy { it.key } }
@@ -40,6 +48,7 @@ data class MusicSaved(
         (keptDown + b.keptDown).distinct(), choices,
         words + b.words.filter { x -> words.none { it.key == x.key } },
         details + b.details.filter { x -> details.none { it.key == x.key } },
+        (pinned + b.pinned).distinct(), sources.takeIf { it != SourceOrder() } ?: b.sources, shown ?: b.shown,
     ).detailed()
     companion object { const val RECENT = 50 }
 }
@@ -48,6 +57,14 @@ data class MusicSaved(
 @Serializable @Immutable
 data class SongWords(val key: String, val text: String? = null, val from: String? = null, val shift: Long = 0) {
     companion object { /** Longer than any song's. */ const val MOST = 20_000 }
+}
+
+/** Music's sources as the person put them ([order], by id; ones added since come after), and those they hid: left out of the list and of the search. */
+@Serializable @Immutable
+data class SourceOrder(val order: List<String> = emptyList(), val hidden: List<String> = emptyList()) {
+    /** [all] in this order; until it is chosen, those the person added first, then Audius and radio. */
+    fun of(all: List<MusicSource>) = if (order.isEmpty()) all.sortedBy { if (it.id == Audius.ID) 1 else if (it.id == RadioBrowser.ID) 2 else 0 }
+        else all.sortedBy { s -> order.indexOf(s.id).let { if (it < 0) order.size else it } }
 }
 
 /** The person's choices of their music's downloads: the same on each of their devices. */

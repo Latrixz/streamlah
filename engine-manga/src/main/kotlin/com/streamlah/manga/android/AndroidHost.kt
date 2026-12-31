@@ -12,6 +12,10 @@ import dalvik.system.PathClassLoader
 /** The host on Android, where the boot class (MangaRuntime) makes it: extensions are .apk files, run as Mihon runs them. */
 class AndroidHost(context: Context, hooks: Map<String, Any>) {
     private val app = context.applicationContext as Application
+    // The runtime's own copy of OkHttp: only the app's is given its context as the app starts (androidx.startup). Without
+    // it, it can't read its list of public suffixes (PublicSuffixDatabase.list, an asset of the app's), which it asks at
+    // a cookie for a whole site (.wattpad.com from www.wattpad.com), and the request failed. Before any client is made.
+    init { okhttp3.OkHttp.initialize(app) }
     private val host = MangaHost(app, hooks, Opener { file, parent -> open(file, parent) })
 
     fun ask(request: String): String = host.ask(request)

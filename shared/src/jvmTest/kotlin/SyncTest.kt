@@ -76,6 +76,9 @@ class SyncTest {
         /** What the web answers. */
         val pages = HashMap(web)
         override suspend fun read(name: String) = files[name]
+        /** Taken for a phone: no window of its own. */
+        var phone = false; private val window = real.hasWindow
+        override val hasWindow get() = window && !phone
         /** Notifications shown (heading | text | the title a tap opens). */
         val shown = ArrayList<String>()
         override val hasNotifications get() = true
@@ -880,19 +883,43 @@ class SyncTest {
         val back = parseBackup(a.backup())!!.saved
         assertTrue(back.collections.single { it.id == id }.hidden); assertEquals(6, back.prefs.libraryEvery); assertEquals(NewDownloads.All, back.prefs.downloadNew)
     }
+    /** The Library's shelves hidden and put in order, and one Library for every kind (Silent Monarch, Discord): on the other device and in a backup; a private space's collections never named in the settings. */
+    @Test fun libraryShelves() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        val x = a.newCollection("One", t); val y = a.newCollection("Two", t)
+        a.arrangeShelves(listOf(y, "done", "media:Anime", x)); a.showShelf(x, false); a.showShelf("tracker:anilist", false); a.setOneLibrary(true)
+        assertEquals(setOf("done", "media:Anime"), a.prefs.orders.shelfPlaces.keys)
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertNull(b.sync.join(code)); b.sync.run(); b.takeKit()
+        fun placed(s: Store) = shelvesInOrder(s.prefs.orders, s.saved.collections, listOf("media:Anime", "media:Manga", "done", x, y))
+        for (s in listOf(a, b)) {
+            assertEquals(listOf(y, "done", "media:Anime", x, "media:Manga"), placed(s)); assertTrue(s.saved.collections.first { it.id == x }.away)
+            assertEquals(setOf("tracker:anilist"), s.prefs.orders.shelvesOff); assertTrue(s.prefs.orders.oneLibrary)
+            assertTrue(outOfHidden(listOf(t), s.saved.collections).isEmpty(), "a hidden shelf's titles are out of All")
+        }
+        db.clock += 1000; b.showShelf(x, true); b.sync.run(); a.sync.run()
+        assertFalse(a.saved.collections.first { it.id == x }.away); assertEquals(4, a.saved.collections.first { it.id == x }.place)
+        da.clock = db.clock + 1000; a.showShelf(y, false)
+        val back = parseBackup(a.backup())!!.saved
+        assertTrue(back.collections.first { it.id == y }.away); assertEquals(1, back.collections.first { it.id == y }.place); assertTrue(back.prefs.orders.oneLibrary)
+    }
     /**
      * Newest first on a manga's page (Discord: it went back to oldest on leaving): kept for every manga, not for shows; on the other
      * device and in a backup, and taken back to oldest there too.
      */
     @Test fun newestFirstKept() = runBlocking<Unit> {
         val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
-        a.setPrefs { it.copy(orders = Orders(newestFirst = setOf(Media.Manga), trackers = false, trackManga = true, cleanShorts = true, surf = true, surfDesk = true, listNumbers = true)) }
+        a.setPrefs { it.copy(orders = Orders(newestFirst = setOf(Media.Manga), trackers = false, trackManga = true, cleanShorts = true, surf = true, surfDesk = true, listNumbers = true, askPlace = true)) }
+        a.setOffCalendar(t, true)
         assertNull(a.sync.create()); val code = a.sync.state.code!!
         assertNull(b.sync.join(code)); b.sync.run(); b.takeKit()
         assertEquals(setOf(Media.Manga), b.prefs.orders.newestFirst)
         // Trackers' titles out of Keep watching (Discord "Duplication in continue watching"): on the other device and in a backup.
         assertTrue(b.prefs.orders.cleanShorts); assertTrue(parseBackup(a.backup())!!.saved.prefs.orders.cleanShorts)
         assertTrue(b.prefs.orders.surf && b.prefs.orders.surfDesk && b.prefs.orders.listNumbers); assertTrue(parseBackup(a.backup())!!.saved.prefs.orders.let { it.surf && it.surfDesk && it.listNumbers })
+        // A show hidden from the calendar.
+        assertTrue(b.offCalendar(t)); assertEquals(a.prefs.orders.offCalendar, parseBackup(a.backup())!!.saved.prefs.orders.offCalendar)
+        assertTrue(b.prefs.orders.askPlace); assertTrue(parseBackup(a.backup())!!.saved.prefs.orders.askPlace)
         assertTrue(b.prefs.orders.trackManga); assertFalse(b.prefs.orders.trackers); assertFalse(parseBackup(a.backup())!!.saved.prefs.orders.trackers)
         assertEquals(setOf(Media.Manga), parseBackup(a.backup())!!.saved.prefs.orders.newestFirst)
         db.clock += 1000; b.setPrefs { it.copy(orders = Orders()) }; b.sync.run(); a.sync.run()
@@ -1415,7 +1442,8 @@ class SyncTest {
     }
     @Test fun extensionsListedAtOnce() = runBlocking<Unit> {
         val server = Server(); val (a, da) = device(server, install = false); val (b, db) = device(server, install = false)
-        da.settingsScreen = true
+        // The same extension on both: Home may load it on the second before it is looked at below, and what it says then is kept.
+        da.settingsScreen = true; db.settingsScreen = true
         assertTrue(a.addRepo("https://l/repo.json").await()); val repo = a.saved.repos.single(); a.toggleInstall(repo.plugins.single(), repo).join()
         assertTrue(a.saved.installed.single().hasSettings)
         assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
@@ -1613,6 +1641,30 @@ class SyncTest {
         c.restore(c.planRestore(a.backup())!!, true)
         assertEquals(220_000, c.watchedMs(MAIN)); assertNotEquals(a.saved.here, c.saved.here)
         c.addWatched(1_000); assertEquals(221_000, c.watchedMs(MAIN)); assertEquals(220_000, a.watchedMs(MAIN))
+    }
+    /** Time listened: apart from the time watched, added up over devices, by the same rules, in a backup; its frames are its own, and no rank is got by it. */
+    @Test fun listenTime() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server, install = false); val (b, _) = device(server, install = false)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        // A minute at a time, and what is left of one as it rests.
+        a.music.heard(59_000); assertEquals(0, a.listenedMs(MAIN)); a.music.heard(2_000); assertEquals(61_000, a.listenedMs(MAIN)); a.music.heard(4_000); a.music.heard(0); assertEquals(65_000, a.listenedMs(MAIN)); assertEquals(0, a.watchedMs(MAIN))
+        b.addListened(35_000); b.sync.run(); a.sync.run(); a.takeKit(); b.sync.run(); b.takeKit()
+        assertEquals(100_000, a.listenedMs(MAIN)); assertEquals(100_000, b.listenedMs(MAIN))
+        // Music alone playing sends nothing for a quarter of an hour; a place read with it goes as places do.
+        a.sync.turn(); da.clock += PLACES_EVERY + 1000; a.addListened(60_000); assertTrue(a.sync.state.pending.keys.all(::onlyHeard)); a.sync.turn(); assertTrue(a.sync.state.pending.isNotEmpty())
+        da.clock += PLAYING_EVERY; a.sync.turn(); assertTrue(a.sync.state.pending.isEmpty())
+        // History off, or in a private space: not counted; begun in the space, it isn't the profile's once that locks.
+        a.setPrefs { it.copy(history = false) }; a.addListened(9_000); a.setPrefs { it.copy(history = true) }; assertEquals(160_000, a.listenedMs(MAIN))
+        a.music.heard(30_000); assertTrue(a.openSpace("hunter22", again = true)); a.music.heard(50_000); a.music.heard(50_000); a.music.heard(30_000); a.lockSpace(); a.music.heard(0); assertEquals(160_000, a.listenedMs(MAIN))
+        // 50 hours: two frames of listening, none of the ranks, and none put on.
+        a.addListened(50 * 3_600_000L); a.frames.earn()
+        assertEquals(setOf("vinyl", "headphones"), a.frames.look().earned.keys); assertNull(a.frames.look().shownFrame); assertEquals(0, a.frames.facts().hours); assertEquals(50, a.frames.facts().heard)
+        val (c, _) = device(server, install = false); c.restore(c.planRestore(a.backup())!!, true); assertEquals(a.listenedMs(MAIN), c.listenedMs(MAIN))
+        // A profile's own, gone with it.
+        a.saveProfile(null, "Kid", 7, Room.Ink, Accent.Lime, null, false); withTimeout(3000) { while (a.profiles.none { it.name == "Kid" }) delay(5) }; val kid = a.profiles.first { it.name == "Kid" }
+        withTimeout(3000) { while (a.saved.profile != kid.id) { a.enter(kid.id); delay(5) } }; a.addListened(5_000); assertEquals(5_000, a.listenedMs(kid.id))
+        withTimeout(5000) { while (a.saved.profile != MAIN) { a.enter(MAIN); delay(20) } }
+        da.clock += 1000; a.removeProfile(kid.id); withTimeout(3000) { while (a.profiles.any { it.id == kid.id }) delay(5) }; assertEquals(0, a.listenedMs(kid.id))
     }
     /**
      * Frames: what each device counts of a profile (days, sources, parties hosted) goes to the others and adds up, none counted twice;
@@ -2001,7 +2053,7 @@ class SyncTest {
     @Test fun readerLook() = runBlocking<Unit> {
         val server = Server(); val (a, _) = device(server); val (b, db) = device(server); val (c, _) = device(server, install = false)
         val look = ReaderLook(fit = PageFit.Whole, ground = PageGround.Gray, filter = PageFilter.Invert, tint = PageTint.Blue, tintStrength = 60, crop = true, stripWhenLong = true,
-            pageNumber = false, pull = false, speed = 7, volumeKeys = true, volumeInverted = true, awake = false, fullScreen = false, light = 30, tapZones = TapZones.Ends, clock = ReadClock(on = true, clear = true))
+            pageNumber = false, pull = false, speed = 7, volumeKeys = true, volumeInverted = true, awake = false, fullScreen = false, light = 30, tapZones = TapZones.Ends, clock = ReadClock(on = true, clear = true), turn = PageTurn.None)
         a.setPrefs { it.copy(reader = look) }
         assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
         assertEquals(look, b.prefs.reader)
@@ -2026,12 +2078,12 @@ class SyncTest {
     /** The novel reader's own: how fast it scrolls by itself, the screen kept on, the volume keys, its tap zones, its tint. Synced and backed up. */
     @Test fun novelReading() = runBlocking<Unit> {
         val server = Server(); val (a, _) = device(server); val (b, _) = device(server); val (c, _) = device(server, install = false)
-        a.setPrefs { it.copy(bookSpeed = 8, bookAwake = false, bookVolumeKeys = true, bookVolumeInverted = true, bookTint = PageTint.Red, bookTintStrength = 50, bookPages = true, bookTapZones = TapZones.Off, ambience = it.ambience.copy(clock = ReadClock(on = true, clear = true))) }
+        a.setPrefs { it.copy(bookSpeed = 8, bookAwake = false, bookVolumeKeys = true, bookVolumeInverted = true, bookTint = PageTint.Red, bookTintStrength = 50, bookPages = true, bookTapZones = TapZones.Off, ambience = it.ambience.copy(clock = ReadClock(on = true, clear = true), turn = PageTurn.Slide)) }
         assertFalse(a.prefs.reader.clock.on, "Manga's time is its own")
         assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
         assertEquals(listOf(8, 50), listOf(b.prefs.bookSpeed, b.prefs.bookTintStrength)); assertEquals(PageTint.Red, b.prefs.bookTint)
-        assertFalse(b.prefs.bookAwake); assertTrue(b.prefs.bookVolumeKeys && b.prefs.bookVolumeInverted && b.prefs.bookPages); assertEquals(TapZones.Off, b.prefs.bookTapZones); assertEquals(ReadClock(true, true), b.prefs.ambience.clock)
-        c.restore(c.planRestore(a.backup())!!, true); assertEquals(PageTint.Red, c.prefs.bookTint); assertEquals(8, c.prefs.bookSpeed); assertTrue(c.prefs.bookPages); assertEquals(TapZones.Off, c.prefs.bookTapZones); assertEquals(ReadClock(true, true), c.prefs.ambience.clock)
+        assertFalse(b.prefs.bookAwake); assertTrue(b.prefs.bookVolumeKeys && b.prefs.bookVolumeInverted && b.prefs.bookPages); assertEquals(TapZones.Off, b.prefs.bookTapZones); assertEquals(ReadClock(true, true), b.prefs.ambience.clock); assertEquals(PageTurn.Slide, b.prefs.ambience.turn); assertEquals(PageTurn.Curl, b.prefs.reader.turn, "Manga's is its own")
+        c.restore(c.planRestore(a.backup())!!, true); assertEquals(PageTint.Red, c.prefs.bookTint); assertEquals(8, c.prefs.bookSpeed); assertTrue(c.prefs.bookPages); assertEquals(TapZones.Off, c.prefs.bookTapZones); assertEquals(ReadClock(true, true), c.prefs.ambience.clock); assertEquals(PageTurn.Slide, c.prefs.ambience.turn)
     }
     /** Novels' margins, left and right and above and below, as Lims asked: synced and backed up; put back, the screen's own again. */
     @Test fun novelMargins() = runBlocking<Unit> {
@@ -2158,6 +2210,23 @@ class SyncTest {
         // Taken back on one: gone from the other.
         da.clock = db.clock + 60_000; a.setFilmWatched(film, "m1", false); a.sync.run(); b.sync.run(); b.takeKit()
         assertNull(b.done(film)); assertTrue(b.completed().isEmpty())
+    }
+    /** A novel's glossary goes to the other devices and into a backup, each word by itself, the newest change first; one taken away goes from both. A space's is its own. */
+    @Test fun glossary() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server); val (c, _) = device(server, install = false)
+        val n = Title("The Ninth Sword", "n", "P/S", type = NovelParts.KIND); val o = Title("Another", "n2", "P/S", type = NovelParts.KIND)
+        fun words(s: Store, t: Title = n) = s.terms(t).map { it.second.word to it.second.said }
+        a.keepTerm(n, Term(" Wen ", TermWay.Say, "Wen Li", "the innkeeper")); a.keepTerm(n, Term("Hollow", TermWay.Keep)); a.keepTerm(o, Term("Wen", TermWay.Note, note = "a town")); a.swapTerms(n, true)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        assertEquals(listOf("Hollow" to "", "Wen" to "Wen Li"), words(b)); assertEquals("the innkeeper", b.terms(n).last().second.note); assertTrue(b.swapsTerms(n)); assertFalse(b.swapsTerms(o)); assertEquals(1, b.terms(o).size)
+        // Changed on the other, its word too: in the old one's place, on both.
+        db.clock = da.clock + 60_000; b.terms(n).last().let { (k, x) -> b.keepTerm(n, x.copy(word = "Old Wen", said = "Uncle Wen"), k) }; b.sync.run(); a.sync.run(); a.takeKit()
+        assertEquals(listOf("Hollow" to "", "Old Wen" to "Uncle Wen"), words(a))
+        assertFalse("innkeeper" in server.toString()); c.restore(c.planRestore(a.backup())!!, true); assertEquals(words(a), words(c)); assertTrue(c.swapsTerms(n))
+        da.clock = db.clock + 60_000; a.removeTerm(a.terms(n).first().first); a.sync.run(); b.sync.run(); b.takeKit(); assertEquals(listOf("Old Wen" to "Uncle Wen"), words(b))
+        // A private space has its own, kept through its lock, and says nothing of the profile's nor to it.
+        assertTrue(a.openSpace("hunter22", again = true)); assertTrue(a.terms(n).isEmpty()); a.keepTerm(n, Term("Wen", TermWay.Say, "Secret")); a.lockSpace(); delay(50)
+        assertEquals(listOf("Old Wen" to "Uncle Wen"), words(a)); assertFalse("Secret" in a.backup()); assertTrue(a.openSpace("hunter22")); assertEquals(listOf("Wen" to "Secret"), words(a)); a.lockSpace()
     }
     /** Bookmarks (a manga's page, a novel's paragraph, a video's moment) go to the other devices and into a backup, with their notes; one taken away goes from both. */
     @Test fun bookmarks() = runBlocking<Unit> {
@@ -2421,6 +2490,31 @@ class SyncTest {
         da.clock = db.clock + 5000; a.removeProfile(kid.id); withTimeout(3000) { while (a.profiles.any { it.id == kid.id }) delay(5) }
         assertFalse(kid.id in a.saved.ownPrefs); a.sync.run()
         assertTrue(server.get(a.sync.state.code!!, "k|" + profilePrefsKey(kid.id))?.deleted == true)
+    }
+    /** A phone's navigation bar, its style and Hide while scrolling, is each profile's own (a user with four profiles: one's changed them all): on its other
+     *  phones too, and a television's or computer's untouched one never takes its place. A profile left before that keeps the bar all had. */
+    @Test fun barOfEachProfile() = runBlocking<Unit> {
+        suspend fun Store.to(id: String) = withTimeout(5000) { while (saved.profile != id) { enter(id); delay(5) } }
+        val server = Server(); val (a, da) = device(server); val (tv, dt) = device(server); val (b, db) = device(server); da.phone = true; db.phone = true
+        a.setPrefs { it.copy(dock = Dock.Expanded, dockHides = false) }
+        a.saveProfile(null, "Kid", 7, Room.Ink, Accent.Lime, null, false); withTimeout(3000) { while (a.profiles.none { it.name == "Kid" }) delay(5) }; val kid = a.profiles.first { it.name == "Kid" }.id
+        a.setPrefs { it.copy(dock = Dock.Islands, dockHides = true) }
+        a.to(kid); assertEquals(Dock.Expanded, a.prefs.dock); assertFalse(a.prefs.dockHides)
+        da.clock += 1000; a.setPrefs { it.copy(dock = Dock.Wheel) }; a.to(MAIN); assertEquals(Dock.Islands, a.prefs.dock); assertTrue(a.prefs.dockHides)
+        // A computer's, with a bar never touched, changes something else in both: the phone keeps its bars.
+        assertNull(a.sync.create()); val code = a.sync.state.code!!; assertNull(tv.sync.join(code)); tv.takeKit()
+        dt.clock = da.clock + 1000; tv.setPrefs { it.copy(audio = "Thai", dock = Dock.Classic) }; tv.to(kid); tv.setPrefs { it.copy(audio = "Korean", dock = Dock.Classic) }
+        tv.sync.run(); a.sync.run(); a.takeKit()
+        assertEquals("Thai", a.prefs.audio); assertEquals(Dock.Islands, a.prefs.dock); a.to(kid); assertEquals("Korean", a.prefs.audio); assertEquals(Dock.Wheel, a.prefs.dock)
+        // Another phone has each profile's, and what it changes comes back.
+        assertNull(b.sync.join(code)); b.takeKit(); b.to(MAIN); assertEquals(Dock.Islands, b.prefs.dock); b.to(kid); assertEquals(Dock.Wheel, b.prefs.dock)
+        db.clock = dt.clock + 5000; b.setPrefs { it.copy(dock = Dock.Adaptive) }; b.sync.run(); a.sync.run(); a.takeKit(); assertEquals(Dock.Adaptive, a.prefs.dock)
+        a.to(MAIN); assertEquals(Dock.Islands, a.prefs.dock)
+        // Left before each had its own: the bar all had, whatever another profile chooses since; one said without a bar leaves it.
+        val before = JsonObject(Json.parseToJsonElement(own(Prefs(audio = "Hindi"))).jsonObject - setOf("dock", "dockHides")).toString()
+        val s = barsApart(Saved(prefs = Prefs(dock = Dock.Expanded, dockHides = false), ownPrefs = mapOf("kid" to before)))
+        withOwn(Prefs(dock = Dock.Wheel), s.ownPrefs["kid"]!!).let { assertEquals(Dock.Expanded, it.dock); assertFalse(it.dockHides); assertEquals("Hindi", it.audio) }
+        assertEquals(before, barOfOthers(own(Prefs(audio = "Hindi")), null)); assertEquals(Dock.Wheel, withOwn(Prefs(dock = Dock.Wheel), before).dock)
     }
     /** One set for every profile, as before (Watching and history, Shared): a change in any profile is every profile's, on every device. Back to each their own, each starts from that set. */
     @Test fun sharedSettings() = runBlocking<Unit> {
@@ -2736,6 +2830,16 @@ class SyncTest {
         assertEquals(setOf(Media.Audiobooks), b.prefs.hiddenMedia); assertEquals(1f, b.prefs.listenSpeed)
         // Each profile's own, as Shorts is.
         assertFalse("media" in Json.parseToJsonElement(personal(Prefs(media = Media.Audiobooks))).jsonObject)
+    }
+    /** How far a novel's chapter saved as sound is heard goes to the other devices and into a backup, by the novel's name and source; its file, and the list of what is saved, stay here. */
+    @Test fun spokenBookTravels() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, _) = device(server)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!))
+        val book = spokenOf(Title("Martial Peak", "/n/peak", "lnr/Novel Bin", type = "Novel"))
+        da.clock += 1000; a.watched(book, Episode("Chapter 12", null, 12, "/c/12", null, null, null), 60_000, 600_000); a.sync.run(); b.sync.run(); b.takeKit()
+        val at = b.progress(book)!!; assertEquals(60_000, at.positionMs); assertEquals("/c/12", at.data); assertTrue(at.title.spoken)
+        assertEquals("lnr/Novel Bin", novelOf(at.title).source); assertEquals("/n/peak", novelOf(at.title).url)
+        assertTrue(parseBackup(a.backup())!!.saved.history.any { it.title.key == book.key })
     }
     @Test fun exploreMadeIn() = runBlocking<Unit> {
         val server = Server(); val (a, _) = device(server); val (b, _) = device(server)

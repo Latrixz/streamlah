@@ -97,7 +97,7 @@ fun BoxScope.ProfileMenu(nav: Nav, slide: Modifier) {
     else if (wide) {
         Box(Modifier.fillMaxSize().background(Color(0x66000000)).clickable(null, null) { close() }.focusProperties { canFocus = false })
         val shape = RoundedCornerShape(20.dp)
-        // Beside the rail's picture; on a phone's side, under its picture at the far end.
+        // Beside the rail's picture; on a phone's side or a tablet, under its picture at the far end.
         val below = LocalTabsBelow.current
         Column((if (below) Modifier.align(Alignment.TopEnd).clearOfTop().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End)).padding(end = 28.dp, top = 68.dp, bottom = 8.dp) else Modifier.align(Alignment.TopStart).clearOfTop().padding(start = 96.dp, top = 12.dp)).width(300.dp)
             .graphicsLayer { val k = pop.value; scaleX = .55f + .45f * k; scaleY = scaleX; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (below != Lang.rtl) 1f else 0f, 0f); alpha = k.coerceIn(0f, 1f) }.panelled(shape).border(1.dp, Ink.line, shape)
@@ -144,7 +144,7 @@ fun ProfilePage(nav: Nav) {
     val music = Media.Music in store.prefs.mediaShown()
     val kept = store.downloads.all.filter { it.state == Saved2.Done }
     val taste = remember(s.library, s.history) { tasteOf(s.library + s.history.map { it.title }) }
-    val ms = store.watchedMs(me.id)
+    val ms = store.watchedMs(me.id); val heard = store.listenedMs(me.id)
     val glow = Ink.pandan
     Box(Modifier.fillMaxSize().ground()) {
         Column(Modifier.fillMaxSize().scrolls(nav.me).profileGlow(glow, if (wide) .2f else .5f, if (wide) .55f else .9f).clearOfTop().padding(top = 16.dp, bottom = 120.dp)) {
@@ -198,17 +198,30 @@ fun ProfilePage(nav: Nav) {
             )
             // Completed, pressed: the library's own page of it.
             val toDone = { nav.shelf = DONE_SHELF; nav.downloadsPart = false; nav.toTab(Tab.Library) }
-            // On a phone, one card with the four in it, a line between each; wider, a card each.
-            if (!wide) Row(Modifier.padding(horizontal = edge).fillMaxWidth().height(IntrinsicSize.Min).background(Ink.raised, RoundedCornerShape(22.dp)).border(1.dp, Ink.line, RoundedCornerShape(22.dp)).padding(vertical = 16.dp)) {
-                stats.forEachIndexed { i, (n, label) ->
-                    if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 4.dp).background(Ink.line))
-                    Column(Modifier.weight(1f).then(if (i == 1) Modifier.pressable(14.dp) { toDone() } else Modifier).padding(horizontal = 4.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
-                        Txt(n, type.title.copy(color = if (i == 0) Ink.pandan else Ink.ivory, textAlign = TextAlign.Center), maxLines = 1)
-                        Txt(label, type.small.copy(fontSize = 11.sp, lineHeight = 14.sp, textAlign = TextAlign.Center), maxLines = 2)
+            // On a phone, one card with the four in it, a line between each, and time listened under them once there is any; wider, a card each.
+            if (!wide) Column(Modifier.padding(horizontal = edge).fillMaxWidth().background(Ink.raised, RoundedCornerShape(22.dp)).border(1.dp, Ink.line, RoundedCornerShape(22.dp))) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 16.dp)) {
+                    stats.forEachIndexed { i, (n, label) ->
+                        if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 4.dp).background(Ink.line))
+                        Column(Modifier.weight(1f).then(if (i == 1) Modifier.pressable(14.dp) { toDone() } else Modifier).padding(horizontal = 4.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
+                            Txt(n, type.title.copy(color = if (i == 0) Ink.pandan else Ink.ivory, textAlign = TextAlign.Center), maxLines = 1)
+                            Txt(label, type.small.copy(fontSize = 11.sp, lineHeight = 14.sp, textAlign = TextAlign.Center), maxLines = 2)
+                        }
+                    }
+                }
+                if (heard >= 60_000L) {
+                    Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(1.dp).background(Ink.line))
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        Txt(tr("Time listened"), type.small, Modifier.weight(1f), 2); Txt(howLong(heard), type.label.copy(color = Ink.pandan), maxLines = 1)
                     }
                 }
             } else Row(Modifier.padding(horizontal = edge).widthIn(max = 980.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
-                stats.forEachIndexed { i, (n, label) -> Stat(n, label, i == 0, Modifier.weight(1f).fillMaxHeight().then(if (i == 1) Modifier.pressable(16.dp) { toDone() } else Modifier), wide) }
+                // With five, the times are given more room than the counts, so they stay on a line.
+                val time = if (heard >= 60_000L) 1.4f else 1f
+                stats.forEachIndexed { i, (n, label) ->
+                    if (i == 1 && heard >= 60_000L) Stat(howLong(heard), tr("Time listened"), true, Modifier.weight(time).fillMaxHeight(), wide)
+                    Stat(n, label, i == 0, Modifier.weight(if (i == 0) time else 1f).fillMaxHeight().then(if (i == 1) Modifier.pressable(16.dp) { toDone() } else Modifier), wide)
+                }
             }
             Spacer(Modifier.height(28.dp))
             val rows: @Composable () -> Unit = {
@@ -308,6 +321,9 @@ fun ProfilePage(nav: Nav) {
 private fun TopKey(icon: ImageVector, tip: String, onClick: () -> Unit) =
     Box(Modifier.pressable(20.dp, onClick = onClick).semantics { contentDescription = tip }.size(40.dp).background(Ink.raised, CircleShape), Alignment.Center) { Icon(icon, 19.dp, Ink.ivory) }
 
+/** "12 h 5 min", or "48 min" under an hour. */
+private fun howLong(ms: Long) = if (ms >= 3_600_000L) tr("{1} h {2} min", ms / 3_600_000L, ms / 60_000L % 60) else tr("{1} min", ms / 60_000L)
+
 @Composable
 internal fun Stat(n: String, label: String, lit: Boolean, modifier: Modifier, wide: Boolean) {
     val type = LocalType.current
@@ -351,7 +367,9 @@ private val tasteHues = listOf(Color(0xFF8FD3FF), Color(0xFFF59AD0), Color(0xFFF
 /** What it leans to: the most watched kind's share, large; every kind's share as one bar, and as chips. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun Taste(taste: List<Pair<String, Float>>, /** Whose: "you" ("{1} of what you watch is {2}"), or a friend's. */ theirs: Boolean = false) {
+internal fun Taste(kinds: List<Pair<String, Float>>, /** Whose: "you" ("{1} of what you watch is {2}"), or a friend's. */ theirs: Boolean = false) {
+    // A kind that comes to 0% is left out: a friend's comes as 0 itself, and a piece of the bar can't be of no width (Compose throws).
+    val taste = kinds.filter { it.second >= .005f }; if (taste.isEmpty()) return
     val type = LocalType.current
     val all = taste.sumOf { it.second.toDouble() }.toFloat().coerceAtLeast(.0001f)
     val hues = listOf(Ink.pandan) + tasteHues

@@ -117,12 +117,16 @@ private fun hasThe(name: String) = name.trimStart().let { it.length > 4 && it.st
  * year goes to a title of its name only where there is just one: "The Thing" without a year is neither of the two for sure.
  * Names that differ by The alone are one ("Mentalist" at a sloppy source), but not where each is another title's: with The Mentalist of 2008 and a
  * Mentalist of 2023, one that tells no year is the one written as it is.
+ * Where Explore has both of about one year (Hail Mary and The Hail Mary, 2026), each is only what is written as it is.
+ * One that tells no year goes to a film or show far better known than all others of its name ([popular], TMDB's measure): its page reads what each
+ * source has, and passes over one that turns out to be another.
  * A season that is a title of its own at its source goes into its show, where there is one, else with the show's other seasons into one; not where a season is [query].
  * In the order they came, so what is shown stays where it is as more come after it.
  */
 fun joinTitles(
     arrivals: List<SearchAnswer>, query: String, english: String?, called: (Title) -> List<String> = { emptyList() },
     keeps: (Title, Source?) -> Boolean = { _, _ -> true }, mediaOf: ((Title, Source?) -> Media)? = null, books: (Source) -> Boolean = { false },
+    popular: (Title) -> Double? = { null },
 ): JoinedTitles {
     class Entry(var title: Title, val form: String?, val media: Media?) { val at = ArrayList<TitleAt>(); val names = LinkedHashSet<String>(); var year = title.year; var film = filmOf(title); var wanted = false; var named = false; /** One of several of its name, not told which: all such are in this one. */ var unsure = false; /** The show these are seasons of, while the show itself hasn't come. */ var show: String? = null; /** Written with The, without it, or both ways. */ val the = HashSet<Boolean>(2) }
     val entries = ArrayList<Entry>(); val by = HashMap<String, MutableList<Entry>>(); val had = HashSet<String>(); var aside = 0 // Every title of a source left out.
@@ -152,6 +156,10 @@ fun joinTitles(
     // The years Explore has titles of a name in: a year only a source gives is often wrong ("The Mentalist", 2011), and makes no second title for those that tell none.
     val sure = HashMap<String, MutableList<Pair<Int, Boolean?>>>()
     for (x in read) if (x.source == null && x.form == "video" && x.since != null) sure.getOrPut(x.plain) { ArrayList(2) } += x.since to x.film
+    // Explore's by each way a name is written, where it has both: "Hail Mary" and "The Hail Mary", both of 2026.
+    val bothWays = HashMap<String, HashMap<Boolean, MutableList<Pair<Int, Boolean?>>>>()
+    for (x in read) if (x.source == null && x.form == "video" && x.since != null) bothWays.getOrPut(x.plain) { HashMap(2) }.getOrPut(x.the) { ArrayList(2) } += x.since to x.film
+    bothWays.values.removeAll { it.size < 2 }
     /** Whether [e] is another title than one written [the], of [year] where it is told, where only one of the two tells a year: one Explore doesn't have, or they differ by The and by it their years are apart. */
     fun other(e: Entry, plain: String, the: Boolean, year: Int?, film: Boolean?): Boolean {
         val its = e.year.takeIf { e.show == null }
@@ -159,10 +167,16 @@ fun joinTitles(
         val told = year ?: its; val has = sure[plain].fit()
         if (told != null && (year == null || its == null) && (year != null || e.at.none { it.source == null }) && has.isNotEmpty() && has.none { kotlin.math.abs(it - told) <= 1 }) return true
         if (the in e.the) return false
+        if (told != null) bothWays[plain]?.let { w -> if (listOf(true, false).all { k -> w[k].fit().any { kotlin.math.abs(it - told) <= 1 } }) return true }
         val known = years[plain] ?: return false
         fun of(w: Boolean) = known[w].fit()
         val ours = if (year != null) listOf(year) else of(the); val theirs = if (its != null) listOf(its) else e.the.flatMap(::of)
         return (year == null || its == null) && ours.isNotEmpty() && theirs.isNotEmpty() && ours.none { y -> theirs.any { kotlin.math.abs(it - y) <= 1 } }
+    }
+    /** The one of [l] far better known than each of the others, or null: not Dune of 1984 or of 2021. */
+    fun known(l: List<Entry>): Entry? {
+        val by = l.map { e -> e to (e.at.firstOrNull { it.source == null }?.let { popular(it.title) } ?: 0.0) }.sortedByDescending { it.second }
+        return by.firstOrNull()?.takeIf { (_, p) -> p >= 5 && by.drop(1).all { p >= it.second * 5 } }?.first
     }
     for (a in read) {
         val t = a.title; val written = a.written; val year = a.year; val others = called(t); val film = a.film; val form = a.form; val part = a.part; val bare = a.bare; val the = a.the
@@ -178,7 +192,7 @@ fun joinTitles(
         val same = named.filter { e -> (film == null || e.film == null || e.film == film) && (year == null || e.year == null || kotlin.math.abs(year - e.year!!) <= 1 || e.show != null && season == null && film != true && year < e.year!!) && !(e.unsure && year != null) }
         // Of two that fit (a remake a year later), the one of its very year; not told which, it stays by itself. A year or kind a source has wrong
         // doesn't make another title of a name that can be only one's, nor a kind alone in the same year, unless that source lists both.
-        val hit = same.singleOrNull() ?: same.filter { year != null && it.year == year }.singleOrNull() ?: same.firstOrNull { it.unsure } ?: same.firstOrNull { it.show != null && year == null && a.source != null } ?: named.singleOrNull()?.takeIf { e -> same.isEmpty() && a.source != null && (year == null || e.at.none { it.source?.id == a.source.id }) && (year != null && e.year == year || (listOf(bare) + others).any { sureName(joinName(it), it) }) }
+        val hit = same.singleOrNull() ?: same.filter { year != null && it.year == year }.singleOrNull() ?: (if (year == null && a.source != null) known(same) else null) ?: same.firstOrNull { it.unsure } ?: same.firstOrNull { it.show != null && year == null && a.source != null } ?: named.singleOrNull()?.takeIf { e -> same.isEmpty() && a.source != null && (year == null || e.at.none { it.source?.id == a.source.id }) && (year != null && e.year == year || (listOf(bare) + others).any { sureName(joinName(it), it) }) }
         if (hit == null && season != null) {
             // Begun before this season; of more than one, the latest that was. Told no year, where there is one; else with those that are of one of them, not told which.
             val of = (namesIn(part!!.first) + listOfNotNull(looseName(joinName(part.first)))).flatMap { by[it].orEmpty() }.distinct().filter { e -> e.form == form && e.film != true && (e.show != null || year == null || e.year == null || e.year!! <= year + 1) && !other(e, a.plain, the, null, film) }

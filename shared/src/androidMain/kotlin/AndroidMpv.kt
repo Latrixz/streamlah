@@ -131,6 +131,7 @@ internal class AndroidMpv private constructor(private val h: Long, private val s
     companion object {
         fun make(c: Context): AndroidMpv? = if (!MpvPack.load(c)) null else MpvJni.create().takeIf { it != 0L }?.let { AndroidMpv(it, File(c.cacheDir, "shaders")) }
     }
+    override val tellsLate get() = true
     private val alive = java.util.concurrent.locks.ReentrantReadWriteLock()
     @Volatile private var ended = false
     private inline fun <T> live(otherwise: T, f: () -> T): T {

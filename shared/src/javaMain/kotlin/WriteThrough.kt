@@ -1,5 +1,9 @@
 package com.streamlah
 
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -38,6 +42,17 @@ internal fun File.writeLines(lines: Sequence<String>, through: Boolean) = try {
         val w = out.bufferedWriter()
         for (l in lines) { w.write(l); w.write("\n") }
         w.flush()
+        if (through) runCatching { out.fd.sync() }
+    }
+} catch (t: Throwable) { delete(); throw t }
+
+/** [what] in this file as [json] has it, a little at a time ([JsonFiles]), [through] to the disk itself ([writeThrough]). What didn't end well is taken away again. */
+@OptIn(ExperimentalSerializationApi::class)
+internal fun <T> File.writeJson(json: Json, of: KSerializer<T>, what: T, through: Boolean) = try {
+    FileOutputStream(this).use { out ->
+        val b = out.buffered(1 shl 16)
+        json.encodeToStream(of, what, b)
+        b.flush()
         if (through) runCatching { out.fd.sync() }
     }
 } catch (t: Throwable) { delete(); throw t }

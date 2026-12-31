@@ -8,11 +8,11 @@ import kotlin.test.*
 class TrackerListsTest {
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     private class Net(real: Platform) : Platform by real {
-        val files = HashMap<String, String>(); val secrets = HashMap<String, String>(); val asked = ArrayList<String>()
+        val files = java.util.concurrent.ConcurrentHashMap<String, String>(); /** How long the next write takes. */ @Volatile var slow = 0L; val secrets = HashMap<String, String>(); val asked = ArrayList<String>()
         val answers = LinkedHashMap<String, String>()
-        override fun now() = 1_800_000_000_000L
+        var clock = 1_800_000_000_000L; override fun now() = clock
         override val version = "1"
-        override suspend fun read(name: String) = files[name]; override suspend fun write(name: String, text: String) { files[name] = text }
+        override suspend fun read(name: String) = files[name]; override suspend fun write(name: String, text: String) { val wait = slow; slow = 0; delay(wait); files[name] = text }
         override suspend fun secret(name: String) = secrets[name]; override suspend fun keepSecret(name: String, text: String?) { if (text == null) secrets.remove(name) else secrets[name] = text }
         override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
             asked += (if (method != null) "$method " else "") + url + " " + body.orEmpty()
@@ -53,7 +53,7 @@ class TrackerListsTest {
         // What was rated there; and a show hidden there is on no list, but kept as seen, for the next start too.
         assertEquals(9, got.getValue("The Road to Splendor").rating); assertEquals(2, got.getValue("Avengers: Doomsday").rating); assertNull(got.getValue("Avatar").rating)
         assertEquals(listOf("Gone"), on.lists.more.getValue(Tracker.Trakt).map { it.title.name })
-        assertEquals(listOf("Gone"), Trackers(n, scope) { MAIN }.also { it.start() }.lists.more.getValue(Tracker.Trakt).map { it.title.name })
+        on.lists.saved(); assertEquals(listOf("Gone"), Trackers(n, scope) { MAIN }.also { it.start() }.lists.more.getValue(Tracker.Trakt).map { it.title.name })
         val road = got.getValue("The Road to Splendor")
         assertEquals(Title("The Road to Splendor", "tv/287496", TMDB, "https://media.trakt.tv/shows/1/poster.webp", null, "TvSeries", 2026), road.title)
         assertEquals(OnList.Watching, road.shelf); assertEquals(1 to 1, road.season to road.number); assertEquals(.59f, road.part); assertEquals(45, road.minutes)
@@ -124,7 +124,7 @@ class TrackerListsTest {
         assertEquals(listOf("My Virtual Immortal Path", "Another One"), t.lists.upNext(mine, since).map { it.second.title.name })
         t.lists.linked(mapOf("anilist" to "11", "mal" to "99"), "My Simulated Path to Immortality")
         assertEquals(listOf("Another One"), t.lists.upNext(mine, since).map { it.second.title.name })
-        val again = Trackers(n, scope) { MAIN }.also { it.start() }
+        t.lists.saved(); val again = Trackers(n, scope) { MAIN }.also { it.start() }
         assertEquals(listOf("Another One"), again.lists.upNext(mine, since).map { it.second.title.name })
     }
     /** The same title played from two sources is one card in Keep watching, the newest; another of the same name and another year, or a film of it, isn't. */
@@ -158,7 +158,7 @@ class TrackerListsTest {
         assertTrue(t.shown.isEmpty()); assertTrue(t.lists.upNext(emptyList(), since).isEmpty()); assertTrue(t.lists.all.isNotEmpty())
         inSpace = false; assertEquals(setOf(Tracker.Trakt, Tracker.AniList), t.shown.keys); assertEquals(listOf("Same Name"), t.lists.upNext(listOf(Title("Mine Already", "x", "src")), since).map { it.second.title.name })
         // Kept for the next start, and gone with the login.
-        val again = Trackers(n, scope) { MAIN }.also { it.start() }
+        t.lists.saved(); val again = Trackers(n, scope) { MAIN }.also { it.start() }
         assertEquals(setOf(Tracker.Trakt, Tracker.AniList), again.lists.all.keys); assertEquals(1, again.lists.hidden.size)
         again.signOut(Tracker.AniList).join(); assertEquals(setOf(Tracker.Trakt), again.lists.all.keys)
     }
@@ -187,6 +187,15 @@ class TrackerListsTest {
         assertEquals("movie/1", got[0].title.url); assertEquals("tv/3", got[2].title.url); assertEquals(2026, got[0].title.year); assertTrue(got[0].at > got[1].at)
     }
     /** Held on a tracker's shelf: moved to another of its lists, or off it, each by its own number there; put back where it refuses. */
+    /** What was changed last is what is kept, though an earlier write takes longer. */
+    @Test fun writesInOrder() = runBlocking<Unit> {
+        val n = net(); n.answers["sync/all-items"] = """{"movies":[{"status":"plantowatch","movie":{"title":"One","ids":{"simkl":3}}},{"status":"plantowatch","movie":{"title":"Two","ids":{"simkl":4}}}]}"""
+        n.answers["history/remove"] = "{}"; val t = made(n, Tracker.Simkl); t.pulled()
+        fun x(name: String) = t.lists.all.getValue(Tracker.Simkl).first { it.title.name == name }
+        t.lists.saved(); n.slow = 400; t.lists.change(Tracker.Simkl, x("One"), null) {}.join(); t.lists.change(Tracker.Simkl, x("Two"), null) {}.join(); t.lists.saved()
+        val kept = n.files.getValue("tracked-$MAIN.json"); assertFalse("\"One\"" in kept, kept); assertFalse("\"Two\"" in kept, kept)
+    }
+
     @Test fun moves() = runBlocking<Unit> {
         val n = net()
         n.answers["sync/all-items"] = """{"shows":[{"status":"watching","show":{"title":"A show","ids":{"simkl":1,"tmdb":"11"}}}],
@@ -217,7 +226,7 @@ class TrackerListsTest {
         assertTrue(change(Tracker.Simkl, "A show", null)); assertTrue(""""shows":[{"ids":{"simkl":1}}]""" in n.asked.single())
         assertTrue(t.lists.all.getValue(Tracker.Simkl).none { it.title.name == "A show" })
         // Kept so for the next start.
-        assertEquals(listOf("A film"), Trackers(n, scope) { MAIN }.also { it.start() }.lists.all.getValue(Tracker.Simkl).map { it.title.name })
+        t.lists.saved(); assertEquals(listOf("A film"), Trackers(n, scope) { MAIN }.also { it.start() }.lists.all.getValue(Tracker.Simkl).map { it.title.name })
 
         // AniList: refused (no answer), it is put back; done, every episode with it; off it, by its entry's number.
         assertFalse(change(Tracker.AniList, "Ani", OnList.Completed)); assertEquals(OnList.Watching, on(Tracker.AniList, "Ani").shelf)
@@ -235,8 +244,47 @@ class TrackerListsTest {
         assertTrue(change(Tracker.Trakt, "Paused film", null)); assertEquals(listOf("DELETE https://api.trakt.tv/sync/playback/77 "), n.asked)
         n.answers["sync/history"] = "{}"
         assertTrue(change(Tracker.Trakt, "Planned show", OnList.Completed))
-        assertEquals(listOf("sync/history ", "sync/watchlist/remove "), n.asked.map { it.substringAfter("api.trakt.tv/").substringBefore("{") }); assertTrue(n.asked.all { """"shows":[{"ids":{"trakt":8}}]""" in it })
+        n.asked.removeAll { "/progress/" in it }; assertEquals(listOf("sync/history ", "sync/watchlist/remove "), n.asked.map { it.substringAfter("api.trakt.tv/").substringBefore("{") }); assertTrue(n.asked.all { """"shows":[{"ids":{"trakt":8}}]""" in it })
         assertNull(lostWithIt(Tracker.Trakt, on(Tracker.Trakt, "Planned show")))
         assertNotNull(lostWithIt(Tracker.Simkl, on(Tracker.Simkl, "A film")))
+    }
+    /** A show Trakt has as watched whole is completed, whatever was left partway since; moved there, it is told of what it lacks, forgets where it was stopped, and an old answer doesn't take it back (V C, on Telegram). */
+    @Test fun traktCompleted() = runBlocking<Unit> {
+        val n = net(); val show = """{"title":"MobLand","year":2025,"ids":{"trakt":3,"tmdb":33}}"""
+        fun stop(id: Int, e: Int) = """{"id":$id,"progress":40,"paused_at":"2026-12-30T00:00:00.000Z","type":"episode","episode":{"season":1,"number":$e},"show":$show}"""
+        n.answers["sync/playback"] = "[${stop(5, 1)},${stop(6, 2)}]"; n.answers["sync/watched/shows"] = """[{"last_watched_at":"2026-12-01T00:00:00.000Z","show":$show}]"""
+        for (k in listOf("users/hidden", "sync/watched/movies", "sync/watchlist")) n.answers[k] = "[]"
+        fun progress(done: Int, next: String) = """{"aired":2,"completed":$done,"last_watched_at":"2026-12-01T00:00:00.000Z","next_episode":$next,"seasons":[{"number":1,"episodes":[{"number":1,"completed":true},{"number":2,"completed":${done == 2}}]}]}"""
+        n.answers["shows/3/progress"] = progress(2, """{"season":2,"number":1}""")
+        val t = made(n, Tracker.Trakt); fun x() = t.lists.all.getValue(Tracker.Trakt).single()
+        t.pulled(); assertEquals(OnList.Completed, x().shelf)
+        n.answers["shows/3/progress"] = progress(1, """{"season":1,"number":2}"""); t.pulled(); assertEquals(OnList.Watching, x().shelf); assertEquals("show:3|5,6", x().ref)
+        n.answers["sync/history"] = "{}"; n.answers["DELETE https://api.trakt.tv/sync/playback"] = ""; n.asked.clear(); n.answers["sync/playback/5"] = ""; n.answers["sync/playback/6"] = ""
+        var ok: Boolean? = null; t.lists.change(Tracker.Trakt, x(), OnList.Completed) { ok = it }.join(); assertEquals(true, ok)
+        assertTrue(n.asked.any { "sync/history" in it && """"seasons":[{"number":1,"episodes":[{"number":2}]}]""" in it }, n.asked.joinToString("\n")); assertEquals(2, n.asked.count { it.startsWith("DELETE") })
+        t.pulled(); assertEquals(OnList.Completed, x().shelf)
+        // It still says so after some minutes: believed.
+        n.clock += 4 * 60_000; t.pulled(); assertEquals(OnList.Watching, x().shelf)
+    }
+    /** The list, episodes and score set by hand on a title's page, as each tracker takes them. */
+    @Test fun edits() = runBlocking<Unit> {
+        val n = net(); val t = made(n, Tracker.Simkl, Tracker.AniList, Tracker.Mal, Tracker.Trakt); for (k in listOf("sync/", "my_list_status")) n.answers[k] = "{}"
+        n.answers["SaveMediaListEntry"] = """{"data":{"SaveMediaListEntry":{"id":1}}}"""
+        val anime = Title("Psyren", "20", ANILIST, type = "Anime"); val show = Title("A show", "tv/3", TMDB, type = "TvSeries"); val order = listOf(1 to 1, 1 to 2, 2 to 1)
+        suspend fun edit(k: Tracker, x: Listed, e: Edit, on: Boolean = true, whole: Boolean = true): List<String> { n.asked.clear(); assertTrue(t.lists.edit(k, x, on, e, order, whole), n.asked.joinToString("\n")); return n.asked.toList() }
+        fun x(ref: String, seen: Int?, title: Title = anime, total: Int? = 10) = Listed(title, OnList.Watching, seen = seen, total = total, ref = ref)
+        assertTrue(""""variables":{"mediaId":20,"progress":7,"scoreRaw":80}""" in edit(Tracker.AniList, x("9:20", 5), Edit(OnList.Watching, 7, 8)).single())
+        assertTrue(edit(Tracker.Mal, x("10", 5), Edit(OnList.Completed, 10, null)).single().endsWith("status=completed&num_watched_episodes=10"))
+        // Simkl: those missing go in, those too many come out, and one on no list is put on it.
+        assertTrue(""""anime":[{"ids":{"simkl":5},"seasons":[{"number":1,"episodes":[{"number":1},{"number":2},{"number":3},{"number":4},{"number":5},{"number":6},{"number":7}]}]}]""" in edit(Tracker.Simkl, x("shows:5", 5), Edit(OnList.Watching, 7, null)).single())
+        assertEquals(7, t.lists.all.getValue(Tracker.Simkl).single().seen)
+        val less = edit(Tracker.Simkl, x("shows:5", 5), Edit(OnList.Paused, 4, 0)); assertTrue("history/remove" in less[0] && """"episodes":[{"number":5}]""" in less[0]); assertTrue("add-to-list" in less[1] && """"to":"hold"""" in less[1]); assertTrue("ratings/remove" in less[2]); assertEquals(3, less.size)
+        assertTrue(""""status":"completed"""" in edit(Tracker.Simkl, x("shows:5", null), Edit(OnList.Completed, 10, null), on = false).single())
+        // Trakt: by season, none it has told again.
+        n.answers["shows/3/progress"] = """{"seasons":[{"number":1,"episodes":[{"number":1,"completed":true},{"number":2,"completed":false}]},{"number":2,"episodes":[{"number":1,"completed":true}]}]}"""
+        val on = edit(Tracker.Trakt, x("show:3", 1, show, 3), Edit(OnList.Watching, 2, 9)).filter { "/progress/" !in it }
+        assertEquals(listOf("history", "history/remove", "ratings"), on.map { it.substringAfter("/sync/").substringBefore(" ") }); assertTrue(""""seasons":[{"number":1,"episodes":[{"number":2}]}]""" in on[0] && """"seasons":[{"number":2,"episodes":[{"number":1}]}]""" in on[1] && """"rating":9""" in on[2])
+        // Refused: as it was.
+        n.answers.remove("SaveMediaListEntry"); val was = t.lists.all.getValue(Tracker.AniList).single(); assertFalse(t.lists.edit(Tracker.AniList, was, true, Edit(OnList.Dropped, 1, null), order, true)); assertEquals(was, t.lists.all.getValue(Tracker.AniList).single())
     }
 }

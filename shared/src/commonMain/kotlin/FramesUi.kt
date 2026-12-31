@@ -33,9 +33,9 @@ private const val TIP_PAGE = "https://buymeacoffee.com/latrixz"
 private fun Rarity.hue() = when (this) { Rarity.Common -> Color(0xFF8A8D96); Rarity.Epic -> Color(0xFFC08CFF); Rarity.Legendary -> Color(0xFFFFB14A); Rarity.Mythic -> Color(0xFFFF7EA0); Rarity.Team -> Color(0xFFDDFB7C) }
 
 /** Which frames the page shows. */
-private enum class FrameFilter(val word: String) { All("All"), Yours("Yours"), Ranks("Ranks"), Seasons("Seasons"), Deeds("Things you do"), Supporters("Supporters"), Pictures("Moving pictures"), Team("Streamlah team");
+private enum class FrameFilter(val word: String) { All("All"), Yours("Yours"), Ranks("Ranks"), Listening("Listening"), Seasons("Seasons"), Deeds("Things you do"), Supporters("Supporters"), Pictures("Moving pictures"), Team("Streamlah team");
     val label get() = tr(word)
-    fun shows(k: FrameKind, got: Boolean) = when (this) { All -> true; Yours -> got; Ranks -> k.group == FrameGroup.Ranks; Seasons -> k.group == FrameGroup.Seasons; Deeds -> k.group == FrameGroup.Deeds
+    fun shows(k: FrameKind, got: Boolean) = when (this) { All -> true; Yours -> got; Ranks -> k.group == FrameGroup.Ranks; Listening -> k.group == FrameGroup.Listening; Seasons -> k.group == FrameGroup.Seasons; Deeds -> k.group == FrameGroup.Deeds
         Supporters -> k.group == FrameGroup.Supporters; Pictures -> k.group == FrameGroup.Pictures; Team -> k.group == FrameGroup.Team } }
 fun frameFilterWords() = FrameFilter.entries.map { it.word }
 
@@ -48,7 +48,7 @@ fun FrameKind.status(f: FrameFacts, got: Boolean, today: Int): String {
         team -> tr("Team only")
         s != null -> s.nextFrom(today)?.let { r -> if (today in r) tr("On now") else if (r.first - today == 1) tr("Opens tomorrow") else tr("Opens in {1} days", r.first - today) } ?: s.label
         measure == Measure.DayOne -> tr("No longer given")
-        measure == Measure.Hours -> tr("{1} / {2} h", minOf(f.count(this), need), groupedNumber(need))
+        measure == Measure.Hours || measure == Measure.Heard -> tr("{1} / {2} h", minOf(f.count(this), need), groupedNumber(need))
         else -> tr("{1} / {2}", minOf(f.count(this), need), need)
     }
 }
@@ -106,6 +106,7 @@ fun FramesPage(nav: Nav) {
                     Txt(capitals(g.label), type.small.copy(letterSpacing = 1.sp), Modifier.weight(1f))
                     when (g) {
                         FrameGroup.Ranks -> Txt(tr("{1} hours watched", groupedNumber(facts.hours)), type.small)
+                        FrameGroup.Listening -> Txt(tr("{1} hours listened", groupedNumber(facts.heard)), type.small)
                         FrameGroup.Seasons -> Txt(tr("Back every year"), type.small)
                         FrameGroup.Team -> Txt(tr("Team only"), type.small)
                         else -> {}
@@ -174,13 +175,14 @@ private fun BoxScope.FrameDetails(me: Profile, k: FrameKind, facts: FrameFacts, 
         Txt(k.how, type.body.copy(textAlign = TextAlign.Center), maxLines = 3)
         val c = facts.count(k)
         if (!got && k.need > 1) Column(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(6.dp)) {
-            Row { Txt(tr("Your progress"), type.label, Modifier.weight(1f)); Txt(if (k.measure == Measure.Hours) tr("{1} of {2} hours", groupedNumber(minOf(c, k.need)), groupedNumber(k.need)) else tr("{1} of {2}", minOf(c, k.need), k.need), type.label.copy(color = Ink.pandan)) }
+            Row { Txt(tr("Your progress"), type.label, Modifier.weight(1f)); Txt(if (k.measure == Measure.Hours || k.measure == Measure.Heard) tr("{1} of {2} hours", groupedNumber(minOf(c, k.need)), groupedNumber(k.need)) else tr("{1} of {2}", minOf(c, k.need), k.need), type.label.copy(color = Ink.pandan)) }
             Box(Modifier.fillMaxWidth().height(10.dp).background(Ink.line, RoundedCornerShape(5.dp))) {
                 Box(Modifier.fillMaxWidth((c.toFloat() / k.need).coerceIn(0f, 1f)).fillMaxHeight().background(Brush.horizontalGradient(listOf(Ink.pandan.copy(alpha = .7f), Ink.pandan)), RoundedCornerShape(5.dp))) }
         }
         val note = when {
             got -> k.season?.let { s -> facts.firstYear(s)?.let { tr("Got in {1}", it) } } ?: look.earned[k.id]?.let { tr("Got on {1}", dayText(localDay(it))) }
             k.measure == Measure.Days || k.measure == Measure.Nights -> tr("Any day counts. No streak needed")
+            k.measure == Measure.Heard -> tr("Music, radio and audiobooks count")
             k.season != null -> k.season.nextFrom(today)?.let { r -> if (today in r) tr("On now: it comes within a minute") else tr("Next: {1} to {2}", dayText(r.first), dayText(r.last)) }
             k.measure == Measure.Tips -> tr("Tips keep Streamlah going. Thank you!")
             k.team -> tr("Only those the Streamlah team names wear it, and everyone sees it's real.")

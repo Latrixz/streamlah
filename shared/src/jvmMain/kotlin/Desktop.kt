@@ -70,7 +70,7 @@ internal fun computerPlaces(os: String, home: File, own: File, chosen: List<Stri
 }
 
 /** The engine runs beside the app, as its own java process, so a source can't freeze the window. */
-class DesktopPlatform(private val dir: File, private val engineJars: File, private val scope: CoroutineScope) : Platform, LineFiles {
+class DesktopPlatform(private val dir: File, private val engineJars: File, private val scope: CoroutineScope) : Platform, LineFiles, JsonFiles {
     override val isTv = false
     override val lowMemory = false
     // Anime4K: mpv draws it on the graphics chip, in an OpenGL context of its own (OffscreenGl), on a Mac, on Windows and on Linux.
@@ -427,10 +427,11 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         val t = File(dir, "$name.tmp"); t.parentFile?.mkdirs(); t.writeLines(lines, goesThrough(name))
         inPlace(t, name)
     } }
-    private fun inPlace(t: File, name: String) {
-        // Renaming can't replace a file on Windows, and something there may be looking at it for a moment.
-        for (n in 1..6) try { java.nio.file.Files.move(t.toPath(), File(dir, name).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE); break } catch (e: IOException) { if (n == 6) System.err.println("Not saved: $name: $e") else Thread.sleep(60L * n) }
-    }
+    override suspend fun <T> writeJson(name: String, json: kotlinx.serialization.json.Json, of: kotlinx.serialization.KSerializer<T>, what: T) = withContext(Dispatchers.IO) { synchronized(writing) {
+        dir.mkdirs(); val t = File(dir, "$name.tmp"); t.parentFile?.mkdirs(); t.writeJson(json, of, what, goesThrough(name))
+        inPlace(t, name)
+    } }
+    private fun inPlace(t: File, name: String) = putInPlace(t, File(dir, name), name)
     private val writing = Any()
     override fun now() = System.currentTimeMillis()
     // The icon: the window's (Windows' and Linux's taskbar) and the Mac's Dock, while it runs; the installed files keep Classic's.

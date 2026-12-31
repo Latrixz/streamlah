@@ -322,6 +322,7 @@ fun FriendsMePage(nav: Nav) {
         // What friends see on this profile's page (FriendPage): nothing more until one is on.
         heading(tr("Your page for friends"))
         item(contentType = SettingRow) { Pick(tr("Hours watched"), book.me.showStats, onOff(book.me.showStats), tr("Hours and titles watched")) { go { friends.setMe { it.copy(showStats = !it.showStats) } } } }
+        item(contentType = SettingRow) { Pick(tr("Hours listened"), book.me.showHeard, onOff(book.me.showHeard), tr("Of music, radio and audiobooks")) { go { friends.setMe { it.copy(showHeard = !it.showHeard) } } } }
         item(contentType = SettingRow) { Pick(tr("Taste"), book.me.showTaste, onOff(book.me.showTaste), tr("The kinds you watch most")) { go { friends.setMe { it.copy(showTaste = !it.showTaste) } } } }
         item(contentType = SettingRow) { Pick(tr("Watched lately"), book.me.showRecent, onOff(book.me.showRecent), tr("The titles you watched lately, and those you finished")) { go { friends.setMe { it.copy(showRecent = !it.showRecent) } } } }
         item(contentType = SettingRow) { Pick(tr("My list"), book.me.showList, onOff(book.me.showList), tr("The titles in your list")) { go { friends.setMe { it.copy(showList = !it.showList) } } } }

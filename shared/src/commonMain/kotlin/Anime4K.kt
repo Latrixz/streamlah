@@ -26,22 +26,30 @@ enum class Upscale(val word: String, /** What it mends, on its card. */ val abou
     fun files(best: Boolean) = (if (best) this.best else light).let { if (it.isEmpty()) it else listOf("Clamp_Highlights") + it }
     /** The one small network that draws larger: all there is on [Upscaling.least], between [MpvHooks.LEAST_FIRST] and [MpvHooks.LEAST_LAST]. */
     val least get() = light.filter { it.startsWith("Upscale") }
+    /**
+     * This mode without a network ([Upscaling.simple]), [MpvHooks.simple]'s numbers: how much crisper, how much of the grain where nothing is drawn is
+     * smoothed away, between which contrasts a line begins to be one, and how far past the colours beside it a line may go.
+     */
+    val simple get() = when (this) {
+        Off -> emptyList(); A -> listOf(1.4f, 0f, .02f, .10f, .06f); B -> listOf(.8f, 0f, .02f, .10f, .03f)
+        C -> listOf(1.2f, .8f, .05f, .16f, .04f); AA -> listOf(2.4f, 0f, .02f, .10f, .12f)
+    }
 }
 
 /**
- * Anime upscaling as this device has it: its mode, the larger networks ([best]), the small, or for a weak chip the least there is ([least]), how much of it is seen ([strength], hundredths:
+ * Anime upscaling as this device has it: its mode, the larger networks ([best]), the small, or for a weak chip the least there is ([least]), or lighter still, no network but one pass ([simple], a kind of [least]: the person sees Lightest), how much of it is seen ([strength], hundredths:
  * the rest is the video as it is), and whether it is on: turned off, the mode is kept. Kept as one word ("A", "C best 85 off", "A least"); before there were
  * modes it was "Fast" or "Quality", which are Crisp's two.
  */
 @Serializable(with = UpscalingWord::class) @Immutable
-data class Upscaling(val mode: Upscale = Upscale.Off, val best: Boolean = false, val strength: Int = 100, val on: Boolean = true, val least: Boolean = false) {
+data class Upscaling(val mode: Upscale = Upscale.Off, val best: Boolean = false, val strength: Int = 100, val on: Boolean = true, val least: Boolean = false, val simple: Boolean = false) {
     val drawn get() = on && mode != Upscale.Off
-    val files get() = if (least) mode.least else mode.files(best)
-    fun word() = (listOf(mode.name) + listOfNotNull("best".takeIf { best }, "least".takeIf { least }, strength.takeIf { it != 100 }?.toString(), "off".takeIf { !on })).joinToString(" ")
+    val files get() = if (simple) emptyList() else if (least) mode.least else mode.files(best)
+    fun word() = (listOf(mode.name) + listOfNotNull("best".takeIf { best }, "least".takeIf { least }, "simple".takeIf { simple }, strength.takeIf { it != 100 }?.toString(), "off".takeIf { !on })).joinToString(" ")
     companion object {
         fun of(word: String): Upscaling = when (word) {
             "Fast" -> Upscaling(Upscale.A); "Quality" -> Upscaling(Upscale.A, best = true)
-            else -> word.split(' ').let { w -> Upscaling(Upscale.entries.firstOrNull { it.name == w[0] } ?: Upscale.Off, "best" in w, (w.firstNotNullOfOrNull { it.toIntOrNull() } ?: 100).coerceIn(0, 100), "off" !in w, "least" in w && "best" !in w) }
+            else -> word.split(' ').let { w -> Upscaling(Upscale.entries.firstOrNull { it.name == w[0] } ?: Upscale.Off, "best" in w, (w.firstNotNullOfOrNull { it.toIntOrNull() } ?: 100).coerceIn(0, 100), "off" !in w, "least" in w && "best" !in w, "simple" in w && "least" in w && "best" !in w) }
         }
     }
 }
@@ -56,7 +64,7 @@ object Anime4K {
     fun drawnOver(type: String?) = type in setOf("Anime", "AnimeMovie", "OVA", "Cartoon")
     private val texts = mutableMapOf<String, String>()
     /** The shaders' text for [u], read once from the app's files. One used twice is another file to mpv the second time, as Anime4K asks. */
-    suspend fun load(u: Upscaling): List<String> { val seen = mutableSetOf<String>(); return u.files.map { f -> text(f).let { if (seen.add(f)) it else "$it\n// again\n" } }.let { if (u.least && it.isNotEmpty()) listOf(MpvHooks.LEAST_FIRST) + it + MpvHooks.LEAST_LAST else it } }
+    suspend fun load(u: Upscaling): List<String> { if (u.simple) return if (u.mode == Upscale.Off) emptyList() else listOf(MpvHooks.simple(u.mode)); val seen = mutableSetOf<String>(); return u.files.map { f -> text(f).let { if (seen.add(f)) it else "$it\n// again\n" } }.let { if (u.least && it.isNotEmpty()) listOf(MpvHooks.LEAST_FIRST) + it + MpvHooks.LEAST_LAST else it } }
     private suspend fun text(f: String) = texts[f] ?: com.streamlah.res.Res.readBytes("files/anime4k/Anime4K_$f.glsl").decodeToString().also { texts[f] = it }
 
     /**
@@ -68,6 +76,9 @@ object Anime4K {
             "//!HOOK MAIN\n//!BIND HOOKED\n//!BIND SLPLAIN\n//!DESC Streamlah, how much is seen\n${if (live) "uniform highp vec4 ${LiveDials.SEEN};\n" else ""}vec4 hook() { return mix(SLPLAIN_tex(SLPLAIN_pos), HOOKED_tex(HOOKED_pos), HOOKED_pos.x < ${if (live) "${LiveDials.SEEN}.w" else EffectShader.said(cut)} ? 0.0 : ${if (live) "${LiveDials.SEEN}.z" else EffectShader.said(strength)}); }\n"
 }
 
+/** The upscaling this device draws: the one chosen, or where no network fits its memory and its chip ([Platform.upscalesSimply]) that mode in one pass. */
+fun Store.upscaling(): Upscaling = prefs.upscale.let { if (platform.upscalesSimply) it.copy(best = false, least = true, simple = true) else it }
+
 /** Upscaling is on, and is for a video of [type]. */
 @androidx.compose.runtime.Composable
 fun upscaledHere(type: String?): Boolean { val s = LocalStore.current; return s.platform.upscales && s.prefs.upscale.drawn && (s.prefs.upscaleAll || Anime4K.drawnOver(type)) }
@@ -75,10 +86,10 @@ fun upscaledHere(type: String?): Boolean { val s = LocalStore.current; return s.
 /** [player] given the upscaling chosen, over a video of [type] or over every one. */
 @androidx.compose.runtime.Composable
 fun UpscaleDrawn(player: Player, type: String?) {
-    val store = LocalStore.current; val prefs = store.prefs; val up = prefs.upscale
+    val store = LocalStore.current; val up = store.upscaling()
     val drawn = upscaledHere(type)
     androidx.compose.runtime.LaunchedEffect(player, up.strength) { player.upscaleBy(up.strength / 100f) }
-    androidx.compose.runtime.LaunchedEffect(player, drawn, up.mode, up.best, up.least) { player.upscale(if (drawn) runCatching { Anime4K.load(up) }.getOrDefault(emptyList()) else emptyList()) }
+    androidx.compose.runtime.LaunchedEffect(player, drawn, up.mode, up.best, up.least, up.simple) { player.upscale(if (drawn) runCatching { Anime4K.load(up) }.getOrDefault(emptyList()) else emptyList()) }
 }
 
 /**
@@ -158,6 +169,26 @@ object MpvHooks {
         "//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH MAIN.w 540 * MAIN.h /\n//!HEIGHT 540\n//!WHEN OUTPUT.h 1100 > MAIN.h 560 > * MAIN.h 1100 < *\n//!DESC Streamlah, 540 lines\n$PLAIN\n" +
         "//!HOOK MAIN\n//!BIND HOOKED\n//!SAVE SLSMALL\n//!DESC Streamlah, what the network sees\n$PLAIN\n"
     const val LEAST_LAST = "//!HOOK MAIN\n//!BIND HOOKED\n//!BIND SLWHOLE\n//!BIND SLSMALL\n//!DESC Streamlah, what is sharper added\nvec4 hook() { return SLWHOLE_tex(HOOKED_pos) + HOOKED_tex(HOOKED_pos) - SLSMALL_tex(HOOKED_pos); }\n"
+
+    /**
+     * Lighter still ([Upscaling.simple]), for a chip or a memory no network fits: one pass of five reads and nothing kept between, drawn as large as
+     * the video is shown, twice its size at most. Lines are made crisper, never past the colours beside them by more than a little, so they get no
+     * halos; where hardly anything is drawn it is left as it is, or its grain smoothed ([Upscale.simple]).
+     */
+    fun simple(mode: Upscale): String {
+        val (how, smooth, from, to, over) = mode.simple.map { EffectShader.said(it) }
+        val body = "vec4 hook() {\n    vec4 c = HOOKED_tex(HOOKED_pos);\n" +
+            "    vec3 n = HOOKED_texOff(vec2(0.0, -1.0)).rgb; vec3 s = HOOKED_texOff(vec2(0.0, 1.0)).rgb; vec3 w = HOOKED_texOff(vec2(-1.0, 0.0)).rgb; vec3 e = HOOKED_texOff(vec2(1.0, 0.0)).rgb;\n" +
+            "    vec3 lo = min(c.rgb, min(min(n, s), min(w, e))); vec3 hi = max(c.rgb, max(max(n, s), max(w, e))); vec3 near = (n + s + w + e) * 0.25;\n" +
+            "    float span = dot(hi - lo, vec3(0.299, 0.587, 0.114));\n" +
+            "    vec3 crisp = clamp(c.rgb + (c.rgb - near) * $how, lo - span * $over, hi + span * $over);\n" +
+            "    return vec4(clamp(mix(mix(c.rgb, near, $smooth), crisp, smoothstep($from, $to, span)), 0.0, 1.0), c.a);\n}\n"
+        return "$SIMPLE\n//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH OUTPUT.w\n//!HEIGHT OUTPUT.h\n//!WHEN OUTPUT.w NATIVE.w 2 * <\n//!DESC Streamlah, crisper lines\n$body" +
+            "//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH NATIVE.w 2 *\n//!HEIGHT NATIVE.h 2 *\n//!WHEN OUTPUT.w NATIVE.w 2 * < !\n//!DESC Streamlah, crisper lines, twice as large\n$body"
+    }
+    private const val SIMPLE = "// Streamlah, one pass"
+    /** [shaders] see to the size they are drawn at themselves: no [SHOWN_FIRST] before them. */
+    fun sized(shaders: List<String>) = LEAST_FIRST in shaders || shaders.any { it.startsWith(SIMPLE) }
 
     /**
      * A video larger than it is shown made as large as that first (1080p on a phone's 720p screen: under half the pixels for every

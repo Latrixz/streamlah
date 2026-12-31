@@ -38,7 +38,7 @@ private val beforeVideo = setOf(Ctl.Minimise, Ctl.Turn, Ctl.Lock, Ctl.Play, Ctl.
 internal fun Early?.dims(c: Ctl) = this != null && c !in beforeVideo
 
 /** Faint and not to be pressed or come to, [said] what it is: it needs a video, and there is none yet. */
-internal fun Modifier.faint(said: String?) = alpha(.35f).focusProperties { canFocus = false }
+internal fun Modifier.faint(said: String?) = graphicsLayer { alpha = .35f; compositingStrategy = CompositingStrategy.ModulateAlpha }.focusProperties { canFocus = false }
     .clearAndSetSemantics { if (said != null) contentDescription = said; disabled() }
     .pointerInput(Unit) { awaitEachGesture { do { val e = awaitPointerEvent(PointerEventPass.Initial); e.changes.forEach { it.consume() } } while (e.changes.any { it.pressed }) } }
 

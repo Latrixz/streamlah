@@ -307,10 +307,10 @@ internal fun parseGoogle(text: String): String? = runCatching {
  * can't be translated comes back as it was; null where none could (no connection).
  */
 suspend fun translateAll(platform: Platform, texts: List<String>, to: String, from: String? = null, progress: (Float) -> Unit = {}, missed: (Int) -> Unit = {},
-                         sofar: (List<String>) -> Unit = {}, google: Boolean = false): List<String>? {
+                         sofar: (List<String>) -> Unit = {}, google: Boolean = false, /** What one's own AI is told besides, of these alone. */ told: String = ""): List<String>? {
     if (texts.isEmpty()) return texts
     // The person's own AI, where they chose it: it alone, as they chose it rather than Google ([google]: Google this once).
-    if (!google) ownAi()?.let { return aiAll(platform, it, texts, to, from, progress, missed, sofar) }
+    if (!google) ownAi()?.let { return aiAll(platform, if (told.isEmpty()) it else it.copy(told = listOf(it.told, told).filter(String::isNotBlank).joinToString(". ")), texts, to, from, progress, missed, sofar) }
     val tl = googleCode(to); val sl = googleFrom(from)
     val flat = texts.map { it.replace('\n', ' ').trim() }
     val out = flat.toMutableList()
@@ -387,7 +387,7 @@ suspend fun translateAll(platform: Platform, texts: List<String>, to: String, fr
 fun translatorMark() = ownAi()?.let { ".ai" + md5(it.address + "|" + it.model).take(6) + it.style.key + (if (it.told.isBlank()) "" else "." + md5(it.told).take(6)) } ?: ""
 
 /** Chapters translated, by chapter, language and translator: going back to one doesn't ask again. */
-private val chapters = LinkedHashMap<String, List<Passage>>()
+private val chapters = LinkedHashMap<String, Pair<List<Passage>, List<String>>>()
 
 /**
  * A chapter translated, kept on this device (novel-N.json, [MOST_CHAPTERS] at most, the oldest giving way): read again after
@@ -395,7 +395,7 @@ private val chapters = LinkedHashMap<String, List<Passage>>()
  * the language and the translator.
  */
 @kotlinx.serialization.Serializable
-data class KeptChapter(val id: String, val slot: Int, val at: Long)
+data class KeptChapter(val id: String, val slot: Int, val at: Long, /** Its paragraphs with words of the novel's glossary, and how those were then ([Glossary.sign]): changed, they alone are asked again. */ val terms: Map<Int, String> = emptyMap())
 private const val MOST_CHAPTERS = 200
 private val chaptersLock = Mutex()
 private var chaptersKept: MutableList<KeptChapter>? = null
@@ -419,32 +419,45 @@ internal fun slipped(words: List<String>, said: List<String>, to: String) =
  * Where some paragraphs couldn't be (an AI busy or at its day's limit), they stay as they were, [partly] is told, and it isn't
  * kept: opened again, it is asked again.
  */
-suspend fun translateChapter(platform: Platform, key: String, text: List<Passage>, to: String, from: String?,
+suspend fun translateChapter(platform: Platform, key: String, text: List<Passage>, to: String, from: String?, /** The novel's words, written as the person says. */ glossary: Glossary? = null,
                              sofar: (List<Passage>) -> Unit = {}, google: Boolean = false, partly: () -> Unit = {}): List<Passage>? {
     val words = text.filterIsInstance<Passage.Text>()
     val id = md5("$key|$to${if (google) "" else translatorMark()}|" + sourceOf(words.joinToString("\n") { it.text }))
+    val signs = words.map { glossary?.sign(it.text).orEmpty() }
     fun put(said: List<String>): List<Passage> { var k = 0; return text.map { p -> if (p is Passage.Text) p.copy(text = said[k++]) else p } }
-    chapters[id]?.let { return it }
-    val before = chaptersLock.withLock { chaptersKept(platform).firstOrNull { it.id == id } }?.let { k ->
+    val had = chapters[id]
+    if (had != null && had.second == signs) return had.first
+    var were = had?.second.orEmpty()
+    val before = had?.first?.filterIsInstance<Passage.Text>()?.map { it.text } ?: chaptersLock.withLock { chaptersKept(platform).firstOrNull { it.id == id } }?.let { k ->
+        were = words.indices.map { k.terms[it].orEmpty() }
         platform.read("novel-${k.slot}.json")?.let { runCatching { lax.decodeFromString<List<String>>(it) }.getOrNull() }?.takeIf { it.size == words.size && !leftOver(words.map { w -> w.text }, it) }
     }
-    // One with a word astray is asked again; with no connection, as it was.
-    val kept = before?.takeIf { !slipped(words.map { w -> w.text }, it, to) }
+    // One with a word astray is asked again; with no connection, as it was. The person's own words aren't astray, whatever they are.
+    val kept = before?.takeIf { b -> !slipped(words.map { w -> w.text }, if (glossary == null || glossary.empty) b else b.mapIndexed { i, s -> glossary.without(words[i].text, s) }, to) }
+    val stale = if (kept == null) emptyList() else signs.indices.filter { signs[it] != were.getOrNull(it) }
     var left = 0
     // Said as the source's language only where it is written so: a site's chapter left in another is told by Google.
-    val said = kept ?: translateAll(platform, words.map { it.text }, to, fromAsWritten(from, words.map { it.text }), missed = { left = it }, sofar = { sofar(put(it)) }, google = google) ?: return before?.let(::put)
+    val spoken = fromAsWritten(from, words.map { it.text })
+    val said = if (kept != null && stale.isEmpty()) kept
+        else if (kept != null) {
+            // Only the paragraphs a word changed in: the rest stays, and they are as they were until they come.
+            sofar(put(kept))
+            val got = translateWith(platform, glossary, stale.map { words[it].text }, to, spoken, missed = { left = it }, google = google) ?: return put(kept)
+            kept.toMutableList().also { out -> stale.forEachIndexed { k, i -> if (got[k] != words[i].text.replace('\n', ' ').trim()) out[i] = got[k] } }
+        }
+        else translateWith(platform, glossary, words.map { it.text }, to, spoken, missed = { left = it }, sofar = { sofar(put(it)) }, google = google) ?: return before?.let(::put)
     val out = put(said)
     if (left > 0) { platform.note("translate: $left of ${words.size} paragraphs left as they were, not kept"); partly(); return out }
-    chapters[id] = out
+    chapters[id] = out to signs
     while (chapters.size > 40) chapters.remove(chapters.keys.first())
-    if (kept == null) chaptersLock.withLock {
+    if (kept == null || stale.isNotEmpty()) chaptersLock.withLock {
         val all = chaptersKept(platform)
         // In place of the one kept before (found first, it would be asked again each time).
         all.removeAll { it.id == id }
         val used = all.map { it.slot }.toSet()
         val slot = (0 until MOST_CHAPTERS).firstOrNull { it !in used } ?: all.minBy { it.at }.also { all.remove(it) }.slot
         platform.write("novel-$slot.json", Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), said))
-        all += KeptChapter(id, slot, platform.now())
+        all += KeptChapter(id, slot, platform.now(), signs.withIndex().filter { it.value.isNotEmpty() }.associate { it.index to it.value })
         platform.write("novels.json", Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(KeptChapter.serializer()), all))
     }
     return out

@@ -45,6 +45,7 @@ private const val WIDE_COMING = 12
 /** What Downloads show, a phone's and a wide screen's: what is coming, what is kept by title, the kinds there are of those and the one chosen, the room left. */
 private class Kept(val list: List<Download>, val coming: List<Download>, val kept: List<List<Download>>, val sorts: List<Pair<String, Set<String>>>, val free: Long) {
     val going get() = list.any { it.state == Saved2.Running || it.state == Saved2.Waiting }
+    val stopped get() = list.any { it.state == Saved2.Paused || it.state == Saved2.Failed }
     fun shown(kind: String?) = kind?.let { k -> sorts.firstOrNull { it.first == k }?.second }?.let { types -> kept.filter { it[0].title.type in types } } ?: kept
 }
 
@@ -69,6 +70,9 @@ private fun rememberOpened(nav: Nav): Opened {
     return o
 }
 
+@Composable
+private fun AllWord(text: String, run: () -> Unit) = Txt(text, LocalType.current.small.copy(fontSize = 13.sp), Modifier.pressable(12.dp, onClick = run).padding(horizontal = 8.dp, vertical = 6.dp))
+
 /** Downloading, with Pause all or Go on with all at its end; under it, where some are held for Wi-Fi, that, and letting them go over mobile data for now. */
 @Composable
 private fun ComingHead(k: Kept) {
@@ -76,7 +80,12 @@ private fun ComingHead(k: Kept) {
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Txt(tr("Downloading"), type.row, Modifier.weight(1f))
-            Txt(if (k.going) tr("Pause all") else tr("Go on with all"), type.small.copy(fontSize = 13.sp), Modifier.pressable(12.dp) { if (k.going) all.pauseAll() else all.resumeAll() }.padding(horizontal = 8.dp, vertical = 6.dp))
+            if (!k.going || !k.stopped) AllWord(if (k.going) tr("Pause all") else tr("Go on with all")) { if (k.going) all.pauseAll() else all.resumeAll() }
+        }
+        // Some coming and some stopped: both, on a line of their own (Discord, Silent Monarch: go on with all was hidden while any came).
+        if (k.going && k.stopped) Row(Modifier.fillMaxWidth().focusGroup(), Arrangement.spacedBy(8.dp)) {
+            Chip(tr("Pause all"), false, icon = Icons.pause) { all.pauseAll() }
+            Chip(tr("Go on with all"), false, icon = Icons.play) { all.resumeAll() }
         }
         val held = k.list.count { it.state == Saved2.Waiting && it.why == tr("Waiting for Wi-Fi") }
         if (held > 0 && !all.overMobile) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -111,7 +120,9 @@ private fun KeptHead(k: Kept, kind: String?, edge: androidx.compose.ui.unit.Dp, 
 @Composable
 private fun KeptTile(g: List<Download>, nav: Nav, opened: Opened, modifier: Modifier = Modifier) {
     val store = LocalStore.current; val t = g[0].title; val film = g[0].film && g.size == 1
-    ReadyTile(g, film, at = with(opened) { modifier.leftFrom(nav, "tile " + t.key).mark(t.key) }, onLong = { opened.key = t.key; titleSheet(store, nav, t, g.map { it.id }) }) {
+    val ids = g.map { it.id }; val chosen = nav.downloadsPicked?.containsAll(ids)
+    ReadyTile(g, film, at = with(opened) { modifier.leftFrom(nav, "tile " + t.key).mark(t.key) }, chosen = chosen, onLong = { opened.key = t.key; if (chosen != null) nav.pickDownloads(ids) else titleSheet(store, nav, t, ids, true) }) {
+        if (chosen != null) { nav.pickDownloads(ids); return@ReadyTile }
         opened.key = t.key; nav.leftFrom = "tile " + t.key; if (film) store.downloads.play(g[0])?.let { nav.push(it) } else nav.push(Screen.Downloaded(t))
     }
 }
@@ -134,6 +145,7 @@ internal fun DownloadsPhone(nav: Nav) {
         if (store.hasDeviceVideos) DeviceSwitch(Modifier.padding(start = EDGE, end = EDGE, bottom = 12.dp).fillMaxWidth(), fill = true)
         if (here) return@Column DevicePart(nav, EDGE, Modifier)
         if (k.list.isEmpty()) return@Column DownloadsNothing(nav, k.free)
+        DownloadPickBar(nav, k.coming + k.shown(kind).flatten(), Modifier.padding(start = EDGE, end = EDGE, bottom = 8.dp))
         BoxWithConstraints(Modifier.fillMaxSize()) { val (cols, _) = filling(maxWidth - EDGE * 2, 104.dp, 12.dp, 3)
         Margins(60.dp, 110.dp) { val barred = rememberLazyGridState(); LazyVerticalGrid(GridCells.Fixed(cols), Modifier.fillMaxSize().focusGroup().scrollBar(barred), barred,
             contentPadding = PaddingValues(EDGE, 4.dp, EDGE, 120.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -177,6 +189,7 @@ internal fun DownloadsWide(nav: Nav, /** The Library's own, gone back from to it
             item(key = " room") { RoomLine(store, nav, k.list, k.free) }
             item(key = " coming") { Box(Modifier.padding(top = 16.dp)) { Coming(k, nav, opened, WIDE_COMING, nav.entry) } }
         }
+        DownloadPickBar(nav, k.coming + shown.flatten(), Modifier.padding(start = edge, end = edge, bottom = 10.dp))
         BoxWithConstraints(Modifier.fillMaxSize()) {
             Margins(40.dp, foot, snapped = tv) {
                 if (k.kept.isEmpty()) { val going = rememberLazyListState(); LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxSize().focusGroup().scrollBar(going), going, PaddingValues(edge, 4.dp, edge, foot)) { left() } }
@@ -205,11 +218,48 @@ private fun downloadsMenu(store: Store, nav: Nav, coming: List<Download>) {
     val ids = coming.map { it.id }
     val signs = listOf(Icons.folder, Icons.link, Icons.box, Icons.search)
     nav.sheet = menuOf(tr("Downloads"), store.downloads.all.sumOf { it.bytes }.takeIf { it > 0 }?.let { tr("{1} used", sizeText(it)) }, directActions(store, nav).mapIndexed { i, (name, go) -> Doing(name, signs[i], run = go) } + listOf(
+        if (store.downloads.all.isEmpty()) null else Doing(tr("Select"), Icons.selectAll, 2) { nav.downloadsPicked = emptySet() },
         Doing(tr("Automatic downloads"), Icons.sparkle, 2) { nav.autoDownloads = Unit },
         // Asked first: what came of them so far goes too; what is downloaded stays.
         if (ids.isEmpty()) null else Doing(tr("Remove all still downloading ({1})", ids.size), Icons.bin, danger = true) {
             nav.sheet = Sheet(tr("Remove all {1}", ids.size), null, listOf(tr("Keep them") to {}, tr("Remove them") to { store.downloads.remove(ids) }))
         }), art = signArt(Icons.download))
+}
+
+/** [ids] chosen, or let go where all of them are. */
+internal fun Nav.pickDownloads(ids: List<String>) { val p = downloadsPicked ?: return; downloadsPicked = if (p.containsAll(ids)) p - ids.toSet() else p + ids }
+
+/**
+ * Choosing downloads (Select; Discord, Silent Monarch): how many, all or none of [shown], and what is done with them at once: paused,
+ * gone on with, or removed (asked first, saying what it frees). Back, or the page left, stops it. [entry]: where a remote is after.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun DownloadPickBar(nav: Nav, shown: List<Download>, modifier: Modifier, entry: FocusRequester = nav.entry) {
+    val store = LocalStore.current; val type = LocalType.current; val all = store.downloads
+    val picked = nav.downloadsPicked
+    store.platform.BackHandler(picked != null) { nav.downloadsPicked = null }
+    DisposableEffect(Unit) { onDispose { nav.downloadsPicked = null } }
+    if (store.platform.keys) { var was by remember { mutableStateOf(false) }; LaunchedEffect(picked != null) { if (was && picked == null) { delay(80); entry.take() }; was = picked != null } }
+    if (picked == null) return
+    val chosen = shown.filter { it.id in picked }; val n = chosen.size; val every = n == shown.size && n > 0
+    Column(modifier.widthIn(max = 900.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 8.dp), Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            PlayerKey(Icons.close, tr("Cancel"), 40, Ink.ivory) { nav.downloadsPicked = null }
+            Txt(if (n == 0) tr("Choose downloads") else tr("{1} selected", n) + "  ·  " + sizeText(chosen.sumOf { it.bytes }), type.label, Modifier.weight(1f), 3)
+            Button(if (every) tr("Select none") else tr("Select all")) { nav.downloadsPicked = if (every) emptySet() else shown.mapTo(HashSet()) { it.id } }
+        }
+        FlowRow(Modifier.padding(start = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val going = chosen.filter { it.state == Saved2.Running || it.state == Saved2.Waiting }; val stopped = chosen.filter { it.state == Saved2.Paused || it.state == Saved2.Failed }
+            if (shown.any { it.state != Saved2.Done }) {
+                Button(tr("Pause"), Icons.pause, enabled = going.isNotEmpty()) { going.forEach { all.pause(it.id) }; nav.downloadsPicked = null }
+                Button(tr("Go on"), Icons.play, enabled = stopped.isNotEmpty()) { stopped.forEach { all.resume(it.id) }; nav.downloadsPicked = null }
+            }
+            Button(tr("Remove"), Icons.bin, Look.Danger, enabled = n > 0) {
+                nav.sheet = Sheet(tr("Remove {1}?", counted(n, "download")), chosen.sumOf { it.bytes }.takeIf { it > 0 }?.let { tr("Frees {1}", sizeText(it)) }, listOf(tr("Keep them") to {}, tr("Remove them") to { all.remove(chosen.map { it.id }); nav.downloadsPicked = null }))
+            }
+        }
+    }
 }
 
 /** What downloads take and what room is left, over one thin line, each kind in its colour; what was watched taken away with one press (asked first). */
@@ -242,17 +292,19 @@ private fun ComingRow(d: Download, nav: Nav, modifier: Modifier, onPress: () -> 
     val store = LocalStore.current; val type = LocalType.current; val all = store.downloads
     val failed = d.state == Saved2.Failed; val going = d.state == Saved2.Running || d.state == Saved2.Waiting
     val another = failed && d.from != null && !d.reading && d.song == null
-    fun sheet() { onPress(); downloadSheet(store, nav, d) }
+    val chosen = nav.downloadsPicked?.contains(d.id)
+    fun sheet() { onPress(); if (chosen != null) nav.pickDownloads(listOf(d.id)) else downloadSheet(store, nav, d, true) }
     Row(modifier.fillMaxWidth().pressable(18.dp, onLong = ::sheet) { sheet() }.padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
         val song = d.song?.let { it.art ?: d.art }
         if (d.song != null) Poster(d.title, 44.dp, 44.dp, url = song ?: d.title.poster, radius = 8.dp) else Poster(d.title, 44.dp, 66.dp, radius = 8.dp)
         Column(Modifier.weight(1f)) {
             Txt(d.song?.title ?: d.title.name, type.label, maxLines = 1)
             // Which: a season's episode by its number, else as it is named.
-            val which = d.song?.artist ?: if (d.film) null else place(d.season?.takeIf { it > 1 }, d.number)?.takeIf { !d.reading } ?: d.label
+            val which = d.song?.artist ?: if (d.film) null else place(d.season?.takeIf { it > 1 }, d.number)?.takeIf { !d.reading && d.spoken == null } ?: d.label
             Txt(listOfNotNull(which, said(d)).joinToString("  ·  "), type.small.copy(color = if (failed) Ink.chili else Ink.mute), Modifier.padding(top = 2.dp), 2)
             paceText(all, d)?.let { Txt(it, type.small, Modifier.padding(top = 1.dp), 1) }
         }
+        if (chosen != null) { Box(Modifier.size(44.dp), Alignment.Center) { PickMark(chosen, 26.dp) }; return@Row }
         val (icon, tip) = when { going -> Icons.pause to tr("Pause"); another -> Icons.refresh to tr("Try another stream"); failed -> Icons.refresh to tr("Try again"); else -> Icons.play to tr("Go on") }
         val red = Ink.chili
         Box(Modifier.pressable(22.dp) { onPress(); if (going) all.pause(d.id) else if (another) all.another(d.id) else all.resume(d.id) }.semantics { contentDescription = tip }.size(44.dp).padding(2.dp)
@@ -266,7 +318,7 @@ private fun DownloadsNothing(nav: Nav, free: Long) {
     val store = LocalStore.current; val type = LocalType.current
     val saved = remember(store.saved.library, store.saved.collections) { libraryAll(store) }
     // Those whose next one is known (left partway, or its next up) and that come from a source: only these can be asked for from here.
-    val next = remember(store.saved.history) { store.saved.history.filter { p -> !p.caughtUp && !p.title.explored && p.title.source != DIRECT && p.title.source != LIVE && p.title.type != "Live" && p.title.type != MUSIC && store.opensHere(p.title) && (p.media == null || !store.prefs.categories || Media.of(p.media) == store.prefs.mediaNow) }.take(4) }
+    val next = remember(store.saved.history) { store.saved.history.filter { p -> !p.caughtUp && !p.unplaced && !p.title.explored && p.title.source != DIRECT && p.title.source != LIVE && p.title.type != "Live" && p.title.type != MUSIC && store.opensHere(p.title) && (p.media == null || !store.prefs.categories || Media.of(p.media) == store.prefs.mediaNow) }.take(4) }
     val wide = LocalWide.current; val edge = if (wide) WIDE_EDGE else EDGE
     val entry = if (wide) Modifier.focusRequester(nav.entry) else Modifier
     fun which(p: Progress) = if (p.title.read) p.number?.let { tr("Chapter {1}", it) } ?: p.episode else place(p.season?.takeIf { it > 1 }, p.number) ?: p.episode?.takeIf { it != p.title.name }

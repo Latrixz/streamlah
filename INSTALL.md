@@ -7,7 +7,7 @@ Once Streamlah is installed, it tells you when a new version is out and updates 
 |---|---|
 | Android phone or tablet | `streamlah-android-arm64-v8a-…apk` |
 | Android TV or TV box | `streamlah-android-tv-32bit-…apk`: **Streamlah TV**, lighter and made for a remote (works on every TV; `64bit` only on 64-bit boxes) |
-| An older phone, or a TV with the whole app (manga, novels, music and the Browser too) | `streamlah-android-armeabi-v7a-…apk` (32-bit) |
+| An older phone, or a TV with the whole app (manga, novels, audiobooks and the Browser too) | `streamlah-android-armeabi-v7a-…apk` (32-bit) |
 | Mac (Apple chip: M1 or newer) | `streamlah-macos-arm64-…dmg` |
 | Windows 10 or 11 (64-bit) | `streamlah-windows-x64-…zip` |
 | Linux (most PCs and laptops) | `streamlah-linux-x64-…AppImage` |
@@ -35,7 +35,7 @@ After updating, Android shows "Streamlah updated. Tap to open".
 
 ## Android TV or TV box
 
-There are two apps, and either takes the other's place, keeping everything you have: **Streamlah TV** (`streamlah-android-tv-32bit-…apk`), smaller and lighter, for films, shows, anime and shorts, which the short link `…/tv` gives; or the whole app, as on a phone (`streamlah-android-armeabi-v7a-…apk`, the short link `…/android32`). Each updates to its own next version.
+There are two apps, and either takes the other's place, keeping everything you have: **Streamlah TV** (`streamlah-android-tv-32bit-…apk`), smaller and lighter, for films, shows, anime, shorts, music and radio, which the short link `…/tv` gives; or the whole app, as on a phone (`streamlah-android-armeabi-v7a-…apk`, the short link `…/android32`). Each updates to its own next version.
 
 **Install** (pick one way)
 - **Downloader app** (free on the Play Store): open it, type `streamlah-assistant.airroom.workers.dev/tv`, and install when it has downloaded.

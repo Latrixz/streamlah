@@ -71,8 +71,14 @@ class BookPlayer(private val store: Store) : MusicSource {
         return true
     }
 
+    /** A novel's chapter kept as sound whose file isn't here (another device's, or removed since): the novel, opened at it. */
+    fun readInstead(s: Screen.Play): Screen.Novel? {
+        val e = s.episodes.getOrNull(s.index) ?: return null
+        return if (s.title.spoken && store.downloads.local(s.title, e.data) == null) Screen.Novel(novelOf(s.title), listOf(e), 0, partial = true) else null
+    }
+
     /** [t] is a book: its source is heard as one ([Prefs.heardAsBook]), or it was found in the folder of downloaded ones. */
-    fun isBook(t: Title) = !t.trailer && t.source != LIVE && if (t.source == DIRECT) store.downloads.foundBook(t) else store.source(t.source)?.let { store.prefs.heardAsBook(it) } == true
+    fun isBook(t: Title) = !t.trailer && t.source != LIVE && if (t.source == DIRECT) t.spoken || store.downloads.foundBook(t) else store.source(t.source)?.let { store.prefs.heardAsBook(it) } == true
 
     /** Plays [t]'s part [index] of [episodes] from [startMs]; where they are only the one to start ([partial]), the rest are asked for. */
     fun play(t: Title, episodes: List<Episode>, index: Int, startMs: Long, art: String?, partial: Boolean) {
@@ -83,8 +89,9 @@ class BookPlayer(private val store: Store) : MusicSource {
         save()
         val by = store.whose
         store.scope.launch {
-            val d = if (partial || episodes.size < 2) runCatching { store.details(t) }.getOrNull() else null
-            val all = d?.episodes?.takeIf { it.isNotEmpty() }?.let { queue(it, it.firstOrNull { x -> x.data == e.data } ?: it.first()) } ?: episodes
+            val here = if (t.spoken) store.downloads.spokenParts(t) else null
+            val d = if (here == null && (partial || episodes.size < 2)) runCatching { store.details(t) }.getOrNull() else null
+            val all = here?.ifEmpty { null } ?: d?.episodes?.takeIf { it.isNotEmpty() }?.let { queue(it, it.firstOrNull { x -> x.data == e.data } ?: it.first()) } ?: episodes
             val at = all.indexOfFirst { it.data == e.data }.takeIf { it >= 0 } ?: 0
             val cover = d?.title?.poster ?: t.poster ?: art
             book = t; parts = all; kept = -1L; whose = by

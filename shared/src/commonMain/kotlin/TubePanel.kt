@@ -16,6 +16,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * YouTube's own player, shown in StreamLah as YouTube has other apps show it (its embedded player, in the system's web view): its
@@ -49,6 +50,13 @@ fun tubeAddress(id: String) = "https://www.youtube-nocookie.com/embed/$id?autopl
 /** Opens [x], one YouTube plays: in the app where it may be shown there ([TrailerFound.embeds]), else on YouTube's page. */
 fun Nav.openTube(store: Store, t: Title, x: TrailerFound, all: List<TrailerFound> = listOf(x), original: (() -> Unit)? = null) {
     if (x.embeds) tube = Tube(t, all.filter { it.embeds }, x, original) else x.page?.let { open(store, trailerName(x), it) }
+}
+
+/** A video an add-on gave by its YouTube id: in the app where YouTube lets it be shown, else its page; a television, its address and code for a phone. */
+fun Nav.playTube(store: Store, t: Title, v: TubeStream) {
+    val page = "https://www.youtube.com/watch?v=${v.id}"
+    if (store.platform.isTv) { link = v.name to page; return }
+    store.scope.launch { openTube(store, t, TrailerFound(null, null, page, embeds = store.platform.playsTube && store.trailers.embeds(v.id))) }
 }
 
 /** The panel [Tube] is shown in: large in the middle of a wide window, a sheet from the foot of a phone. */

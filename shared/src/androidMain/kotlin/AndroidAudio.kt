@@ -5,14 +5,18 @@ import android.content.Context
 import android.content.Intent
 import android.app.PendingIntent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.*
 import androidx.media3.common.Player as Media3Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 
 /**
@@ -138,22 +142,46 @@ class AndroidAudio(private val context: Context, private val client: okhttp3.OkH
     override val buffering get() = waiting
     override val sound: SoundIs? get() = kind
     /** The session shows what the player has: each song's name, artist and picture went with it. */
-    override fun show(n: NowPlaying?) {}
+    override fun show(n: NowPlaying?) { liked = n?.liked; shuffled = n?.shuffled; main.post { MusicService.buttons() } }
+    /** What the notification's heart and shuffle say; null where one isn't there. */
+    @Volatile internal var liked: Boolean? = null; @Volatile internal var shuffled: Boolean? = null
     override fun volume(v: Float) = main.post { exo.volume = v }.let {}
     /** Media3 keeps the voice's pitch as it goes faster; it stays for the songs after. */
     override fun speed(x: Float) = main.post { exo.setPlaybackSpeed(x) }.let {}
 }
 
-/** Where the music plays from while the app is out of sight: its notification, lock screen and buttons are Media3's. */
+/** Where the music plays from while the app is out of sight: its notification, lock screen and buttons are Media3's, with a heart and shuffle beside them. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MusicService : MediaSessionService() {
-    companion object { var audio: AndroidAudio? = null }
-    private var session: MediaSession? = null
+    companion object {
+        var audio: AndroidAudio? = null
+        private var session: MediaSession? = null
+        private var told: Pair<Boolean?, Boolean?>? = null
+        private val LIKE = SessionCommand("com.streamlah.LIKE", Bundle.EMPTY); private val SHUFFLE = SessionCommand("com.streamlah.SHUFFLE", Bundle.EMPTY)
+        /** The heart and shuffle as they are now; only on the main thread, and only where one changed: each telling draws the notification again. */
+        internal fun buttons() {
+            val s = session ?: return; val a = audio ?: return; val now = a.liked to a.shuffled
+            if (told == now) return
+            told = now
+            s.setMediaButtonPreferences(listOfNotNull(
+                now.first?.let { on -> CommandButton.Builder(if (on) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED).setDisplayName(if (on) tr("Remove from Liked songs") else tr("Add to Liked songs")).setSessionCommand(LIKE).setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build() },
+                now.second?.let { on -> CommandButton.Builder(if (on) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF).setDisplayName(tr("Shuffle")).setSessionCommand(SHUFFLE).setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW).build() },
+            ))
+        }
+    }
+    private val pressed = object : MediaSession.Callback {
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+            MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(LIKE).add(SHUFFLE).build()).build()
+        override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): com.google.common.util.concurrent.ListenableFuture<SessionResult> {
+            when (customCommand.customAction) { LIKE.customAction -> audio?.events?.remote(Remote.Like); SHUFFLE.customAction -> audio?.events?.remote(Remote.Shuffle) }
+            return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+    }
     override fun onCreate() {
         super.onCreate()
         val player = audio?.shown ?: return
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
-        session = MediaSession.Builder(this, player).apply { open?.let { setSessionActivity(it) } }.build()
+        session = MediaSession.Builder(this, player).setCallback(pressed).apply { open?.let { setSessionActivity(it) } }.build(); told = null; buttons()
     }
     override fun onGetSession(info: MediaSession.ControllerInfo) = session
     /** The app swiped away: music that isn't playing goes with it. */

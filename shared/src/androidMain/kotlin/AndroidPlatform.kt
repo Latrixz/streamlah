@@ -86,7 +86,7 @@ private fun box(context: Context): Boolean {
 
 private const val FACE_KEY = "streamlah-finger"
 
-class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Platform, LineFiles {
+class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Platform, LineFiles, JsonFiles {
     // Before the first client is made: each keeps the way to a proxy there was then.
     init { Proxies.install() }
     init { AndroidCrashes.watch(context, runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()) }
@@ -119,9 +119,10 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }.also { previewsFit = !it && android.os.Build.VERSION.SDK_INT >= 26 }
     // A "3 GB" phone tells 2.7 to 2.9 GB, a 4 GB one 3.6 and up: Neko Daioh's 3 GB phone lagged with the full look (2026-12-23).
     override val lightByDefault: Boolean = runCatching { ActivityManager.MemoryInfo().also((context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)::getMemoryInfo).totalMem < 3_300L * 1024 * 1024 }.getOrDefault(false)
-    // Anime4K over the picture through ExoPlayer's effects: not where memory is short (a weak chip, a TV box), and not before
-    // Android 7, whose phones' chips are too weak for it in time.
-    override val upscales: Boolean get() = !lowMemory && android.os.Build.VERSION.SDK_INT >= 24
+    // Anime4K over the picture through ExoPlayer's effects. Where memory is short (a weak chip, a TV box), and before Android 7, whose
+    // phones' chips are too weak for its networks in time, only in one pass, which keeps no pictures of its own.
+    override val upscales: Boolean get() = true
+    override val upscalesSimply: Boolean get() = lowMemory || android.os.Build.VERSION.SDK_INT < 24
     private val dns = SecureDns()
     @Volatile private var mirror = false
     override val hasDns = true
@@ -337,6 +338,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
      *  made before the old one is destroyed: letting go then left the new one unreached, so a private space opened in it could be
      *  recorded, and one locked in it left the screen refusing recordings. */
     fun detach(gone: android.app.Activity) { if (activity?.get().let { it == null || it === gone }) attach(null) }
+    override val besideOthers get() = android.os.Build.VERSION.SDK_INT >= 24 && activity?.get()?.isInMultiWindowMode == true
     private var secured = false
     override fun secure(on: Boolean) {
         secured = on
@@ -901,9 +903,12 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override fun openElsewhere(path: String, name: String) = runCatching {
         val uri = lendable(path) ?: return@runCatching false
         val ext = path.substringAfterLast('.', "").lowercase()
-        val kind = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: if (ext in setOf("mkv", "ts", "m2ts")) "video/*" else "*/*"
-        val view = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, kind).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        view.clipData = android.content.ClipData.newRawUri(name, uri)
+        fun view(kind: String) = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, kind).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION).also { it.clipData = android.content.ClipData.newRawUri(name, uri) }
+        fun others(kind: String) = context.packageManager.queryIntentActivities(view(kind), 0).count { it.activityInfo.packageName != context.packageName }
+        // Comic apps each know a chapter's file by another of its names: the one most here take, else as a zip.
+        val kind = if (ext == "cbz") listOf("application/vnd.comicbook+zip", "application/x-cbz").maxByOrNull(::others)!!.takeIf { others(it) > 0 } ?: "application/zip"
+            else android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: if (ext == "epub") "application/epub+zip" else if (ext in setOf("mkv", "ts", "m2ts")) "video/*" else "*/*"
+        val view = view(kind)
         val apps = context.packageManager.queryIntentActivities(view, 0)
         if (apps.none { it.activityInfo.packageName != context.packageName }) return@runCatching false
         // Not this app itself, which opens videos too.
@@ -1048,6 +1053,32 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         val asked = a.activityResultRegistry.register("find-downloads", androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { answer.complete(it) }
         return try { asked.launch(seesVideos); kotlinx.coroutines.withTimeoutOrNull(120_000) { answer.await() } ?: false } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { false } finally { asked.unregister() }
     }
+    override suspend fun askToDelete(paths: List<String>) {
+        if (android.os.Build.VERSION.SDK_INT < 30 || folderAccess) return
+        // Its own question takes media by their number in the system's list, which it tells only of what this app may see.
+        val uris = withContext(Dispatchers.IO) { paths.take(2000).mapNotNull(::mediaAt) }.ifEmpty { return }
+        val a = activity?.get() as? androidx.activity.ComponentActivity ?: return
+        val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val asked = a.activityResultRegistry.register("delete-downloads${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()) { answer.complete(Unit) }
+        try {
+            asked.launch(androidx.activity.result.IntentSenderRequest.Builder(android.provider.MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender).build())
+            kotlinx.coroutines.withTimeoutOrNull(120_000) { answer.await() }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (t: Throwable) { note("ask to delete: ${t.message}") } finally { asked.unregister() }
+    }
+    /** The video, sound or picture at [path] as the system lists it; null where it doesn't, or isn't one. */
+    private fun mediaAt(path: String): Uri? = runCatching {
+        val files = android.provider.MediaStore.Files.getContentUri("external"); val kind = android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE
+        // Listed by its real place, where /sdcard is another name for it.
+        val real = runCatching { java.io.File(path).canonicalPath }.getOrDefault(path)
+        context.contentResolver.query(files, arrayOf(android.provider.BaseColumns._ID, kind), "_data IN (?, ?)", arrayOf(path, real), null)?.use { c ->
+            if (!c.moveToFirst()) null else when (c.getInt(1)) {
+                android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO -> android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                else -> null
+            }?.let { android.content.ContentUris.withAppendedId(it, c.getLong(0)) }
+        }
+    }.getOrNull()
     override fun mayNotify() {
         val a = activity?.get() ?: return
         if (!isTv && android.os.Build.VERSION.SDK_INT >= 33 && a.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) a.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 71)
@@ -1101,6 +1132,14 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         oneWriter(to) {
             val tmp = File(context.filesDir, "$name.tmp"); tmp.parentFile?.mkdirs()
             tmp.writeLines(lines, goesThrough(name))
+            if (!tmp.renameTo(to)) android.util.Log.w("StreamLah", "Not saved: $name")
+        }
+    }
+    override suspend fun <T> writeJson(name: String, json: kotlinx.serialization.json.Json, of: kotlinx.serialization.KSerializer<T>, what: T) = withContext(Dispatchers.IO) {
+        val to = File(context.filesDir, name)
+        oneWriter(to) {
+            val tmp = File(context.filesDir, "$name.tmp"); tmp.parentFile?.mkdirs()
+            tmp.writeJson(json, of, what, goesThrough(name))
             if (!tmp.renameTo(to)) android.util.Log.w("StreamLah", "Not saved: $name")
         }
     }

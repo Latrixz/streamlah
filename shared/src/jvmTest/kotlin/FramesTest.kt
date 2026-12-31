@@ -40,7 +40,7 @@ class FramesTest {
     }
 
     @Test fun kinds() {
-        assertEquals(32, frameKinds.size); assertEquals(30, earnableKinds.size); assertEquals(listOf("founder", "moderator"), frameKinds.filter { it.team }.map { it.id }); assertEquals(frameKinds.size, frameKinds.map { it.id }.toSet().size)
+        assertEquals(36, frameKinds.size); assertEquals(34, earnableKinds.size); assertEquals(listOf("founder", "moderator"), frameKinds.filter { it.team }.map { it.id }); assertEquals(frameKinds.size, frameKinds.map { it.id }.toSet().size)
         assertEquals(listOf("bronze", "silver", "gold", "platinum", "diamond", "mythic", "legend"), ranks.map { it.id })
         assertEquals(4, frameKinds.count { it.picture })
         // Ids as the party server takes them.

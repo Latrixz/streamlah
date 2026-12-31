@@ -47,6 +47,8 @@ interface MpvCore {
     fun dial(now: FloatArray) {}
     /** Shaders can be drawn here. */
     val shades: Boolean get() = true
+    /** It shows the pictures itself, and tells how many it left out as they came too late (`frame-drop-count`). */
+    val tellsLate: Boolean get() = false
     /** The last picture ([picture]) has the shaders given drawn into it already: Skia draws no look over it. */
     val shaded: Boolean get() = false
 }
@@ -368,6 +370,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
                 val paused = get("pause") == "yes"; val idle = get("core-idle") == "yes"; val starved = get("paused-for-cache") == "yes"; val waits = starved || get("seeking") == "yes"
                 val tall = get("video-params/h")?.toIntOrNull() ?: 0; // Turned a quarter (filmed upright): as wide as it was tall.
                 val aspect = get("video-params/aspect")?.toDoubleOrNull()?.let { a -> if (a > 0 && (get("video-params/rotate")?.toIntOrNull() ?: 0) % 180 != 0) 1 / a else a }
+                if (mpv.tellsLate) { val out = get("frame-drop-count")?.toIntOrNull(); val at = get("estimated-frame-number")?.toIntOrNull(); if (out != null && at != null) counted = at - out to out }
                 val asked = host.now()
                 if (mine == opened && begun == mine) redial(mine, pos, dur, ahead, paused, asked)
                 scope.launch {
@@ -974,6 +977,9 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     private fun tell(name: String, value: String): Boolean = (told.put(name, value) != value).also { if (it) set(name, value) }
     override fun tune(e: VideoEffects) { val changed = e.drawn != looks.effects.drawn; looks = looks.copy(effects = e); if (changed) drawSoon() }
     override val canUpscale get() = mpv?.shades ?: false
+    /** Of [framesDrawn]: where mpv is in the video, in pictures, less those it left out. A jump along it isn't steady playing, and begins the count again ([Struggle]). */
+    @kotlin.concurrent.Volatile private var counted = 0 to 0
+    override fun framesDrawn() = if (mpv?.tellsLate == true) counted else null
     override fun look(prefs: Prefs) {
         val effects = prefs.effects.drawn != looks.effects.drawn
         looks = prefs

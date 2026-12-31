@@ -2,27 +2,29 @@ package com.streamlah
 
 import kotlin.test.*
 
-/** Streamlah TV ([Lite]): only films, anime and shorts shown, the person's choices untouched, its own APK. */
+/** Streamlah TV ([Lite]): only films, anime, shorts and music shown, the person's choices untouched, its own APK. */
 class LiteTest {
     @AfterTest fun off() { Lite.on = false }
 
     @Test fun showsOnlyVideosLeavingChoicesAsTheyAre() {
         val p = Prefs(media = Media.Manga, hiddenMedia = setOf(Media.Shorts))
         Lite.on = true
-        assertEquals(listOf(Media.Films, Media.Anime), p.mediaShown())
+        assertEquals(setOf(Media.Films, Media.Anime, Media.Music), p.mediaShown().toSet())
         assertEquals(Media.Films, p.mediaNow)
-        assertTrue(mediaChoices().none { it == Media.Manga || it == Media.Novels || it == Media.Music })
+        assertTrue(mediaChoices().none { it == Media.Manga || it == Media.Novels })
         // Nothing the person chose is changed, so nothing is synced away from the phones.
         assertEquals(Media.Manga, p.media); assertEquals(setOf(Media.Shorts), p.hiddenMedia)
         Lite.on = false
         assertTrue(Media.Manga in p.mediaShown())
     }
 
-    @Test fun noMusicOrBrowserTab() {
+    /** Music as in the whole app (Deco: web radio on a TV): a category, or a tab without them; put away, neither. */
+    @Test fun musicButNoBrowserTab() {
         val p = Prefs(categories = false)
         assertTrue(Tab.Music in p.tabs(false))
         Lite.on = true
-        assertTrue(Tab.Music !in p.tabs(false)); assertTrue(Tab.Browser !in p.tabs(false))
+        assertTrue(Tab.Music in p.tabs(false)); assertTrue(Tab.Browser !in p.tabs(false))
+        assertTrue(Tab.Music !in p.copy(hiddenMedia = setOf(Media.Music)).tabs(false)); assertTrue(Media.Music !in Prefs(hiddenMedia = setOf(Media.Music)).mediaShown())
     }
 
     @Test fun eachAppTakesItsOwnApk() {

@@ -1,5 +1,13 @@
 package com.streamlah
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -11,6 +19,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import kotlin.math.PI
 import kotlin.math.sin
+
+/** Flung, however hard, a pager turns one page; [atOnce], let go it is there, without gliding ([PageTurn.None]). */
+@Composable
+internal fun onePageFling(pager: PagerState, atOnce: Boolean) = PagerDefaults.flingBehavior(pager, pagerSnapDistance = PagerSnapDistance.atMost(1),
+    snapAnimationSpec = if (atOnce) snap() else spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = Int.VisibilityThreshold.toFloat()))
+
+/** To page [to]: turned to, or [atOnce]. */
+internal suspend fun PagerState.turnTo(to: Int, atOnce: Boolean) { if (atOnce) scrollToPage(to) else animateScrollToPage(to) }
 
 /**
  * A page of a pager turned as a paper is, in the novel and the manga reader: a slanted fold sweeps across the page going,

@@ -91,14 +91,14 @@ internal fun Store.planMove(from: Title, to: Title, d: Details, old: Details?): 
 
 /** Everything kept of one title, and where in each list it is: to be put back as it was. */
 @Immutable internal class KeptOf(val library: Int = -1, /** By collection: its place among the titles, and in the order arranged. */ val lists: Map<String, Pair<Int, Int>> = emptyMap(), val plans: Map<String, Int> = emptyMap(),
-    val history: Progress? = null, val marks: Map<String, Float>? = null, val done: Done? = null, val taste: Taste? = null, val pick: Picked? = null, val match: Match? = null, val cover: Boolean = false, val bookmarks: Map<String, Bookmark> = emptyMap())
+    val history: Progress? = null, val marks: Map<String, Float>? = null, val done: Done? = null, val taste: Taste? = null, val pick: Picked? = null, val match: Match? = null, val cover: Boolean = false, val bookmarks: Map<String, Bookmark> = emptyMap(), val terms: Map<String, Term> = emptyMap())
 
 /** [own]: what is the profile's alone (Completed, bookmarks) too: never while its private space is open. */
 internal fun Saved.keptOf(t: Title, own: Boolean): KeptOf {
     val k = t.key; val m = md5(k); val pk = "$profile|$k"
     return KeptOf(library.indexOfFirst { it.key == k }, collections.mapNotNull { c -> c.items.indexOfFirst { it.key == k }.takeIf { it >= 0 }?.let { c.id to (it to c.order.indexOf(m)) } }.toMap(),
         plans.mapNotNull { c -> c.order.indexOf(m).takeIf { it >= 0 }?.let { c.id to it } }.toMap(), history.firstOrNull { it.title.key == k }, marks[k],
-        if (own) done[pk] else null, if (own) taste[pk] else null, if (own) picks[pk] else null, if (own) matches[k] else null, own && k in ownCovers, if (own) bookmarks.filterKeys { it.startsWith("$pk|") } else emptyMap())
+        if (own) done[pk] else null, if (own) taste[pk] else null, if (own) picks[pk] else null, if (own) matches[k] else null, own && k in ownCovers, if (own) bookmarks.filterKeys { it.startsWith("$pk|") } else emptyMap(), if (own) glossary.filterKeys { it.startsWith("$pk|") } else emptyMap())
 }
 private fun <T> List<T>.with(at: Int, x: T) = toMutableList().also { it.add(at.coerceIn(0, size), x) }
 /** [t] kept just as [k] says, whatever was kept of it. */
@@ -120,7 +120,8 @@ internal fun Saved.withKept(t: Title, k: KeptOf, own: Boolean): Saved {
         marks = marks.put(key, k.marks?.takeIf { it.isNotEmpty() }))
     return if (!own) out else out.copy(done = done.put(pk, k.done), taste = taste.put(pk, k.taste), picks = picks.put(pk, k.pick), matches = matches.put(key, k.match),
         ownCovers = if (k.cover) ownCovers + key else if (key in ownCovers) ownCovers - key else ownCovers,
-        bookmarks = bookmarks.filterKeys { !it.startsWith("$pk|") }.let { b -> if (b.size == bookmarks.size && k.bookmarks.isEmpty()) bookmarks else b + k.bookmarks })
+        bookmarks = bookmarks.filterKeys { !it.startsWith("$pk|") }.let { b -> if (b.size == bookmarks.size && k.bookmarks.isEmpty()) bookmarks else b + k.bookmarks },
+        glossary = glossary.filterKeys { !it.startsWith("$pk|") }.let { g -> if (g.size == glossary.size && k.terms.isEmpty()) glossary else g + k.terms })
 }
 
 /** [p] done in [this]: the new one where the old one was in every list, with what was kept of either. [keep]: the old one stays beside it. */
@@ -128,12 +129,14 @@ internal fun Saved.moving(p: MovePlan, keep: Boolean, own: Boolean, now: Long): 
     val a = keptOf(p.from, own); val b = keptOf(p.to, own)
     val marks = HashMap(b.marks.orEmpty()); for ((id, v) in p.marks) marks[id] = maxOf(marks[id] ?: 0f, v)
     val books = HashMap(b.bookmarks); for (x in p.bookmarks.values) books["$profile|${p.to.key}|" + bookmarkPlace(x)] = x.copy(changed = now)
+    // Its glossary's words, but those the other has of its own.
+    val terms = a.terms.entries.associate { (k, t) -> "$profile|${p.to.key}|" + k.substringAfterLast('|') to t.copy(changed = now) } + b.terms
     val base = if (keep) this else withKept(p.from, KeptOf(bookmarks = a.bookmarks - p.bookmarks.keys), own)
     // Its own places are where it was before the old one is taken out: there already and earlier, one less.
     fun at(old: Int, had: Int) = if (old < 0) had else if (had in 0 until old) old - 1 else old
     val lists = (a.lists.keys + b.lists.keys).associateWith { id -> val x = a.lists[id]; val y = b.lists[id]; at(x?.first ?: -1, y?.first ?: -1) to at(x?.second ?: -1, y?.second ?: -1) }
     val plans = (a.plans.keys + b.plans.keys).associateWith { id -> at(a.plans[id] ?: -1, b.plans[id] ?: -1) }
-    return base.withKept(p.to, KeptOf(at(a.library, b.library), lists, plans, listOfNotNull(p.progress, b.history).maxByOrNull { it.at }, marks, (a.done ?: b.done)?.copy(title = p.to), (a.taste ?: b.taste)?.copy(title = p.to), b.pick, b.match ?: a.match, b.cover, books), own)
+    return base.withKept(p.to, KeptOf(at(a.library, b.library), lists, plans, listOfNotNull(p.progress, b.history).maxByOrNull { it.at }, marks, (a.done ?: b.done)?.copy(title = p.to), (a.taste ?: b.taste)?.copy(title = p.to), b.pick, b.match ?: a.match, b.cover, books, terms), own)
 }
 
 /** Titles just moved, and how each was before: undone, the last first. */
@@ -248,7 +251,7 @@ suspend fun Store.move(plans: List<MovePlan>, keep: Boolean = false): Moved? {
     readChapterLog()
     val now = platform.now(); val own = space == null; val all = fresh(plans).distinctBy { it.from.key }; if (all.isEmpty()) return null
     val before = ArrayList<Pair<KeptOf, KeptOf>>(); val log = chapterLog; var s = saved
-    for (p in all) { before += s.keptOf(p.from, own) to s.keptOf(p.to, own); s = s.moving(p, keep, own, now) }
+    for (p in all) { copyTerms(p.from, p.to); before += s.keptOf(p.from, own) to s.keptOf(p.to, own); s = s.moving(p, keep, own, now) }
     val gone = if (keep) emptyList() else all.map { it.from }; val done = Moved(all, before, log, saved.profile, spaceNow)
     setMoved(s, gone, all.mapNotNull { it.progress }, chapterLog.let { l ->
         val out = gone.mapTo(HashSet()) { it.key }; val came = all.flatMap { it.news }; val has = came.mapTo(HashSet()) { it.key + "|" + it.id }

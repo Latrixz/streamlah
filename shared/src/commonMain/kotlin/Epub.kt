@@ -12,7 +12,7 @@ class BookError(message: String) : Exception(message)
 
 /** A zip's files, by their names, each read when it is asked for. */
 class BookZip(private val at: ReadAt) {
-    class Item(val name: String, val index: Int, val packed: Long, val size: Long, val way: Int, val offset: Long, val locked: Boolean)
+    class Item(val name: String, val index: Int, val packed: Long, val size: Long, val way: Int, val offset: Long, val locked: Boolean, val crc: Long = 0)
     val items = LinkedHashMap<String, Item>()
 
     init {
@@ -28,7 +28,7 @@ class BookZip(private val at: ReadAt) {
             val names = short(l, i + 28); val more = short(l, i + 30); val note = short(l, i + 32)
             if (i + 46 + names > l.size) break
             val name = l.decodeToString(i + 46, i + 46 + names).replace('\\', '/')
-            if (!name.endsWith("/")) items[name] = Item(name, n, int(l, i + 20), int(l, i + 24), short(l, i + 10), int(l, i + 42), short(l, i + 8) and 1 != 0)
+            if (!name.endsWith("/")) items[name] = Item(name, n, int(l, i + 20), int(l, i + 24), short(l, i + 10), int(l, i + 42), short(l, i + 8) and 1 != 0, int(l, i + 16))
             n++; i += 46 + names + more + note
         }
     }
@@ -51,11 +51,12 @@ class BookZip(private val at: ReadAt) {
     fun read(x: Item): ByteArray {
         // One file unpacked is held whole: a page or a picture, not a zip made to fill the memory.
         if (x.size > MOST || x.packed > MOST || x.locked) throw BookError(tr("That file isn't an EPUB book, or it is damaged"))
-        val head = bytes(x.offset, 30)
-        val b = bytes(x.offset + 30 + short(head, 26) + short(head, 28), x.packed.toInt())
+        val b = raw(x)
         return when (x.way) { 0 -> b; 8 -> try { inflated(b) } catch (e: IllegalArgumentException) { throw BookError(tr("That file isn't an EPUB book, or it is damaged")) } catch (e: IndexOutOfBoundsException) { throw BookError(tr("That file isn't an EPUB book, or it is damaged")) }
             else -> throw BookError(tr("That file isn't an EPUB book, or it is damaged")) }
     }
+    /** As it lies in the zip, to put in another as it is. */
+    fun raw(x: Item): ByteArray { val head = bytes(x.offset, 30); return bytes(x.offset + 30 + short(head, 26) + short(head, 28), x.packed.toInt()) }
     private companion object { const val MOST = 64L shl 20 }
 }
 

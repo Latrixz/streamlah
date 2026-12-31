@@ -81,7 +81,7 @@ internal fun moveDoing(store: Store, nav: Nav, name: String, sources: Set<String
 }
 
 /** Where one is, in words: "Chapter 148", "S2 E5". */
-private fun atSaid(e: Episode, read: Boolean): String = if (read) shownNumber(e)?.let { tr("Chapter {1}", it) } ?: e.name ?: "" else place(e.season, e.number) ?: e.name ?: ""
+internal fun atSaid(e: Episode, read: Boolean): String = if (read) shownNumber(e)?.let { tr("Chapter {1}", it) } ?: e.name ?: "" else place(e.season, e.number) ?: e.name ?: ""
 private val MoveFit.said get() = when (this) { MoveFit.Has -> tr("Has your place"); MoveFit.Short -> tr("Stops before it"); MoveFit.Unsure -> tr("Not sure it's the same"); MoveFit.Other -> tr("Looks like another title") }
 private val MoveFit.hue: Color @Composable get() = when (this) { MoveFit.Has -> Ink.pandan; MoveFit.Short, MoveFit.Unsure -> Ink.mute; MoveFit.Other -> Ink.chili }
 /** How far a place goes, and when its newest came: "Up to chapter 152 · 3 h ago". */

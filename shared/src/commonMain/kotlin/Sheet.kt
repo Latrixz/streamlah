@@ -269,9 +269,12 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
         }
         else {
             // Another list beside this one: a switch between them.
-            var other by remember(sheet) { mutableStateOf(false) }
-            sheet.beside?.let { b -> SlidingChoice(listOf(b.own, b.name), if (other) 1 else 0, Modifier.padding(horizontal = 24.dp).fillMaxWidth(), ground = Ink.line, fill = true) { other = it == 1 } }
-            if (other) { val along = rememberLazyListState(); return@Drawer Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(along), along, PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { sheet.beside?.content?.invoke(this, first, ::close) } } }
+            var other by remember(sheet) { mutableIntStateOf(0) }
+            val besides = remember(sheet) { generateSequence(sheet.beside) { it.then }.toList() }
+            sheet.beside?.let { b -> val names = listOf(b.own) + besides.map { it.name }
+                if (names.size > 2) SwitchLine(names, other, Modifier.padding(horizontal = 24.dp), 40.dp, ground = Ink.line) { other = it }
+                else SlidingChoice(names, other, Modifier.padding(horizontal = 24.dp).fillMaxWidth(), ground = Ink.line, fill = true) { other = it } }
+            besides.getOrNull(other - 1)?.let { b -> return@Drawer key(other) { val along = rememberLazyListState(); Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(along), along, PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { b.content(this, first, ::close) } } } }
             // Narrowed as it is typed in: a number finds those with it, a word those named so.
             val asked = remember(sheet) { androidx.compose.foundation.text.input.TextFieldState() }
             val q = asked.text.toString().trim()
@@ -665,7 +668,7 @@ fun ListingScreen(s: Screen.Listing, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val edge = if (wide) 56.dp else 20.dp
     val cardW = cardWidth(source = s.pager.items.firstOrNull()?.source); val grid = rememberAheadGrid()
-    val across = Shapes.of(s.pager.items.firstOrNull()); val least = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
+    val across = Shapes.row(s.pager.items); val least = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
     val first = remember { FocusRequester() }; val back = remember { FocusRequester() }
     LaunchedEffect(grid, s.pager) {
         snapshotFlow { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to s.pager.items.size }.collect { (last, size) -> if (s.pager.failed == null && last >= size - 18) s.pager.next() }

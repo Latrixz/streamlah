@@ -125,6 +125,7 @@ private val TINTS = mapOf(
     "legend" to 0xFFFFB14A, "seraph" to 0xFFFFE08A, "phoenix" to 0xFFFF7A1A, "frostbound" to 0xFFBFF3FF, "overclock" to 0xFF34F5FF, "stargazer" to 0xFF9C7BFF,
     "sakura" to 0xFFFFB0C8, "abyss" to 0xFFB14CFF, "lunar" to 0xFFC8102E, "raya" to 0xFF1E9A5B, "deepavali" to 0xFFB0307A, "christmas" to 0xFFE23B3B,
     "moon" to 0xFFF5D76E, "songkran" to 0xFF3CC6E8, "host" to 0xFFC7F24A, "binger" to 0xFF8A8F99, "friendly" to 0xFFFF8FB1, "nightowl" to 0xFF5866D8,
+    "vinyl" to 0xFFE8503A, "headphones" to 0xFF8E7BFF, "equaliser" to 0xFF2FE0A2, "goldrecord" to 0xFFF2C44D,
     "dayone" to 0xFFC7F24A, "supporter" to 0xFFFFDD00, "founder" to 0xFFF2C44D, "moderator" to 0xFF3B82F6,
 )
 /** [TINTS]'s colour of [frame]; a frame drawn here without one has a light ring. Null for none. */
@@ -591,6 +592,62 @@ private val ARTS: Map<String, Art> by lazy {
             diamondGem(146f, 156f, 170f, 8f, Color(0xFFF3E6FF), Color(0xFF9C4CFF), Color(0xFF3A0F6A), Color(0xFFE9D6FF), 1.2f)
         }),
 
+        // Listening.
+        "vinyl" to Art(.24f, behind = { ringGlow(Color(0xFFE8503A), 12f, .35f, 57f) }, front = { t ->
+            // The picture is the record's label; the record round it turns once in 1.8 s, as one at 33 does.
+            drawCircle(Color(0xFF101116), 57.5f, C, style = Stroke(15f))
+            for (r in floatArrayOf(54.5f, 56.7f, 58.9f, 61.1f)) drawCircle(Color(0xFF34363F), r, C, style = Stroke(.7f))
+            drawCircle(Color(0xFF454853), 64.6f, C, style = Stroke(1f))
+            rotate(if (t == null) 0f else 360f * phase(t, 1.8f), C) {
+                for (a in floatArrayOf(-62f, 118f)) { drawArc(Color.White, a, 44f, false, Offset(42.5f, 42.5f), Size(115f, 115f), .10f, Stroke(13f)); drawArc(Color.White, a + 14f, 16f, false, Offset(42.5f, 42.5f), Size(115f, 115f), .20f, Stroke(13f)) }
+            }
+            drawCircle(diag(51f, 0f to Color(0xFFFF8A5C), .5f to Color(0xFFE8503A), 1f to Color(0xFFB02A2A)), 51f, C, style = Stroke(3f))
+            tonearm(t)
+        }),
+        "headphones" to Art(.3f, behind = { ringGlow(Color(0xFF8E7BFF), 5f, .6f) }, front = { t ->
+            ring(diag(55f, 0f to Color(0xFFB9ADFF), .5f to Color(0xFF5A45D6), 1f to Color(0xFFFF8FD0)), 5f)
+            // The band over the head, a cup at each ear, beating a little.
+            drawArc(Color(0xFF1B1730), 188f, 164f, false, Offset(35f, 35f), Size(130f, 130f), style = Stroke(9f, cap = StrokeCap.Round))
+            drawArc(diag(65f, 0f to Color(0xFFD9D2FF), .5f to Color(0xFF8E7BFF), 1f to Color(0xFF5A45D6)), 188f, 164f, false, Offset(35f, 35f), Size(130f, 130f), style = Stroke(6f, cap = StrokeCap.Round))
+            drawArc(Color.White, 232f, 40f, false, Offset(34f, 34f), Size(132f, 132f), .45f, Stroke(1.4f, cap = StrokeCap.Round))
+            val beat = if (t == null) 1f else kf(phase(t, 1.2f), 1f, 1.08f, 1f, 1.05f, 1f, 1f)
+            for (side in 0..1) withTransform({ if (side == 1) scale(-1f, 1f, C); scale(beat, beat, Offset(38f, 104f)) }) {
+                drawRoundRect(Color(0xFF1B1730), Offset(40f, 86f), Size(10f, 36f), CornerRadius(5f))
+                drawRoundRect(box(26f, 84f, 44f, 124f, 0f to Color(0xFFD9D2FF), .4f to Color(0xFF8E7BFF), 1f to Color(0xFF4632B8)), Offset(27f, 84f), Size(16f, 40f), CornerRadius(8f))
+                drawRoundRect(Color(0xFFFF8FD0), Offset(31f, 94f), Size(4f, 20f), CornerRadius(2f))
+            }
+            floatNote(t, 30f, 66f, 0f, Color(0xFFFFC2E6)); floatNote(t, 170f, 70f, 1.5f, Color(0xFFD9D2FF))
+        }),
+        "equaliser" to Art(.3f, behind = { t ->
+            val n = 48
+            for (i in 0 until n) {
+                // Each bar by waves of its own: the bass at the bottom moves most.
+                val low = (1f - cos(rad(i * 360f / n))) / 2f
+                val k = if (t == null) .35f + .65f * swing(i * 5f / n) else swing(phase(t, 1.1f + (i % 5) * .22f, (i * 7 % 11) * .13f)) * .7f + .3f * swing(phase(t, .7f, (i % 3) * .2f))
+                val len = 4f + (9f + 7f * low) * k; val c = EQ_COLOURS[i * EQ_COLOURS.size / n]
+                rotate(i * 360f / n, C) {
+                    drawLine(c.copy(alpha = .25f), Offset(100f, 40f), Offset(100f, 40f - len), 7f, StrokeCap.Round)
+                    drawLine(c, Offset(100f, 40f), Offset(100f, 40f - len), 3.6f, StrokeCap.Round)
+                }
+            }
+        }, front = {
+            drawCircle(Color(0xFF0E1417), 55f, C, style = Stroke(8f))
+            drawCircle(Brush.sweepGradient(0f to Color(0xFFFFC94A), .25f to Color(0xFFFF5C7A), .5f to Color(0xFF34C8FF), .75f to Color(0xFF2FE0A2), 1f to Color(0xFFFFC94A), center = C), 53f, C, style = Stroke(2.6f))
+        }),
+        "goldrecord" to Art(.38f, behind = { ringGlow(Color(0xFFF2C44D), 13f, .8f, 58f); laurel(GOLD) }, front = { t ->
+            drawCircle(diag(66f, *GOLD_RING), 58f, C, style = Stroke(16f))
+            for (r in floatArrayOf(54.5f, 57f, 59.5f, 62f)) drawCircle(Color(0xFF8A5A10), r, C, alpha = .55f, style = Stroke(.7f))
+            drawCircle(Color(0xFFFFF4C2), 65.6f, C, style = Stroke(1.2f)); drawCircle(Color(0xFF6E430A), 50.8f, C, style = Stroke(1.6f))
+            rotate(if (t == null) 0f else 360f * phase(t, 3.6f), C) {
+                for (a in floatArrayOf(-62f, 118f)) { drawArc(Color.White, a, 40f, false, Offset(42f, 42f), Size(116f, 116f), .22f, Stroke(14f)); drawArc(Color.White, a + 13f, 13f, false, Offset(42f, 42f), Size(116f, 116f), .40f, Stroke(14f)) }
+            }
+            // Its plaque, a note on it.
+            drawCircle(Color(0xFFF2C44D), 17f, Offset(100f, 160f), .25f)
+            drawCircle(Color(0xFF2A1A06), 12f, Offset(100f, 160f)); drawCircle(diag(66f, *GOLD_RING), 12f, Offset(100f, 160f), style = Stroke(2.4f))
+            note(97.2f, 165.6f, .78f, Color(0xFFFFE08A))
+            twinkle(t, 40f, 50f, .9f, Color(0xFFFFF4C2)); twinkle(t, 160f, 56f, .7f, Color.White, .7f); twinkle(t, 146f, 146f, .5f, Color(0xFFFFF4C2), 1.3f)
+        }),
+
         // Seasons.
         "lunar" to Art(.25f, behind = {
             ringGlow(Color(0xFFE8B33C), 8f, .9f)
@@ -718,6 +775,23 @@ private val ARTS: Map<String, Art> by lazy {
 }
 
 // Pieces of the showpieces and seasons.
+
+private val EQ_COLOURS = listOf(Color(0xFF2FE0A2), Color(0xFF8BE84A), Color(0xFFFFC94A), Color(0xFFFF8A4A), Color(0xFFFF5C7A), Color(0xFFC86BFF), Color(0xFF6E8BFF), Color(0xFF34C8FF))
+private val NOTE by lazy { svg("M2.4 -.6 V-15 C5 -11.5 10 -11 8.6 -4.6 C8 -8 5.6 -9 4.2 -9.4 V0 Z") }
+/** A quaver, its head at ([x], [y]). */
+private fun DrawScope.note(x: Float, y: Float, s: Float, color: Color, alpha: Float = 1f) = withTransform({ translate(x, y); scale(s, s, Offset.Zero) }) {
+    drawPath(NOTE, color, alpha = alpha); rotate(-18f, Offset.Zero) { drawOval(color, Offset(-4f, -2.9f), Size(8.2f, 5.8f), alpha) }
+}
+/** One that rises and is gone (3 s); still, it hangs part of the way. */
+private fun DrawScope.floatNote(t: Float?, x: Float, y: Float, delay: Float, color: Color) { val p = phase(t, 3f, delay, .4f); note(x + 3f * sin(rad(p * 360f)), y - 26f * p, 1.1f, color, (swing(p) * 1.3f).coerceAtMost(1f)) }
+/** The record player's arm, from its pivot at the top right to the record, moved a hair by the groove. */
+private fun DrawScope.tonearm(t: Float?) = rotate(if (t == null) 0f else 1.6f * swing(phase(t, 1.8f)), Offset(166f, 44f)) {
+    drawPath(TONEARM, Color(0xFF0B0C0F), style = Stroke(5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(TONEARM, Color(0xFFD5DAE2), style = Stroke(2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawCircle(Color(0xFF0B0C0F), 7.4f, Offset(166f, 44f)); drawCircle(diag(66f, *SILVER_RING), 6f, Offset(166f, 44f)); drawCircle(Color(0xFF5A606B), 2.2f, Offset(166f, 44f))
+    rotate(28f, Offset(150f, 129f)) { drawRoundRect(Color(0xFF0B0C0F), Offset(145.4f, 124f), Size(9.2f, 13f), CornerRadius(2.4f)); drawRoundRect(Color(0xFFE8503A), Offset(146.6f, 125.2f), Size(6.8f, 10.6f), CornerRadius(1.6f)) }
+}
+private val TONEARM by lazy { svg("M166 44 L170 100 L151 127") }
 
 private val PHOENIX_TAIL by lazy {
     listOf(svg("M98 150 C80 168 58 176 38 172 C58 162 76 156 92 146 Z"), svg("M102 150 C120 168 142 176 162 172 C142 162 124 156 108 146 Z"), svg("M100 152 C94 170 98 184 106 198 C112 180 110 166 104 150 Z"))

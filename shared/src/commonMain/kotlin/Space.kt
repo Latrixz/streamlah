@@ -1,5 +1,13 @@
 package com.streamlah
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -46,10 +54,12 @@ data class SpaceData(val shelf: Shelf = Shelf(), val kit: Kit = Kit(), /** Minut
     val sites: List<MediaServer> = emptyList(),
     /** Its own bookmarks in the Browser: those of outside aren't shown in it, nor its own outside. */
     val marks: List<SitePin> = emptyList(),
+    /** Its novels' glossaries, by "title key|place" ([termPlace]). */
+    val terms: Map<String, Term> = emptyMap(),
     /** Its own settings, whatever they are outside ([SpaceOwn]). */
     val own: SpaceOwn = SpaceOwn()) {
     /** Nothing in it, and never made theirs: one made by a mistyped password, or by someone trying, goes when it locks. */
-    val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty() && sites.isEmpty() && marks.isEmpty()
+    val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty() && sites.isEmpty() && marks.isEmpty() && terms.isEmpty()
 }
 
 /**
@@ -116,8 +126,8 @@ class OpenSpace(val file: SpaceFile, val key: ByteArray, val outside: Shelf, val
     fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, outside: Shelf = this.outside, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway, own: SpaceOwn = this.own, outsideSites: List<MediaServer> = this.outsideSites) =
         OpenSpace(file, key, outside, outsideKit, lockAfter, kept, pauseAway, boxSeed, outsideSites, own)
     /** As it is now, to be sealed. */
-    fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>, sites: List<MediaServer>, marks: List<SitePin> = emptyList()) =
-        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u), sites, marks, own)
+    fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>, sites: List<MediaServer>, marks: List<SitePin> = emptyList(), terms: Map<String, Term> = emptyMap()) =
+        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u), sites, marks, terms, own)
 }
 
 /** While a private space is open, pictures aren't written to the disk's cache: those there already are read, the rest kept in memory only. */
@@ -152,3 +162,19 @@ fun spacePinsText(p: SpacePins) = spaceJson.encodeToString(SpacePins.serializer(
 
 /** What a PIN typed into the box did. */
 enum class PinOpened { Opened, Wrong, Forgotten, Changed }
+
+/**
+ * [then], each time the app is left: another window chosen (Alt+Tab, ⌘Tab), or the app put away. Beside another app
+ * (Android's split screen) that one being touched isn't leaving: this one is in sight, and is left once it is put away.
+ * Listened to, not composed: out of sight Android composes nothing.
+ */
+@Composable
+internal fun OnLeft(store: Store, then: () -> Unit) {
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current
+    val life = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val now by rememberUpdatedState(then)
+    LaunchedEffect(window, life) {
+        combine(snapshotFlow { window.isWindowFocused }, life.currentStateFlow) { focused, state -> !state.isAtLeast(Lifecycle.State.STARTED) || !focused && !store.platform.besideOthers }
+            .distinctUntilChanged().collect { left -> if (left) now() }
+    }
+}

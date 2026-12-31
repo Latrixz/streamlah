@@ -120,7 +120,8 @@ class KototoroImportTest {
         store.importMihon(store.planMihon(zip(parts))!!)
         assertEquals(6, store.saved.library.size); assertEquals(2, store.saved.collections.size)
         assertTrue(store.saved.collections.all { c -> c.items.map { it.key }.toSet().size == c.items.size })
-        assertEquals(2, store.saved.history.size)
+        // Every place is in Keep reading, whether its source is here or its page came; not Kototoro's own source's, which never opens.
+        val names = store.saved.history.map { it.title.name }; assertTrue("Novel" in names, "$names"); assertFalse("Own" in names); assertEquals(names.distinct(), names)
     }
 
     /** What Streamlah can't open is left out where that is chosen on the page. */

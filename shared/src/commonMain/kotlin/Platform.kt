@@ -35,6 +35,8 @@ interface Platform {
     val lightByDefault: Boolean get() = false
     /** The player can draw anime upscaling ([Upscale]): its pictures go through the graphics chip, which is strong enough. */
     val upscales: Boolean get() = false
+    /** ... but not strong enough for Anime4K's networks: one pass is all ([Upscaling.simple]), with nothing to choose between. */
+    val upscalesSimply: Boolean get() = false
     /** A second built-in player to choose, downloaded once chosen (mpv on Android, beside ExoPlayer); null where there is only the one. */
     val secondPlayer: SecondPlayer? get() = null
     /** Streamed video kept on the disk while it is being watched; null where the player can't. */
@@ -67,7 +69,7 @@ interface Platform {
     /** The app installed again over itself, the same version, its compiled code's profile beside it: Android asks first, and compiles it as it installs. */
     fun compileHere() {}
     /**
-     * Streamlah TV, the televisions' own app: films, shows, anime and shorts only. Manga, novels, music and audiobooks, and the
+     * Streamlah TV, the televisions' own app: films, shows, anime, shorts and music only. Manga, novels and audiobooks, and the
      * Browser's tab, aren't shown or run here ([Lite]); what the person has of them is kept and synced on, never taken away.
      */
     val lite: Boolean get() = false
@@ -202,6 +204,8 @@ interface Platform {
     @androidx.compose.runtime.Composable fun SmallWindowEdges(modifier: androidx.compose.ui.Modifier) {}
     /** The app is the small window over others. */
     val floating: Boolean get() = false
+    /** The app shares the screen with others (Android's split screen, a pop-up window): one of them touched, this one is still in sight. */
+    val besideOthers: Boolean get() = false
     /** The small window goes on with the app itself out of sight. */
     val playsUnseen: Boolean get() = false
     /** The system's page for choosing a file or picture is open over the app (Android): the app left for it isn't the app left. */
@@ -486,6 +490,8 @@ interface Platform {
     suspend fun mayFind(): Boolean = false
     /** Whether [mayFind] would ask: the person hasn't let it yet. */
     val asksToFind: Boolean get() = false
+    /** Asks the system to let the person delete [paths], files that are still there though they were deleted: Android lets an app take away only what it put there itself. */
+    suspend fun askToDelete(paths: List<String>) {}
     /** The videos already on this device, in their folders; null where they can't be looked for. */
     val deviceFiles: DeviceFiles? get() = null
     /** The music on this device ([OwnSongs]); null where it can't be looked for. */

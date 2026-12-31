@@ -43,6 +43,8 @@ class NovelDownloadsTest {
     @Test fun keptAndReadOffline() = runBlocking(pool) {
         val store = Store(Fake(DesktopPlatform(dir, dir, scope)), scope)
         store.start().join()
+        // As web pages: in a book, ChapterFilesTest.
+        store.setPrefs { it.copy(turning = it.turning.copy(novelPages = true)) }
         store.toggleInstall(PluginInfo("lnr", "Novel Bin", "u", language = "en", tvTypes = listOf(NovelParts.KIND)), Repo("k", "LNReader", novel = true)).join()
         val t = Title("Martial Peak", "/n/peak", "lnr/Novel Bin", type = NovelParts.KIND)
         val chapters = (1..2).map { n -> Episode("Chapter $n", null, n, "/c/$n", null, null, null) }
@@ -77,6 +79,8 @@ class NovelDownloadsTest {
     @Test fun translatedAsDownloaded() = runBlocking(pool) {
         val store = Store(Fake(DesktopPlatform(dir, dir, scope)), scope)
         store.start().join()
+        // As web pages: in a book, ChapterFilesTest.
+        store.setPrefs { it.copy(turning = it.turning.copy(novelPages = true)) }
         store.toggleInstall(PluginInfo("lnr", "Novel Bin", "u", language = "en", tvTypes = listOf(NovelParts.KIND)), Repo("k", "LNReader", novel = true)).join()
         val t = Title("Martial Peak", "/n/peak", "lnr/Novel Bin", type = NovelParts.KIND)
         val c = (1..2).map { n -> Episode("Chapter $n", null, n, "/c/$n", null, null, null) }

@@ -152,6 +152,16 @@ enum class EpisodeLayout(val word: String) {
     val homeMine: Boolean = true, val homeShelf: String = "",
     /** Reports of sources with the wrong film: others' used, the person's own sent ([WrongReports]). */
     val reports: ReportChoice = ReportChoice(),
+    /** An episode or chapter pressed out of order asks first: only looked at, or the place moved there ([wayTo]). Off, as at first. Each profile's own. */
+    val askPlace: Boolean = false,
+    /** With a Home for each kind, the Library holds them all together still, as with One Home for everything ([libraryOwn]). Each profile's own. */
+    val oneLibrary: Boolean = false,
+    /** The Library's shelves that don't show ("media:Manga", Completed, "tracker:anilist"); a collection's is its own ([OwnList.away]). Each profile's own. */
+    val shelvesOff: Set<String> = emptySet(),
+    /** Where those shelves are among the Library's, from 1; a collection's is its own ([OwnList.place]). Each profile's own. */
+    val shelfPlaces: Map<String, Int> = emptyMap(),
+    /** Shows hidden from This week, the calendar and Home's new episodes, by [calendarMark]: a mark of the name, not the name. Each profile's own. */
+    val offCalendar: Set<String> = emptySet(),
 )
 
 /** How strongly a key of the phone's remote is felt. */
@@ -278,6 +288,9 @@ fun speedMoved(o: JsonObject): JsonObject {
     /** A manga's or a novel's chapters downloaded are translated too, as their reader translates them ([Downloads.readInFor]): read so with no connection.
      *  Here as Prefs has no room for a field of its own. This device's, as its other downloads' settings are. */
     val readDownloads: Boolean = false,
+    /** A manga's chapters downloaded stay folders of pictures, and a novel's web pages, as before they were made CBZ and EPUB files ([Downloads.pack]).
+     *  Here as Prefs has no room for fields of its own. This device's, as its other downloads' settings are. */
+    val mangaFolders: Boolean = false, val novelPages: Boolean = false,
     /** Where the person put the torrent's card over the video ([StatsPlace]); null: where the app has it. Here as Prefs has no room for a field of its own. This device's. */
     val stats: CardSpot? = null,
     /** The torrent's card opens and closes when it is pressed, not with the controls ([StatsPlace.whole]; anandver, Discord). Here as Prefs has no room for a field of its own. This device's. */
@@ -686,7 +699,22 @@ data class ReaderLook(
     val tapZones: TapZones = TapZones.Sides,
     /** The time and the battery at the bottom, while the bars are hidden. */
     val clock: ReadClock = ReadClock(),
+    /** Page by page: how one page goes over to the next. */
+    val turn: PageTurn = PageTurn.Curl,
+    /** A long strip goes straight on into the next chapter, its pages after the last one's (Silent Monarch, Discord); off, as at first, it is pulled or pressed for. */
+    val flow: Boolean = false,
 )
+
+/**
+ * How a manga's or a novel's page goes over to the next, page by page (genome, Discord): [Curl] as paper does ([paperTurn]),
+ * [Slide] flat, or [None], there at once. A finger's drag moves the pages with it whichever it is.
+ */
+enum class PageTurn(val word: String) {
+    Curl("Curl"), Slide("Slide"), None("None");
+    val label get() = tr(word)
+    /** As it is done here: where graphics are [light] nothing curls, and it is [instead]. */
+    fun here(light: Boolean, instead: PageTurn) = if (this == Curl && light) instead else this
+}
 
 /**
  * Where a tap on a manga's or a novel's page goes back (a page, or a screen up a long strip or a scrolled novel) or on,

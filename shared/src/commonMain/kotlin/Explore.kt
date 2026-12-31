@@ -39,6 +39,15 @@ fun coverKind(t: Title, own: Boolean = false): CoverKind? = when {
     }
 }
 /**
+ * Where [t]'s sharper poster is looked for, one after the other. An extension that doesn't say what its search finds has it all
+ * called Anime (CloudStream's own word then): one whose source ([types], what it says it has) has more than anime is looked for
+ * among TMDB's films and shows too, once AniList knows none of that name (Lims: Hotstar's Toy Story).
+ */
+fun coverKinds(t: Title, types: List<String>, own: Boolean = false): List<CoverKind> {
+    val kind = coverKind(t, own) ?: return emptyList()
+    return if (t.type == "Anime" && types.any { it != "Anime" && it != "AnimeMovie" && it != "OVA" }) listOf(kind, CoverKind.Either) else listOf(kind)
+}
+/**
  * The names [t] may go by, to look its poster up: its own; without what a site adds to it ("… Anime", "(Donghua)", its other
  * name in brackets); that other name; and the names in its lost picture's file name in Chinese, Japanese or Korean letters (a
  * site names its files "Title-Pinyin-中文名.jpg"), which AniList knows them by. Three at most.
@@ -57,12 +66,41 @@ private fun coverName(s: String) = s.replace("&", "and").lowercase().filter { it
  * Of [found] (each with its names and year), the one surely called [name]: its year within one of [year] where both say one; where
  * one of them doesn't, the only one of that name. Null where none is sure.
  */
-fun <T> surelyNamed(name: String, year: Int?, found: List<T>, names: (T) -> List<String?>, yearOf: (T) -> Int?): T? {
+fun <T> surelyNamed(name: String, year: Int?, found: List<T>, names: (T) -> List<String?>, /** How two names are told to be the same. */ by: (String) -> String = ::coverName, yearOf: (T) -> Int?): T? {
     // Its name as it is: what a site adds after it may be another title's (a remake's country).
-    val plain = coverName(name).ifEmpty { return null }
-    val same = found.filter { o -> names(o).any { it != null && coverName(it) == plain } }
+    val plain = by(name).ifEmpty { return null }
+    val same = found.filter { o -> names(o).any { it != null && by(it) == plain } }
     if (year == null) return same.singleOrNull()
     return same.filter { o -> yearOf(o)?.let { kotlin.math.abs(it - year) <= 1 } == true }.singleOrNull() ?: same.singleOrNull()?.takeIf { yearOf(it) == null }
+}
+
+private val nthSeason = Regex("\\b(\\d+)(?:st|nd|rd|th) season\\b|\\bseason (\\d+)\\b"); private val woWord = Regex("\\bwo\\b"); private val siteTv = Regex("\\s*[(\\[]TV[)\\]]\\s*$", RegexOption.IGNORE_CASE)
+/** A long vowel's line over it, written out as AniList does: ou and uu, and oo where a word begins with it (Ookami). */
+private fun longVowels(s: String) = buildString { s.forEachIndexed { i, c -> when (c) {
+    'ō', 'ô' -> append(if (i == 0 || !s[i - 1].isLetter()) "oo" else "ou"); 'Ō', 'Ô' -> append("Oo"); 'ū', 'û' -> append("uu"); 'Ū', 'Û' -> append("Uu")
+    else -> { val plain = unaccented[c.lowercaseChar()]; append(if (plain == null) c else if (c.isUpperCase()) plain.replaceFirstChar { it.uppercaseChar() } else plain) } } } }
+/** [name] as AniList's search finds it: it finds nothing where a letter has a line or dots over it, nor with what a site adds ("(TV)", "(Dub)"). */
+fun romajiSearch(name: String) = longVowels(withoutMarkers(name.replace(siteTv, "")).replace(siteTv, "")).trim()
+/**
+ * A Japanese name as it sounds, however it is put in Latin letters: "wo" or "o", a vowel long or short (Souma, Sōma, Soma), "2nd
+ * Season", "Season 2" or "2". Empty where too little is left to be sure of ("Good" isn't "God").
+ */
+fun romajiName(s: String) = coverName(longVowels(s).lowercase().replace(nthSeason) { it.groupValues[1] + it.groupValues[2] }.replace(woWord, "o"))
+    .replace(Regex("o[ou]+"), "o").replace(Regex("u{2,}"), "u").replace(Regex("a{2,}"), "a").takeIf { it.length >= 8 }.orEmpty()
+
+/** One of AniList's found by its search: its [titles] (romaji, English, native), its other names, and whether it is a single chapter. */
+class AniNamed(val titles: List<String?>, val synonyms: List<String?>, val year: Int?, val oneShot: Boolean, val cover: String?)
+/**
+ * Of AniList's [found], the one surely called [name] ([surelyNamed]), by any of its names: as written, else as it sounds
+ * ([romajiName]). Of several, the one whose title it is and not only another name, then the one that isn't a single chapter.
+ */
+fun surelyAni(name: String, year: Int?, found: List<AniNamed>): AniNamed? {
+    for (by in listOf(::coverName, ::romajiName)) {
+        surelyNamed(name, year, found, { it.titles + it.synonyms }, by) { it.year }?.let { return it }
+        surelyNamed(name, year, found, { it.titles }, by) { it.year }?.let { return it }
+        surelyNamed(name, year, found.filter { !it.oneShot }, { it.titles }, by) { it.year }?.let { return it }
+    }
+    return null
 }
 
 /** What Explore shows: films and shows or short dramas (TMDB's), anime, manga or light novels (AniList's). */
@@ -302,10 +340,12 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         if (!hasKey) return emptyList()
         return tmdbAiringSeasons(tmdb("/tv/$id")).flatMap { n -> tmdbSeasonAiring(tmdb("/tv/$id/season/$n"), from, to) }.distinctBy { (it.season ?: 0) to it.episode }
     }
+    /** The day TMDB's film [id] comes out, in days since 1970. */
+    suspend fun filmDay(id: String): Long? = if (!hasKey) null else dateDay(tmdb("/movie/$id").s("release_date"))
     /** When an anime's episodes come out between [from] and [to] (seconds since 1970), by AniList's id, else MyAnimeList's; null where neither is known. */
     suspend fun animeAiring(anilistId: Int?, malId: Int?, from: Long, to: Long): List<Aired>? {
         val id = anilistId ?: malId?.let { anilist("{Media(idMal:$it,type:ANIME){id}}").o("Media")?.i("id") } ?: return null
-        return aniScheduleAiring(anilist("{Page(perPage:40){airingSchedules(mediaId:$id,airingAt_greater:$from,airingAt_lesser:$to,sort:TIME){episode airingAt}}}"))
+        return aniScheduleAiring(anilist("{Page(perPage:50){airingSchedules(mediaId:$id,airingAt_greater:$from,airingAt_lesser:$to,sort:TIME){episode airingAt}}}"))
     }
     /** AniList's id of the anime called [name] (near [year]), where one of its names is that very name. */
     suspend fun animeNamed(name: String, year: Int?): Int? {
@@ -443,10 +483,15 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
      */
     suspend fun coverFor(name: String, year: Int?, kind: CoverKind, imdb: String? = null): String? {
         if (kind.anilist) {
-            val q = "{Page(perPage:10){media(search:${JsonPrimitive(name)},type:${if (kind == CoverKind.Anime) "ANIME" else "MANGA"}){seasonYear startDate{year} format title{romaji english native} synonyms coverImage{extraLarge large}}}}"
-            val found = anilist(q).o("Page")?.all("media").orEmpty().filter { m -> when (kind) { CoverKind.Novel -> m.s("format") == "NOVEL"; CoverKind.Manga -> m.s("format") != "NOVEL"; else -> true } }
-            val m = surelyNamed(name, year, found, { listOf(it.o("title")?.s("romaji"), it.o("title")?.s("english"), it.o("title")?.s("native")) + (it["synonyms"] as? JsonArray).orEmpty().map { s -> (s as? JsonPrimitive)?.contentOrNull } }) { it.i("seasonYear") ?: it.o("startDate")?.i("year") }
-            return m?.o("coverImage")?.let { it.s("extraLarge") ?: it.s("large") }.orEmpty()
+            // As its source writes it, and as AniList would, in one request.
+            val other = romajiSearch(name).takeIf { it.isNotEmpty() && it != name }
+            fun page(n: String) = "Page(perPage:10){media(search:${JsonPrimitive(n)},type:${if (kind == CoverKind.Anime) "ANIME" else "MANGA"}){id seasonYear startDate{year} format title{romaji english native} synonyms coverImage{extraLarge large}}}"
+            val data = anilist("{" + page(name) + (other?.let { " other:" + page(it) } ?: "") + "}")
+            val found = (data.o("Page")?.all("media").orEmpty() + data.o("other")?.all("media").orEmpty()).distinctBy { it.i("id") ?: it }
+                .filter { m -> when (kind) { CoverKind.Novel -> m.s("format") == "NOVEL"; CoverKind.Manga -> m.s("format") != "NOVEL"; else -> true } }
+                .map { m -> AniNamed(m.o("title").let { t -> listOf(t?.s("romaji"), t?.s("english"), t?.s("native")) }, (m["synonyms"] as? JsonArray).orEmpty().map { (it as? JsonPrimitive)?.contentOrNull },
+                    m.i("seasonYear") ?: m.o("startDate")?.i("year"), m.s("format") == "ONE_SHOT", m.o("coverImage")?.let { it.s("extraLarge") ?: it.s("large") }) }
+            return (surelyAni(name, year, found) ?: other?.let { surelyAni(it, year, found) })?.cover.orEmpty()
         }
         if (!hasKey || name.isBlank()) return null
         val size = ART + (if (platform.lowMemory) "w342" else "w500")
@@ -534,7 +579,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     }
 
     /** AniList answers only so many a minute (30, in December 2026): asked too often, it says in how many [seconds] it will again. */
-    private class AskedToWait(val seconds: Long) : Exception(tr("AniList asks to wait a minute"))
+    internal class AskedToWait(val seconds: Long) : Exception(tr("AniList asks to wait a minute"))
     /** What each catalog last showed, the last few of them: going back to one (the switch at the top, another category) asks nothing while it isn't old. */
     private class Held(val rows: List<ExploreRow>, val lead: List<Title>, val at: Long)
     private val held = LinkedHashMap<Asked, Held>()
@@ -592,6 +637,25 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         }
         tmdbRows(defs)
     }
+    /** Explore's row of trailers (TrailerFeed.kt): what comes to cinemas soon, asked for now and then. */
+    var trailers by mutableStateOf<List<ToTrail>>(emptyList()); private set
+    private var trailersAt = 0L
+    suspend fun findTrailers() {
+        if (!hasKey || trailers.isNotEmpty() && platform.now() - trailersAt < 6 * 3_600_000L) return
+        try { trailers = toTrail(TrailerList.Soon, 1).first.filter { it.art != null }.take(15); trailersAt = platform.now() } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+    }
+    /** Page [n] of [list]'s titles, and whether there are more. */
+    suspend fun toTrail(list: TrailerList, n: Int): Pair<List<ToTrail>, Boolean> {
+        val today = platform.today(); val kind = if (list == TrailerList.Shows) "tv" else "movie"
+        val o = when (list) {
+            // Not TMDB's own list of them, which has films out for weeks in it.
+            TrailerList.Soon -> tmdb("/discover/movie", "primary_release_date.gte" to dayAfter(today), "sort_by" to "popularity.desc", "page" to n, "language" to "en-US")
+            TrailerList.Cinemas -> tmdb("/movie/now_playing", "page" to n, "language" to "en-US")
+            else -> tmdb("/trending/$kind/week", "page" to n, "language" to "en-US")
+        }
+        return o.all("results").mapNotNull { x -> tmdbTitle(x, kind)?.takeIf { it.poster != null }?.let { t -> ToTrail(t, dateDay(x.s("release_date") ?: x.s("first_air_date")), x.s("backdrop_path")?.let { ART + "w780" + it }) } } to (n < (o.i("total_pages") ?: 0))
+    }
+    private fun dayAfter(date: String): String { val d = dateDay(date) ?: return date; val (y, m, day) = today((d + 1) * DAY_MS); return "$y-${m.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}" }
     private suspend fun page(d: Def, n: Int): Page { val q = d.q.associate { it }.toList().toTypedArray(); val o = tmdb(d.path, *q, "page" to n, "language" to "en-US"); return Page(o.all("results").mapNotNull { tmdbTitle(it, d.kind) }.filter { it.poster != null }, n < (o.i("total_pages") ?: 0)) }
     /** Short dramas (Shorts): TMDB's shows with their keywords, the most watched, newest and best, then by where they were made. */
     private suspend fun shorts(s: Seek) {
@@ -722,6 +786,8 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
                 last = (o.i("total_pages") ?: 0).let { if (topic != null || seek.country != null) minOf(it, 10) else it }; next++
                 val all = o.all("results").flatMap { r -> if (r.s("media_type") == "person") r.all("known_for").map { k -> if (k.s("media_type") != null) k else JsonObject(k + ("media_type" to JsonPrimitive("movie"))) } else listOf(r) }
                 val near = all.filter(::fits)
+                if (popular.size > 800) popular.clear()
+                for (o in near) o.d("popularity")?.let { p -> tmdbTitle(o, null)?.let { popular[it.key] = p } }
                 for (o in near) (o.s("original_title") ?: o.s("original_name"))?.let { n -> tmdbTitle(o, null)?.let { t -> if (n != t.name) called.getOrPut(t.key) { HashMap(3) }[""] = n } }
                 got += coroutineScope { near.map { o -> async { o.takeIf { deeper(it) } } }.awaitAll() }.filterNotNull().mapNotNull { tmdbTitle(it, null) }
             }
@@ -799,6 +865,9 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         }
     }
 
+    /** How much TMDB's titles are looked at now, by their key: as the last searches were answered. */
+    private val popular = HashMap<String, Double>()
+    fun popularityOf(t: Title): Double? = popular[t.key]
     /** What TMDB calls a title in another language than English, by its key and the language: as the last searches were answered. */
     private val called = HashMap<String, HashMap<String, String>>()
     /** The names [t] goes by besides its own: the language it was made in, those it was searched in, and AniList's. */

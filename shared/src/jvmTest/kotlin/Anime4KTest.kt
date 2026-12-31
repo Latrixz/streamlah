@@ -123,12 +123,26 @@ class Anime4KTest {
         }
     }
 
+    /** Without a network: one pass, straight into what is shown, no larger than the screen nor than twice the video, and nothing kept between. */
+    @Test fun simple() {
+        for (m in Upscale.entries.filter { it != Upscale.Off }) {
+            val s = listOf(MpvHooks.simple(m)); val ps = s.flatMap { MpvHooks.parse(it) }; assertTrue(MpvHooks.sized(s)); assertEquals(2, ps.size)
+            for ((of, to) in listOf((640 to 360) to (1280 to 720), (1280 to 720) to (1920 to 1080), (1920 to 1080) to (1920 to 1080), (1920 to 1080) to (1280 to 720), (960 to 540) to (1920 to 1080))) {
+                val p = MpvHooks.plan(ps, of.first, of.second, if (of.first == 640) 1920 else to.first, if (of.first == 640) 1080 else to.second)
+                assertEquals(to, p.w to p.h, "$of"); assertEquals(1, p.steps.size); assertEquals(0, p.before.size); assertEquals(1, p.last); assertEquals(0, p.steps[0].reads.first { it.first == "HOOKED" }.second)
+                assertEquals(1, Regex("made = s\\d_hook\\(\\);").findAll(MpvHooks.glesLast(ps, p)).count())
+            }
+        }
+        assertTrue(!MpvHooks.sized(shaders(fast))); assertTrue(MpvHooks.sized(listOf(MpvHooks.LEAST_FIRST)))
+        assertEquals(4, Upscale.entries.filter { it != Upscale.Off }.map { MpvHooks.simple(it) }.distinct().size)
+    }
+
     @Test fun animeOnly() {
         assertTrue(Anime4K.drawnOver("Anime")); assertTrue(Anime4K.drawnOver("Cartoon")); assertTrue(!Anime4K.drawnOver("Movie")); assertTrue(!Anime4K.drawnOver(null))
     }
     /** Its mode and the rest are one word, and what was kept before there were modes still says the same. */
     @Test fun keptAsAWord() {
-        for (u in all + Upscaling(Upscale.C, true, 85, false) + Upscaling(Upscale.B, strength = 85, least = true)) assertEquals(u, Upscaling.of(u.word()))
+        for (u in all + Upscaling(Upscale.C, true, 85, false) + Upscaling(Upscale.B, strength = 85, least = true) + Upscaling(Upscale.B, strength = 85, least = true, simple = true)) assertEquals(u, Upscaling.of(u.word()))
         assertEquals(fast, Upscaling.of("Fast")); assertEquals(quality, Upscaling.of("Quality")); assertEquals(Upscaling(), Upscaling.of("Off")); assertEquals(Upscaling(), Upscaling.of("Later"))
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
         assertEquals(quality, json.decodeFromString<Prefs>("""{"upscale":"Quality"}""").upscale)

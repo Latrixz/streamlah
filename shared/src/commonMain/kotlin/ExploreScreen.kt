@@ -68,6 +68,10 @@ fun ExploreScreen(nav: Nav) {
     val fyPicks = if (own && !seek.any && store.space == null && (what == Exploring.Films || what == Exploring.Anime)) store.forYou.of(what == Exploring.Anime) else Picks.None
     val fyRow = fyPicks.all.take(20).takeIf { it.size >= 4 }.orEmpty()
     val rows = if (shelves.isEmpty() && !addonsView && !nsfwOnly) x.rows else emptyList(); val shown = if (store.prefs.banner && shelves.isEmpty() && !addonsView && !nsfwOnly) x.lead else emptyList()
+    // Trailers to swipe through (TrailerFeed.kt), among Explore's own rows of films and shows.
+    val trails = own && what == Exploring.Films && !seek.any && store.space == null && shelves.isEmpty() && !addonsView && !nsfwOnly
+    LaunchedEffect(trails, rows.isNotEmpty()) { if (trails && rows.isNotEmpty()) x.findTrailers() }
+    val trailers = if (trails) x.trailers else emptyList()
     // Add-ons: a row of each catalog, each paged as it is seen; all the add-ons' (Cinemeta's rows once, its own before those of an
     // add-on that only plays) or one add-on's, chosen by its chip. A row that came back empty or failed isn't shown.
     // Narrowed to a genre or a year, those that can answer it: their manifests say which, with the words they have for it.
@@ -213,6 +217,7 @@ fun ExploreScreen(nav: Nav) {
             val name = tr("For you")
             TitleRow(name, fyRow.map { it.title }, cardW, edge, onFocus, if (shelves.isEmpty() && mine.isEmpty()) start else null, null, nav.opened to back, note = { t -> likeNote(fyPicks.pick(t)) }, onAll = { nav.push(forYouPage(store, fyPicks)) }) { t -> nav.opened = name + t.key; open(t) }
         }
+        if (trailers.isNotEmpty() && rows.isNotEmpty()) item(key = " trailers", contentType = 4) { TrailersRow(trailers, edge, nav, onFocus) }
         val lone = shelves.isEmpty() && fyRow.isEmpty() && mine.isEmpty() && traktPicks.isEmpty()
         rows.forEachIndexed { i, r ->
             // A genre's row, asked for as it is reached, is left out where it came back empty or couldn't be read.

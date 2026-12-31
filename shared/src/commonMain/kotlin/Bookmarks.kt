@@ -138,7 +138,7 @@ fun BookmarkCard(key: String, b: Bookmark, w: Dp, nav: Nav, modifier: Modifier =
             Icon(Icons.bookmark, 16.dp, Ink.pandan)
             Txt(bookmarkWhere(b), type.label, Modifier.weight(1f), 1)
         }
-        b.words?.takeIf { it.isNotBlank() }?.let { if (b.mark != null) Txt(highlighted(it), type.small.copy(color = Ink.ivory), maxLines = 3) else Txt(it, type.small, maxLines = 2) }
+        b.words?.takeIf { it.isNotBlank() }?.let { if (b.mark != null) Txt(highlighted(it, b.mark.pen), type.small.copy(color = Ink.ivory), maxLines = 3) else Txt(it, type.small, maxLines = 2) }
         if (b.note.isNotEmpty()) Txt(b.note, type.small.copy(color = Ink.ivory, fontStyle = FontStyle.Italic), maxLines = 2)
         else Txt(dayText(localDay(b.at)), type.small, maxLines = 1)
     }

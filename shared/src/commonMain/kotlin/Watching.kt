@@ -28,6 +28,9 @@ internal fun chapterAddress(data: String): String? {
     return null
 }
 
+/** A chapter's or an episode's address at its source, as its host gave it; null for data of another form. */
+internal fun addressIn(data: String): String? = if (!data.startsWith("{")) null else runCatching { ((kotlinx.serialization.json.Json.parseToJsonElement(data) as? kotlinx.serialization.json.JsonObject)?.get("url") as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content }.getOrNull()
+
 /** "S2 E13", "E13" for a show without seasons, or nothing. */
 /** The way to a title's page, said by what is on it: its episodes, its chapters, or (a film, or what it is isn't known) its details. */
 fun detailsWord(t: Title) = when {
@@ -82,6 +85,34 @@ fun settle(p: Progress, d: Details?): Progress? {
     }
 }
 
+/** Brought from another app without its title's page being opened: what plays it isn't known yet, only its season, episode and place. */
+val Progress.unplaced get() = data.isEmpty()
+/** [p], [unplaced], once its title's page is here ([d]): with what plays it, or gone on from as [settle] says. As it was, looked at [now], where the page hasn't its episode. */
+fun placed(p: Progress, d: Details, now: Long): Progress? {
+    if (p.address?.startsWith(PLACE_MARK) == true) return placedKoto(p, d, now)
+    // By its address first, where the backup had one; what is read then by its name: two groups' chapter 12 differ by it, and 44.5 has no whole number.
+    val e = p.address?.let { a -> d.episodes.firstOrNull { addressIn(it.data) == a } }
+        ?: p.episode?.takeIf { p.title.read && it.isNotBlank() }?.let { n -> d.episodes.singleOrNull { it.name == n } }
+        ?: locate(d.episodes, p) ?: p.number?.let { n -> d.episodes.firstOrNull { it.number == n } }
+        ?: (if (d.episodes.isEmpty()) d.movieData else d.episodes.singleOrNull()?.data?.takeIf { p.number == null })?.let { Episode(null, null, null, it, null, null, null) }
+        ?: return p.copy(checkedAt = now)
+    return settle(p.copy(address = null, data = e.data, episode = e.name, season = e.season, number = e.number, art = e.poster ?: d.background ?: p.art, backdrop = d.background ?: p.backdrop), d)
+}
+
+/** [k], Kototoro's place of [t], in Keep reading before its page is seen: its chapter is known only by a hash and how far through it was, kept as its address. */
+fun unplacedKoto(t: Title, key: String, k: KotoPlace): Progress { val (mark, _) = k.asMark(key)
+    return Progress(t, "", null, if (k.whole) 1 else if (t.read) k.page + 1L else k.page.toLong().coerceAtLeast(1), if (k.whole) 1 else 0, k.at, art = t.poster, address = "$PLACE_MARK${k.percent}@$mark") }
+private fun placedKoto(p: Progress, d: Details, now: Long): Progress? {
+    val said = p.address!!.removePrefix(PLACE_MARK)
+    val (key, k) = placeOf(said.substringAfter('@'), said.substringBefore('@').toFloatOrNull() ?: -1f) ?: return p.copy(checkedAt = now)
+    fun on(data: String, name: String?, e: Episode?, i: Int) = p.copy(address = null, data = data, episode = name, season = e?.season, number = e?.number, art = d.background ?: p.art, backdrop = d.background ?: p.backdrop,
+        // A page, of what is read; of what plays, how far in ms, its length by how far of it that is.
+        durationMs = if (k.whole) 1 else if (p.title.read) 0 else k.within(i)?.let { (p.positionMs / it).toLong() } ?: 0)
+    if (d.episodes.isEmpty()) return d.movieData?.let { if (k.whole) null else on(it, null, null, 0) } ?: if (d.movieData != null) null else p.copy(checkedAt = now)
+    val i = placeAt(d.episodes, key, p.title.url, k)?.first ?: return p.copy(checkedAt = now)
+    return settle(on(d.episodes[i].data, d.episodes[i].name, d.episodes[i], i), d)
+}
+
 private fun onto(p: Progress, e: Episode, d: Details) = p.copy(
     data = e.data, episode = e.name, season = e.season, number = e.number, positionMs = 0, durationMs = 0,
     art = e.poster ?: d.background ?: p.art, caughtUp = false, newEpisode = false, within = 0f,
@@ -121,16 +152,18 @@ fun <K> oncePerTitle(newestFirst: List<Progress>, /** Kept apart where it differ
 
 /** How many titles Keep watching keeps in each category ([newestOfEach]). */
 const val WATCHING_KEPT = 200
+/** And Keep reading: a reader's history in Mihon is a list of thousands (Discord: 17 came of 1,300, then no more than 200 would have stayed). */
+const val READING_KEPT = 5000
 /** How many it kept of all categories together, before each had its own ([Sync]: those pushed out then come back). */
 const val WATCHING_KEPT_ONCE = 80
 /**
- * [newestFirst] with at most [most] of each category: many titles tried in one leave the others' as they are (the owner: an evening
+ * [newestFirst] with at most [most] of each category ([READING_KEPT] of what is read): many titles tried in one leave the others' as they are (the owner: an evening
  * of trying sources had pushed out all that was being watched).
  */
 fun newestOfEach(newestFirst: List<Progress>, most: Int = WATCHING_KEPT, kind: (Progress) -> Media): List<Progress> {
     if (newestFirst.size <= most) return newestFirst
     val had = HashMap<Media, Int>()
-    return newestFirst.filter { p -> val k = kind(p); val n = (had[k] ?: 0) + 1; had[k] = n; n <= most }
+    return newestFirst.filter { p -> val k = kind(p); val n = (had[k] ?: 0) + 1; had[k] = n; n <= if (k == Media.Manga || k == Media.Novels) maxOf(most, READING_KEPT) else most }
 }
 
 /**

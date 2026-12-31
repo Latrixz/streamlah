@@ -50,7 +50,8 @@ fun Shelf.mergedWith(base: Shelf, theirs: Shelf) = Shelf(
     searches = mergedList(base.searches, searches, theirs.searches, { it }),
     collections = mergedList(base.collections, collections, theirs.collections, { it.id }) { m, t ->
         val b = base.collections.firstOrNull { it.id == m.id }
-        if (b == null) m else m.copy(name = merged(b.name, m.name, t.name), items = mergedList(b.items, m.items, t.items, { it.key }), order = merged(b.order, m.order, t.order))
+        if (b == null) m else m.copy(name = merged(b.name, m.name, t.name), items = mergedList(b.items, m.items, t.items, { it.key }), order = merged(b.order, m.order, t.order),
+            hidden = merged(b.hidden, m.hidden, t.hidden), away = merged(b.away, m.away, t.away), place = merged(b.place, m.place, t.place))
     },
     music = merged(base.music, music, theirs.music),
     plans = mergedList(base.plans, plans, theirs.plans, { it.id }),
@@ -78,6 +79,7 @@ fun SpaceData.mergedWith(base: SpaceData, theirs: SpaceData) = SpaceData(
     box = box ?: theirs.box,
     sites = mergedList(base.sites, sites, theirs.sites, { it.id }),
     marks = mergedList(base.marks, marks, theirs.marks, { it.url }),
+    terms = mergedMap(base.terms, terms, theirs.terms) { b, m, t -> merged(b, m, t) },
     // Who is asked and where go together: an address is of the one it was written for.
     own = merged(base.own.dns to base.own.dnsUrl, own.dns to own.dnsUrl, theirs.own.dns to theirs.own.dnsUrl).let { (dns, url) -> SpaceOwn(merged(base.own.speed, own.speed, theirs.own.speed), dns, url, merged(base.own.bringNsfw, own.bringNsfw, theirs.own.bringNsfw)) },
 )

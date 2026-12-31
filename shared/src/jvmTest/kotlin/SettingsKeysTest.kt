@@ -853,6 +853,7 @@ class SettingsKeysTest {
     } }
 
     /** For you's switch is found by its name and by "For you", and opens Home rows at it, in sight (with a remote, with the focus). */
+    @Test fun chapterFilesFound() = opensAt(Part.Downloads, "Save manga as", "Save novels as")
     @Test fun mangaTrackFound() = opensAt(Part.Trackers, "Add saved manga to AniList")
     @Test fun forYouFound() { for (tv in listOf(true, false)) runComposeUiTest {
         val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp

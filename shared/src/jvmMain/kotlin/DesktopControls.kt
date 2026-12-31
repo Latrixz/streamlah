@@ -5,8 +5,12 @@ import com.sun.jna.*
 actual fun sleepMs(ms: Long) = Thread.sleep(ms)
 actual fun nowMs(): Long = System.currentTimeMillis()
 
-/** A computer's controls for music: a Mac's Now Playing and its keys, Windows' media keys; none on Linux yet. */
-internal fun desktopControls(): SystemControls? = made
+/**
+ * A computer's controls for music: a Mac's Now Playing and its keys, Windows' media keys; none on Linux yet. Never for tests (Gradle says so
+ * with streamlah.controls=off, and streamlah.discord=off is said by every way they are run): one that plays, even a stand-in's silence, took
+ * the owner's play and skip keys from the app beside it for as long as it ran.
+ */
+internal fun desktopControls(): SystemControls? = if (System.getProperty("streamlah.controls") == "off" || System.getProperty("streamlah.discord") == "off") null else made
 
 /** One for the whole app: the system has one Now Playing, and its commands one target. */
 private val made: SystemControls? by lazy {

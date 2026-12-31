@@ -14,26 +14,26 @@ import androidx.media3.effect.GlShaderProgram
 /**
  * Anime upscaling on Android ([Upscale]): Anime4K's passes ([MpvHooks]) drawn one after another into textures of half floats
  * (its networks' numbers go below 0 and above 1), the last of them, mixed with the video as it came, straight into what ExoPlayer shows ([MpvHooks.glesLast]). [screen] is how large the picture is
- * shown, in pixels: a video smaller than it is drawn twice as large, one as large only made cleaner, a larger one made as large first. Needs OpenGL ES 3 and
- * textures of half floats to draw into; where these aren't, and for an HDR video or one larger than 1080p, it goes as it is.
+ * shown, in pixels: a video smaller than it is drawn twice as large, one as large only made cleaner, a larger one made as large first. Needs OpenGL ES 3 and, but for one pass
+ * alone ([MpvHooks.simple]), textures of half floats to draw into; where these aren't, and for an HDR video or one larger than 1080p, it goes as it is.
  */
 class AndroidUpscale(private val shaders: List<String>, private val screen: () -> Pair<Int, Int>, /** How much of it is seen, and where the line of before and after is ([Compare.video]). */ private val seen: () -> Pair<Float, Float>, private val failed: () -> Unit) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = Drawn(useHdr)
 
     private inner class Drawn(private val hdr: Boolean) : BaseGlShaderProgram(hdr, 1) {
-        private val passes = (if (MpvHooks.LEAST_FIRST in shaders) shaders else listOf(MpvHooks.SHOWN_FIRST) + shaders).flatMap { MpvHooks.parse(it) }
+        private val passes = (if (MpvHooks.sized(shaders)) shaders else listOf(MpvHooks.SHOWN_FIRST) + shaders).flatMap { MpvHooks.parse(it) }
         private val programs = HashMap<Int, GlProgram>()
         private var plan: MpvHooks.Plan? = null
         private val textures = IntArray(64); private val fbos = IntArray(64)
         private var last: GlProgram? = null
         private val whole = intArrayOf(GLES30.GL_COLOR_ATTACHMENT0)
 
-        private fun able(): Boolean {
-            if (hdr) return false
+        /** [halves]: with textures of half floats to draw into between passes. */
+        private fun able(halves: Boolean): Boolean {
             val version = GLES20.glGetString(GLES20.GL_VERSION).orEmpty()
             val major = Regex("OpenGL ES (\\d+)").find(version)?.groupValues?.get(1)?.toIntOrNull() ?: 0
             val ext = GLES20.glGetString(GLES20.GL_EXTENSIONS).orEmpty()
-            return major >= 3 && (major > 3 || "GL_EXT_color_buffer_half_float" in ext || "GL_EXT_color_buffer_float" in ext ||
+            return major >= 3 && (!halves || major > 3 || "GL_EXT_color_buffer_half_float" in ext || "GL_EXT_color_buffer_float" in ext ||
                 Regex("OpenGL ES 3\\.(\\d)").find(version)?.groupValues?.get(1)?.toIntOrNull()?.let { it >= 2 } == true)
         }
 
@@ -41,12 +41,13 @@ class AndroidUpscale(private val shaders: List<String>, private val screen: () -
             drop()
             val w = inputWidth.coerceAtLeast(1); val h = inputHeight.coerceAtLeast(1)
             // Larger than 1080p, there's nothing to draw larger, and the networks over 4K's pixels would be more than a phone's chip can do in time.
-            if (w * h > 1920 * 1088 || !runCatching { able() }.getOrDefault(false)) { if (!hdr && w * h <= 1920 * 1088) failed(); return Size(w, h) }
+            if (hdr || w * h > 1920 * 1088) return Size(w, h)
             val (sw, sh) = screen()
             // Shown as large as the screen allows, the video's shape kept.
             val scale = minOf(sw.toFloat() / w, sh.toFloat() / h).takeIf { it > 0f && it.isFinite() } ?: 1f
             val p = runCatching { MpvHooks.plan(passes, w, h, kotlin.math.round(w * scale).toInt(), kotlin.math.round(h * scale).toInt()) }.getOrNull()
             if (p == null || p.steps.isEmpty() || p.slots.size > textures.size) return Size(w, h)
+            if (!runCatching { able(p.before.isNotEmpty()) }.getOrDefault(false)) { failed(); return Size(w, h) }
             try {
                 for (s in p.before.map { it.out }.distinct()) {
                     val t = IntArray(1); GLES20.glGenTextures(1, t, 0); textures[s] = t[0]

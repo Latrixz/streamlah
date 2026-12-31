@@ -105,14 +105,16 @@ fun Fresh.episodesWord(): String {
     return if (s != null) tr("Season {1}", s) + " · " + e else e
 }
 
-/** The person's shows, a show once: what is in a collection says which, then My list's, then what the trackers list; not manga, nor what Explore can't open. */
-fun Store.theirs(): List<Theirs> {
+/** The person's shows, a show once: what is in a collection says which, then My list's, then what the trackers list, then what is watched
+ * ([watchedLately]); not manga, nor what Explore can't open, nor (unless [hidden]) what they hid from the calendar. */
+fun Store.theirs(hidden: Boolean = false, watched: List<Title> = watchedLately()): List<Theirs> {
     val out = ArrayList<Theirs>()
     val names = HashSet<String>()
-    fun add(t: Title, from: String) { if (airs(t) && t.source != TRACKED && opensHere(t) && names.add(plainName(t.name))) out += Theirs(t, from) }
+    fun add(t: Title, from: String) { if (airs(t) && t.source != TRACKED && opensHere(t) && names.add(plainName(t.name)) && (hidden || !offCalendar(t))) out += Theirs(t, from) }
     for (c in saved.collections) for (t in c.items) add(t, c.label)
     for (t in saved.library) add(t, tr("My list"))
     for ((tracker, l) in trackers.lists.all) for (t in withTracked(emptyList(), listOf(l))) add(t, tracker.label)
+    for (t in watched) add(t, tr("Keep watching"))
     return out
 }
 

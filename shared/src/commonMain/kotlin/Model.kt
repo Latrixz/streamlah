@@ -189,6 +189,12 @@ fun qualityTag(q: String?): String? = when (q) {
 fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.contains("Dubbed") == true }, "SUB".takeIf { dub?.contains("Subbed") == true }).joinToString(" · ").ifEmpty { null }
 
 @Serializable @Immutable data class Row(val name: String, val items: List<Title>, val section: String? = null, val more: Boolean = false)
+/** Rows of one name told apart ("Movies", "Movies (2)"), as Home finds each by its name and two of one close the app: two libraries of a Plex server, a source's own two. */
+fun List<Row>.apart(): List<Row> {
+    if (distinctBy { it.name }.size == size) return this
+    val taken = mapTo(HashSet()) { it.name }; val seen = HashSet<String>()
+    return map { r -> if (seen.add(r.name)) r else { var n = 2; while (!taken.add("${r.name} ($n)")) n++; r.copy(name = "${r.name} ($n)") } }
+}
 
 @Immutable data class Episode(val name: String?, val season: Int?, val number: Int?, val data: String, val poster: String?, val plot: String?, val dub: String?,
     /** When its source put it up (ms), where it says: a chapter's, which the library's Latest chapter goes by. */
@@ -334,7 +340,9 @@ data class Progress(val title: Title, val data: String, val episode: String? = n
     /** The category it was started in from Explore ([Media]'s name): its Keep watching is that one's, whatever its source's ([Store.mediaOf]). */
     val media: String? = null,
     /** The subtitle the person picked for this title, by its name ("" is off): on again whenever it is gone on with, whatever their language is; null: as set. */
-    val subtitle: String? = null)
+    val subtitle: String? = null,
+    /** Its chapter's (or episode's) address at its source, brought from a backup, until its page is seen ([unplaced], [placed]). */
+    val address: String? = null)
 
 @Serializable
 data class Saved(
@@ -359,6 +367,8 @@ data class Saved(
     val matches: Map<String, Match> = emptyMap(),
     /** Sharper posters found for titles of My list ([Store.findCovers]), by title key: TMDB's or AniList's; "" where none is surely the same title. This device's. */
     val covers: Map<String, String> = emptyMap(),
+    /** Which way of looking [covers]' "" were found none by ([COVERS_ASKED]): those of an older one are looked for again, once. */
+    val coversAsked: Int = 0,
     /** Titles whose source's own poster the person keeps, by title key, rather than a sharper one. */
     val ownCovers: Set<String> = emptySet(),
     /** The person's own media servers (Jellyfin, Emby, Plex, shares): each a source. Their passwords are kept apart. */
@@ -381,6 +391,8 @@ data class Saved(
     val done: Map<String, Done> = emptyMap(),
     /** Each profile's bookmarks, by "profile|title key|place" ([bookmarkPlace]): a manga's page, a novel's paragraph, a moment of a video. */
     val bookmarks: Map<String, Bookmark> = emptyMap(),
+    /** Each profile's novels' glossaries, a word each, by "profile|title key|place" ([termPlace]). */
+    val glossary: Map<String, Term> = emptyMap(),
     /** What each profile said of a title For you suggested ([ForYou]), by "profile|title key": not interested, or more like it. */
     val taste: Map<String, Taste> = emptyMap(),
     /** What each profile said of a source's title for one looked for ([PlaceMark]), by "profile|the title ([filmKey])|the source's title": another film, the right one. */
@@ -391,6 +403,8 @@ data class Saved(
     val rateAway: Set<String> = emptySet(),
     /** How long each profile has watched, in milliseconds, by "profile|device": each device counts its own, so none overwrites another's. */
     val watched: Map<String, Long> = emptyMap(),
+    /** How long each profile has listened (music, radio, audiobooks), in milliseconds, by "profile|device", as [watched]. */
+    val listened: Map<String, Long> = emptyMap(),
     /** What each profile has done that frames count, by "profile|device", as [watched] (Frames.kt). */
     val tallies: Map<String, FrameTally> = emptyMap(),
     /** Each profile's frame and moving picture, and those it has got and been told of, by profile. */
@@ -447,7 +461,7 @@ const val TASTE_MOST = 2000
     fun episode() = Episode(name, season, number, data, null, null, null)
 }
 /** Words highlighted: from the character [from] of the bookmark's paragraph up to [to] of paragraph [last] (the same one, or one after it). */
-@Serializable data class MarkedWords(val from: Int, val last: Int, val to: Int)
+@Serializable data class MarkedWords(val from: Int, val last: Int, val to: Int, /** Its pen's colour ([Pen.key]): none, the first, as all were before there were more. */ val ink: String = "")
 /** Where a bookmark is, within its title: its chapter or episode and its page, paragraph or second. Two kept at the same place are one. */
 fun bookmarkPlace(b: Bookmark) = md5(b.data).take(12) + "@" + if (b.video) "${b.ms / 1000}s" else b.mark?.let { "${b.page}:${it.from}-${it.last}:${it.to}" } ?: "${b.page}"
 /** The most [Saved.bookmarks] kept: the newest. */

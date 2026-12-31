@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -73,6 +74,43 @@ internal fun Covers(name: String, songs: List<Song>, size: Dp, radius: Dp = 12.d
     Column(Modifier.size(size).clip(RoundedCornerShape(radius))) { for (two in art.chunked(2)) Row { for (a in two) Art(name, a, size / 2, radius = 0.dp) } }
 }
 
+/** The different covers of [songs] for a playlist's top; none where they are too few for a wall not to repeat itself. */
+internal fun wallOf(songs: List<Song>): List<String> {
+    val got = LinkedHashSet<String>()
+    for (s in songs) { s.art?.let { got += it }; if (got.size == WALL_MOST) break }
+    return if (got.size < WALL_LEAST) emptyList() else got.toList()
+}
+private const val WALL_LEAST = 6
+private const val WALL_MOST = 16
+
+/** [arts] beside and over each other, at a slant, past every edge: it stands still, only going up with the page. */
+@Composable
+private fun CoverWall(name: String, arts: List<String>, modifier: Modifier, tile: Dp = 140.dp) = BoxWithConstraints(modifier.clipToBounds(), Alignment.Center) {
+    val step = tile.value + 14f; val w = maxWidth.value; val h = maxHeight.value; val reach = tile.value * .7f
+    val cos = .866f; val sin = .5f
+    val far = (kotlin.math.hypot(w, h) / 2 / step).toInt() + 1
+    // Only those in sight are drawn at all; none beside itself.
+    for (row in -far..far) for (col in -far..far) {
+        val x = (col * cos - row * sin) * step; val y = (col * sin + row * cos) * step
+        if (kotlin.math.abs(x) > w / 2 + reach || kotlin.math.abs(y) > h / 2 + reach) continue
+        Box(Modifier.absoluteOffset(x.dp, y.dp).graphicsLayer { rotationZ = 30f }) { Art(name, arts[(col + row * 2).mod(arts.size)], tile, radius = 16.dp) }
+    }
+}
+
+/** Something to do as a sign alone, as tall as Play beside it; lit once it is on. */
+@Composable
+internal fun RoundDo(icon: ImageVector, said: String, lit: Boolean = false, enabled: Boolean = true, run: () -> Unit) =
+    Box(Modifier.then(if (enabled) Modifier.pressable(25.dp, onClick = run) else Modifier).size(50.dp).background(if (lit) Ink.pandan.copy(alpha = .18f) else Ink.ivory.copy(alpha = .12f), CircleShape).semantics { contentDescription = said }, Alignment.Center) { Icon(icon, 21.dp, if (lit) Ink.pandan else Ink.ivory.copy(alpha = if (enabled) 1f else .4f)) }
+/** Shuffle and the pin, small, beside a playlist's Play. */
+@Composable
+private fun RoundDos(shuffle: (() -> Unit)?, canPlay: Boolean, pin: Boolean?, onPin: () -> Unit) {
+    shuffle?.let { RoundDo(MusicIcons.shuffle, tr("Shuffle"), enabled = canPlay, run = it) }
+    pin?.let { on -> RoundDo(if (on) MusicIcons.pinned else MusicIcons.pinLine, if (on) tr("Unpin playlist") else tr("Pin playlist"), on, run = onPin) }
+}
+/** On a pinned playlist's cover. */
+@Composable
+internal fun PinMark(modifier: Modifier = Modifier) = Box(modifier.padding(7.dp).size(26.dp).background(Color.Black.copy(alpha = .62f), CircleShape).semantics { contentDescription = tr("Pinned playlist") }, Alignment.Center) { Icon(MusicIcons.pinned, 15.dp, Ink.pandan) }
+
 /** Whether [art] is too small a picture to fill a phone's top (it would be a blur); null until it is known. */
 @Composable
 private fun smallPicture(art: String?): Boolean? {
@@ -90,7 +128,8 @@ private fun smallPicture(art: String?): Boolean? {
 internal class HeadSaid(
     val kind: String, val name: String, val sub: String, val about: String? = null,
     /** How many of its songs play with no internet, of how many. */ val offline: Int = 0, val of: Int = 0,
-    /** The one picture that may fill a phone's top; else [covers], or its cover as a square. */ val art: String? = null, val covers: List<String> = emptyList(), val fills: Boolean = true,
+    /** The one picture that may fill a phone's top; else its cover as a square. */ val art: String? = null, val fills: Boolean = true,
+    /** Covers for a wall of them over its top, in place of [art]; none: no wall. */ val wall: List<String> = emptyList(), /** One of the person's own lists: its name at the left, Play with small buttons beside it. */ val left: Boolean = false,
 )
 
 /** Under a head's name: how many of its songs play with no internet. */
@@ -100,6 +139,13 @@ private fun OfflineLine(h: HeadSaid, modifier: Modifier = Modifier) {
     Row(modifier, Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
         OfflineMark(); Txt(if (h.offline == h.of) tr("Plays offline") else if (h.offline == 1) tr("1 plays offline") else tr("{1} play offline", h.offline), LocalType.current.small.copy(color = Ink.ivory, fontWeight = FontWeight.SemiBold))
     }
+}
+
+/** Under a playlist's name, in one line where it fits: how many songs, how long, and how many play with no internet. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubLine(h: HeadSaid, words: androidx.compose.ui.text.TextStyle, modifier: Modifier = Modifier) = FlowRow(modifier, Arrangement.spacedBy(8.dp), Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+    Txt(h.sub.ifEmpty { h.kind } + if (h.offline > 0) " ·" else "", words, maxLines = 2); OfflineLine(h)
 }
 
 /** The page's name in words, which the bar takes over once it has gone up ([NameBar]). */
@@ -132,7 +178,7 @@ private fun PlayShuffle(play: () -> Unit, shuffle: (() -> Unit)?, enabled: Boole
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MusicHead(
-    h: HeadSaid, edge: Dp, play: () -> Unit, shuffle: (() -> Unit)?, dos: List<HeadDo>, first: FocusRequester, bar: NameBar? = null, inPane: Boolean = false, side: Boolean = false,
+    h: HeadSaid, edge: Dp, play: () -> Unit, shuffle: (() -> Unit)?, dos: List<HeadDo>, first: FocusRequester, bar: NameBar? = null, inPane: Boolean = false, side: Boolean = false, /** Whether a playlist is pinned; null where it can't be. */ pin: Boolean? = null, onPin: () -> Unit = {},
     editing: (@Composable () -> Unit)? = null, canPlay: Boolean = true, square: @Composable (Dp) -> Unit,
 ) {
     val type = LocalType.current; val faint = type.small.copy(color = Ink.ivory.copy(alpha = .75f))
@@ -146,17 +192,36 @@ internal fun MusicHead(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { for (d in dos) WordPill(d) }
         h.about?.takeIf { it.isNotBlank() }?.let { Txt(it, type.body.copy(color = Ink.mute), Modifier.padding(top = 14.dp), maxLines = 3) }
     }
+    // A playlist's on a wide screen: its covers come in from the right, so its name stays easy to read.
+    if (LocalWide.current && h.wall.isNotEmpty()) return Box(Modifier.fillMaxWidth()) {
+        CoverWall(h.name, h.wall, Modifier.matchParentSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+            drawContent()
+            val from = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width else 0f; val to = size.width - from
+            drawRect(Brush.horizontalGradient(.3f to Color.Transparent, .62f to Color.Black.copy(alpha = .75f), 1f to Color.Black, startX = from, endX = to), blendMode = BlendMode.DstIn)
+            drawRect(Brush.verticalGradient(0f to Color.Black, .6f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+        })
+        Column(Modifier.fillMaxWidth().then(if (inPane) Modifier.padding(top = 74.dp) else Modifier.clearOfTop().padding(top = 92.dp)).padding(horizontal = edge).padding(bottom = 26.dp)) {
+            Box(Modifier.fillMaxWidth(.62f)) { HeadName(h, bar, if (inPane) 46 else 52, TextAlign.Start, editing) }
+            SubLine(h, faint, Modifier.padding(top = 8.dp).fillMaxWidth(.62f))
+            FlowRow(Modifier.padding(top = 20.dp), Arrangement.spacedBy(9.dp), Arrangement.spacedBy(9.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                Button(tr("Play"), Icons.play, Look.Primary, Modifier.widthIn(min = 150.dp).focusRequester(first), canPlay, onClick = play)
+                RoundDos(shuffle, canPlay, pin, onPin)
+                for (d in dos) HeadPill(d.icon, d.text, d.lit, Ink.base.copy(alpha = .55f), d.run)
+            }
+        }
+    }
     if (LocalWide.current) return Row(Modifier.fillMaxWidth().then(if (inPane) Modifier.padding(top = 18.dp) else Modifier.clearOfTop().padding(top = 64.dp)).padding(horizontal = edge).padding(bottom = 14.dp), Arrangement.spacedBy(30.dp), Alignment.Bottom) {
         square(if (inPane) 208.dp else 240.dp)
         Column(Modifier.weight(1f)) {
-            if (h.kind.isNotEmpty()) Txt(h.kind, faint.copy(fontWeight = FontWeight.SemiBold))
+            if (h.kind.isNotEmpty() && !h.left) Txt(h.kind, faint.copy(fontWeight = FontWeight.SemiBold))
             Spacer(Modifier.height(4.dp)); HeadName(h, bar, if (inPane) 46 else 56, TextAlign.Start, editing)
             if (h.sub.isNotEmpty()) Txt(h.sub, faint, Modifier.padding(top = 8.dp), maxLines = 2)
             OfflineLine(h, Modifier.padding(top = 7.dp))
             h.about?.takeIf { it.isNotBlank() }?.let { Txt(it, type.body, Modifier.padding(top = 10.dp).widthIn(max = 620.dp), maxLines = 3) }
             FlowRow(Modifier.padding(top = 18.dp), Arrangement.spacedBy(9.dp), Arrangement.spacedBy(9.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 Button(tr("Play"), Icons.play, Look.Primary, Modifier.focusRequester(first), canPlay, onClick = play)
-                shuffle?.let { Button(tr("Shuffle"), MusicIcons.shuffle, Look.Plain, Modifier, canPlay, onClick = it) }
+                if (h.left) RoundDos(shuffle, canPlay, pin, onPin)
+                else shuffle?.let { Button(tr("Shuffle"), MusicIcons.shuffle, Look.Plain, Modifier, canPlay, onClick = it) }
                 for (d in dos) WordPill(d)
             }
         }
@@ -165,16 +230,25 @@ internal fun MusicHead(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val tall = minOf(maxWidth, 430.dp); val width = maxWidth
         // Null while its picture's size isn't known: nothing is drawn as a square only to become the whole top.
-        val fills = if (!h.fills || width > 520.dp) false else if (h.covers.size == 4) true else smallPicture(h.art)?.not()
+        val fills = if (h.wall.isNotEmpty()) true else if (!h.fills || width > 520.dp) false else smallPicture(h.art)?.not()
         Box(Modifier.fillMaxWidth().height(tall)) {
             if (fills == true) Box(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
                 drawContent(); drawRect(Brush.verticalGradient(0f to Color.Black, .42f to Color.Black, .74f to Color.Black.copy(alpha = .3f), 1f to Color.Transparent), blendMode = BlendMode.DstIn)
             }) {
-                if (h.covers.size == 4) Column { for (two in h.covers.chunked(2)) Row { for (a in two) Art(h.name, a, width / 2, radius = 0.dp) } }
+                if (h.wall.isNotEmpty()) CoverWall(h.name, h.wall, Modifier.fillMaxSize())
                 else Art(h.name, h.art, width, radius = 0.dp)
             } else if (fills == false) Box(Modifier.fillMaxSize().clearOfTop().padding(top = 44.dp, bottom = 56.dp), Alignment.Center) { square(minOf(232.dp, tall - 140.dp)) }
         }
-        Column(Modifier.fillMaxWidth().padding(top = tall - 64.dp).padding(horizontal = edge), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (h.left) Column(Modifier.fillMaxWidth().padding(top = tall - 64.dp).padding(horizontal = edge)) {
+            HeadName(h, bar, 36, TextAlign.Start, editing)
+            SubLine(h, faint, Modifier.padding(top = 6.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Button(tr("Play"), Icons.play, Look.Primary, Modifier.weight(1f).focusRequester(first), canPlay, onClick = play)
+                RoundDos(shuffle, canPlay, pin, onPin)
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp)) { for (d in dos) UnderWord(d) }
+        }
+        else Column(Modifier.fillMaxWidth().padding(top = tall - 64.dp).padding(horizontal = edge), horizontalAlignment = Alignment.CenterHorizontally) {
             HeadName(h, bar, 36, TextAlign.Center, editing)
             val line = listOf(h.kind.takeIf { h.sub.isEmpty() }.orEmpty(), h.sub).filter { it.isNotEmpty() }.joinToString(" · ")
             if (line.isNotEmpty()) Txt(line, faint.copy(textAlign = TextAlign.Center), Modifier.padding(top = 6.dp), maxLines = 2)
@@ -188,7 +262,7 @@ internal fun MusicHead(
 
 /** Something to do, as a pill of its sign and its word: a wide screen's. */
 @Composable
-internal fun WordPill(d: HeadDo) = HeadPill(d.icon, d.text, d.lit, d.run)
+internal fun WordPill(d: HeadDo) = HeadPill(d.icon, d.text, d.lit, onClick = d.run)
 
 /** Over a wide screen's songs: what each column is. */
 @Composable

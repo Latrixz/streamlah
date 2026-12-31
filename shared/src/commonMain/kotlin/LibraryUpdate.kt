@@ -133,8 +133,8 @@ fun updatedOf(titles: List<Title>, collections: List<OwnList>, loose: Boolean): 
     return titles.filter { it.key in on || loose && it.key !in placed }
 }
 
-/** Titles kept in the library's All and its categories: none in a collection hidden from them ([OwnList.hidden]). */
+/** Titles kept in the library's All and its categories: none in a collection hidden from them ([OwnList.hidden]), or whose shelf is ([OwnList.away]). */
 fun outOfHidden(titles: List<Title>, collections: List<OwnList>): List<Title> {
-    val hidden = collections.filter { it.hidden }.flatMap { c -> c.items.map { it.key } }.toHashSet()
+    val hidden = collections.filter { it.hidden || it.away }.flatMap { c -> c.items.map { it.key } }.toHashSet()
     return if (hidden.isEmpty()) titles else titles.filter { it.key !in hidden }
 }

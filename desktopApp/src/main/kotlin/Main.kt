@@ -88,30 +88,6 @@ private fun linuxLinks() {
     }
 }
 
-/** One window: a second start hands the first its link and goes. Only whoever can read the app's own folder can. */
-private object Only {
-    private val said = java.util.UUID.randomUUID().toString()
-    fun hand(dir: File, link: String): Boolean = runCatching {
-        val (port, word) = File(dir, "open").readText().split(" ")
-        java.net.Socket().use { k ->
-            k.connect(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), port.toInt()), 700); k.soTimeout = 1500
-            k.getOutputStream().write("$word $link\n".toByteArray()); k.getOutputStream().flush()
-            k.getInputStream().bufferedReader().readLine() == "ok"
-        }
-    }.getOrDefault(false)
-    fun listen(dir: File, onLink: (String) -> Unit) = runCatching {
-        val server = java.net.ServerSocket(0, 8, java.net.InetAddress.getLoopbackAddress())
-        dir.mkdirs(); File(dir, "open").writeText("${server.localPort} $said")
-        kotlin.concurrent.thread(isDaemon = true) {
-            while (true) runCatching { server.accept().use { k ->
-                k.soTimeout = 1500
-                val line = k.getInputStream().bufferedReader().readLine().orEmpty().take(4096)
-                if (line.substringBefore(' ') == said) { k.getOutputStream().write("ok\n".toByteArray()); k.getOutputStream().flush(); onLink(line.substringAfter(' ', "")) }
-            } }
-        }
-    }
-}
-
 /** Where the app is drawn and its keys are heard: the window itself hears none. */
 private fun page(c: java.awt.Container): java.awt.Component? = c.components.firstNotNullOfOrNull { if (it is java.awt.Canvas) it else if (it is java.awt.Container) page(it) else null }
 
@@ -129,14 +105,16 @@ fun main(args: Array<String>) {
     // A .torrent file the same way: as its magnet.
     val link = args.firstOrNull { "://" in it || it.startsWith("magnet:") } ?: args.firstOrNull { !it.startsWith("--") && File(it).isFile && File(it).extension.lowercase() in com.streamlah.playableEnds }?.let { File(it).absoluteFile.toURI().toString() }
         ?: args.firstOrNull { !it.startsWith("--") && File(it).isFile && File(it).extension.equals("torrent", true) && File(it).length() < 20_000_000 }?.let { com.streamlah.magnetOfTorrent(File(it).readBytes()) }.orEmpty()
-    if (!mac && Only.hand(dir, link)) return
+    val only = com.streamlah.OneWindow(dir)
+    if (!mac && only.hand(link)) return
     val store = Store(platform, scope)
     val called = kotlinx.coroutines.flow.MutableStateFlow(0)
-    if (!mac) { Only.listen(dir) { l -> scope.launch { called.value++; if ("://" in l || l.startsWith("magnet:")) store.offer(l) } }; scope.launch(Dispatchers.IO) { takeLinks() } }
+    if (!mac) { only.listen { l -> scope.launch { called.value++; if ("://" in l || l.startsWith("magnet:")) store.offer(l) } }; scope.launch(Dispatchers.IO) { takeLinks() } }
     coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(com.streamlah.PlexPictureMapper); add(com.streamlah.SmallerPictureMapper); add(AvifDecoder.Factory()); add(com.streamlah.SvgPictures); add(com.streamlah.SpacePictures); add(com.streamlah.OwnPictures); add(com.streamlah.PassedPictures); add(com.streamlah.PictureAgent) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
     store.start()
     // Closed: where the player is kept and sent before the app ends (Store.leaving), the window waiting up to 4 s for the server.
     fun leave() {
+        only.closing()
         runCatching { store.placeNow?.invoke(); store.placeNow = null }
         Thread { runBlocking { withTimeoutOrNull(4_000) { store.leaving(closing = true) } } }.apply { isDaemon = true; start(); join(4_500) }
     }
@@ -218,7 +196,12 @@ fun main(args: Array<String>) {
             val k = minOf(window.size.width.value / 1080f, window.size.height.value / 680f).takeIf { it.isFinite() }?.coerceIn(1f, 1.7f) ?: 1f
             CompositionLocalProvider(LocalDensity provides Density(d.density * k, d.fontScale)) { FaultScreen(store, stopped, restart = { restart(dir) }, close = { kotlin.system.exitProcess(0) }) }
         } else androidx.compose.runtime.key(round.intValue) {
-        Window({ if (mac) { platform.shownNow()?.pause(); showing.value = false; store.scope.launch { store.leaving() } } else { leave(); exitApplication() } }, window, visible = showing.value, title = "Streamlah", icon = icon, onPreviewKeyEvent = { e ->
+        Window({ if (mac) { platform.shownNow()?.pause(); showing.value = false; store.scope.launch { store.leaving() } } else {
+            leave()
+            // Should anything hold the way out, it goes regardless: a start after it waits for it.
+            Thread { Thread.sleep(3000); Runtime.getRuntime().halt(0) }.apply { isDaemon = true }.start()
+            exitApplication()
+        } }, window, visible = showing.value, title = "Streamlah", icon = icon, onPreviewKeyEvent = { e ->
             if (e.type == KeyEventType.KeyDown && e.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab)) platform.keyed = true
             false
         }, onKeyEvent = { e ->

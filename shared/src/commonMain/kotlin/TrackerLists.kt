@@ -31,6 +31,9 @@ enum class OnList(val word: String) {
     /** What a card says under it. */
     val line get() = if (manga) seen?.takeIf { it > 0 }?.let { tr("Chapter {1}", it) } else if (seen != null && total != null) tr("{1} of {2}", seen, total) else place(season, number)
 }
+/** How long a tracker's lists are good for, and how long a change made here is held to while it still says otherwise. */
+private const val LISTS_GOOD = 15 * 60_000L
+private const val HELD = 3 * 60_000L
 /** A title Explore can't open: looked for by its name. */
 const val TRACKED = "tracked"
 
@@ -72,16 +75,40 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
      * read was told there: a title its source names otherwise ("Gatekeeper of the Boundless World", "Myriad Realms Gatekeeper") is one.
      */
     private var known: Map<String, String> = emptyMap()
-    @Serializable private class Kept(val all: Map<Tracker, List<Listed>> = emptyMap(), val hidden: Set<String> = emptySet(), val known: Map<String, String> = emptyMap(), val more: Map<Tracker, List<Listed>> = emptyMap())
+    @Serializable private class Kept(val all: Map<Tracker, List<Listed>> = emptyMap(), val hidden: Set<String> = emptySet(), val known: Map<String, String> = emptyMap(), val more: Map<Tracker, List<Listed>> = emptyMap(), val marked: Map<String, Int> = emptyMap())
+    /** How many episodes of a title were marked here as a tracker had them ("trakt|<its key>"): only more than that are marked again, so one marked as not watched here stays so. */
+    private var marked: Map<String, Int> = emptyMap()
+    /** Counts what was changed by hand ([edit]): a title's page asks again where it stands. */
+    var edits by mutableStateOf(0); private set
+    /** Changed here a moment ago: a tracker may still answer with what it had, and its title went back to the list it came from (Trakt, on Telegram). */
+    private class Changed(val ref: String, val x: Listed?, val at: Long)
+    private val changed = HashMap<Tracker, List<Changed>>()
+    private fun hold(t: Tracker, ref: String?, x: Listed?) { if (ref != null) changed[t] = changed[t].orEmpty().filter { !sameRef(t, it.ref, ref) } + Changed(ref, x, platform.now()) }
+    /** [got], as [t] says, with what was changed here in the last minutes as it was put: asked again soon where it says otherwise, and believed then. */
+    private fun held(t: Tracker, got: List<Listed>): List<Listed> {
+        val live = changed[t].orEmpty().filter { platform.now() - it.at < HELD }; var out = got; var waits = false
+        for (c in live) {
+            val there = out.firstOrNull { sameRef(t, it.ref, c.ref) }
+            if (if (c.x == null) there == null else there != null && there.shelf == c.x.shelf && (c.x.seen == null || there.seen == null || there.seen == c.x.seen)) continue
+            waits = true
+            out = if (c.x == null) out - there!! else if (there == null) listOf(c.x) + out else out.map { if (it === there) c.x else it }
+        }
+        if (waits) { changed[t] = live; asked[t] = platform.now() - LISTS_GOOD + HELD } else changed.remove(t)
+        return out
+    }
     private var of = ""; private val asked = HashMap<Tracker, Long>(); private val pulling = Mutex()
     private fun file(who: String) = "tracked-$who.json"
 
     suspend fun load(who: String) {
-        of = who; asked.clear(); failed = emptySet()
+        of = who; asked.clear(); changed.clear(); failed = emptySet()
         val got = withContext(Dispatchers.Default) { platform.read(file(who))?.let { runCatching { lax.decodeFromString<Kept>(it) }.getOrNull() } } ?: Kept()
-        if (of == who) { all = got.all.filterKeys { it in trackers.logins }; more = got.more.filterKeys { it in trackers.logins }; hidden = got.hidden; known = got.known }
+        if (of == who) { all = got.all.filterKeys { it in trackers.logins }; more = got.more.filterKeys { it in trackers.logins }; hidden = got.hidden; known = got.known; marked = got.marked }
     }
-    private fun save() { val who = of; val k = Kept(all, hidden, known, more); scope.launch(Dispatchers.Default) { platform.write(file(who), lax.encodeToString(k)) } }
+    /** One write after another, in the order they were asked for: an older one done last put a title back on the list it had left. */
+    private val saving = Mutex()
+    private fun save() { val who = of; val k = Kept(all, hidden, known, more, marked); scope.launch(start = CoroutineStart.UNDISPATCHED) { saving.withLock { withContext(Dispatchers.Default) { platform.write(file(who), lax.encodeToString(k)) } } } }
+    /** Once all that was asked to be written is. */
+    internal suspend fun saved() = saving.withLock {}
     fun forget(t: Tracker) { all = all - t; more = more - t; asked.remove(t); failed = failed - t; save() }
     suspend fun forgetProfile(id: String) { platform.write(file(id), "") }
     /**
@@ -95,7 +122,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         swap { l -> if (moved == null) l.filter { it.title.key != x.title.key } else l.map { if (it.title.key == x.title.key) moved else it } }
         val ok = trackers.move(t, x, to)
         if (of != who) return@launch
-        if (ok) asked.remove(t) else swap { l -> l.filter { it.title.key != x.title.key } + x }
+        if (ok) { asked.remove(t); hold(t, x.ref, moved) } else swap { l -> l.filter { it.title.key != x.title.key } + x }
         save(); done(ok)
     }
     /** [x], on none of [t]'s lists, put on [to]: shown so at once, and taken away again where [t] refused; [done] says which. */
@@ -104,9 +131,25 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         all = all + (t to listOf(x.copy(shelf = to, at = platform.now(), seen = if (to == OnList.Completed) x.total ?: x.seen else x.seen)) + rest)
         val ok = trackers.put(t, x, to)
         if (of != who) return@launch
-        if (ok) asked.remove(t) else all[t]?.let { l -> all = all + (t to l.filter { it.title.key != x.title.key }) }
+        if (ok) { asked.remove(t); hold(t, x.ref, all[t]?.firstOrNull { it.title.key == x.title.key }) } else all[t]?.let { l -> all = all + (t to l.filter { it.title.key != x.title.key }) }
         save(); done(ok)
     }
+    /** [x] on [t] (on one of its lists already where [on]) made as [e] says: shown so at once, and as it was again where [t] refused. Whether it was done. */
+    suspend fun edit(t: Tracker, x: Listed, on: Boolean, e: Edit, order: List<Pair<Int, Int>>, whole: Boolean): Boolean {
+        val who = of; val had = all[t]?.firstOrNull { sameRef(t, it.ref, x.ref) }
+        val at = e.at ?: x.seen; val shelf = if (t == Tracker.Trakt && x.total != null && at != null) (if (at >= x.total) OnList.Completed else if (at > 0) OnList.Watching else x.shelf) else e.shelf
+        val next = if (order.isNotEmpty() && at != null) order.getOrNull(at) else null; val flat = x.season == null
+        val now = (had ?: x).copy(shelf = shelf, seen = at, total = x.total, season = if (flat) null else next?.first, number = if (flat) at?.plus(1)?.takeIf { x.total == null || it <= x.total } else next?.second, part = null, at = platform.now(), rating = if (e.score == null) x.rating else e.score.takeIf { it > 0 })
+        fun put(y: Listed?) { val rest = all[t].orEmpty().filter { !sameRef(t, it.ref, x.ref) }; all = all + (t to if (y == null) rest else listOf(y) + rest) }
+        put(now)
+        val ok = trackers.edit(t, x, on, e, order, whole)
+        if (of != who) return ok
+        if (ok) { asked.remove(t); hold(t, x.ref, now) } else put(had)
+        edits++; save(); return ok
+    }
+    /** How many of [title]'s episodes [t] has that weren't marked here by it yet; null where that is no more than before. [mark]ed, they are remembered. */
+    internal fun fresh(t: Tracker, title: Title, seen: Int): Boolean = seen > (marked["${t.id}|${title.key}"] ?: 0)
+    internal fun mark(t: Tracker, title: Title, seen: Int) { marked = (marked + ("${t.id}|${title.key}" to seen)).let { m -> if (m.size > 2000) m.entries.drop(m.size - 2000).associate { it.key to it.value } else m }; save() }
     /** Something was marked there: asked again at the next chance. */
     fun stale() { asked.clear() }
 
@@ -116,12 +159,12 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         pulling.withLock {
             val who = of
             for (t in trackers.logins.keys.toList()) {
-                if (!force && platform.now() - (asked[t] ?: 0) < 15 * 60_000) continue
+                if (!force && platform.now() - (asked[t] ?: 0) < LISTS_GOOD) continue
                 asked[t] = platform.now(); busy = busy + t
                 val got = try { fetch(t) } catch (e: CancellationException) { busy = busy - t; throw e } catch (_: Throwable) { null }
                 busy = busy - t
                 if (of != who || t !in trackers.logins) continue
-                if (got == null) failed = failed + t else { failed = failed - t; all = all + (t to got); if (t == Tracker.Trakt) more = more + (t to traktRest) }
+                if (got == null) failed = failed + t else { failed = failed - t; all = all + (t to held(t, got)); if (t == Tracker.Trakt) more = more + (t to traktRest) }
             }
             if (of == who) save()
         }
@@ -190,9 +233,12 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         fun rated(kind: String) = async { runCatching { get(t, "$api/sync/ratings/$kind").a() }.getOrElse { if (it is CancellationException) throw it; emptyList() } }
         val ratedFilms = rated("movies"); val ratedShows = rated("shows")
         val out = LinkedHashMap<String, Listed>()
+        // Every place a show was stopped at, by its key: all of them go when it is completed or taken off.
+        val stops = HashMap<String, MutableList<String>>()
         for (p in playback.await()) {
             val film = p.s("type") == "movie"; val of = if (film) p["movie"].o() else p["show"].o(); val ep = p["episode"].o()
             val title = traktTitle(of, film) ?: continue
+            p.s("id")?.let { stops.getOrPut(title.key) { ArrayList() } += it }
             if (title.key in out) continue
             out[title.key] = Listed(title, OnList.Watching, false, ep.i("season"), ep.i("number"), part = (p.d("progress") ?: 0.0).toFloat().div(100f).coerceIn(0f, 1f), minutes = (if (film) of else ep).i("runtime"), at = isoTime(p.s("paused_at")), art = traktArt(of), ref = traktRef(of, film)?.let { r -> p.s("id")?.let { "$r|$it" } ?: r })
         }
@@ -209,11 +255,14 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
             val aired = p.i("aired"); val done = p.i("completed"); val next = p["next_episode"].o(); val at = isoTime(p.s("last_watched_at") ?: s.s("last_watched_at"))
             val paused = out[title.key]
             val ref = traktRef(of, false)
-            val listed = if (next == null) Listed(title, if (aired != null && done != null && done >= aired) OnList.Completed else OnList.Watching, false, seen = done, total = aired, at = at, art = traktArt(of), ref = ref)
+            // All that aired is watched: completed, whatever it says comes next and wherever a player left off in one of them since.
+            val whole = aired != null && aired > 0 && done != null && done >= aired
+            val listed = if (next == null || whole) Listed(title, if (whole || aired != null && done != null && done >= aired) OnList.Completed else OnList.Watching, false, seen = done, total = aired, at = at, art = traktArt(of), ref = ref)
                 else Listed(title, OnList.Watching, false, next.i("season"), next.i("number"), done, aired, minutes = next.i("runtime"), at = at, art = traktArt(of), ref = ref)
             // Stopped partway into the episode that is next: that place. Stopped in one before what was watched since: the next.
-            out[title.key] = if (paused != null && (paused.season == listed.season && paused.number == listed.number || paused.at > at)) paused.copy(seen = done, total = aired) else listed
+            out[title.key] = if (whole) listed else if (paused != null && (paused.season == listed.season && paused.number == listed.number || paused.at > at)) paused.copy(seen = done, total = aired) else listed
         }
+        for ((k, ids) in stops) out[k]?.let { x -> if (x.ref != null) out[k] = x.copy(ref = x.ref.substringBefore('|') + "|" + ids.joinToString(",")) }
         for (w in planned.await()) {
             val film = w.s("type") == "movie"; if (!film && w.s("type") != "show") continue
             val of = if (film) w["movie"].o() else w["show"].o(); val title = traktTitle(of, film) ?: continue

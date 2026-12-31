@@ -17,14 +17,24 @@ class MusicStore(private val store: Store) {
     private val made = HashMap<String, Pair<MusicPlugin, ScriptSource>>()
     private val clouds = HashMap<String, CloudMusic>()
     /** What a catalogue lists (Spotify's, Tidal's…) plays from here: this device's songs, and every source that plays. */
-    private val finder = SongFinder { listOf<MusicSource>(device) + sources.all() }
+    private val finder: SongFinder = SongFinder { listOf<MusicSource>(device) + sources.all() }
     private fun plugins(): List<MusicSource> = store.saved.musicPlugins.map { p -> made[p.id]?.takeIf { it.first == p }?.second ?: ScriptSource(runner, p, finder).also { made[p.id] = p to it } } +
         // Extensions of music (CloudStream's kind Music) where the person keeps them in Music, as they are unless moved.
         store.sources.filter { it.music && Media.Music in store.prefs.mediaOf(it) }.map { s -> clouds[s.id]?.takeIf { it.source == s } ?: CloudMusic(store, s).also { clouds[s.id] = it } }
+    private val deezer = DeezerSongs(store.platform, finder)
+    /** Songs like one, after it. */
+    val radio: MusicRadio = MusicRadio(store, deezer)
     internal val web = WebSound(store); private val device = DeviceSound(store)
-    val sources = MusicSources(store.platform, { store.servers }, { deviceCountry() }, ::plugins).also { it.unlisted(YouTubeSound(store)); it.unlisted(web); it.unlisted(device) }
+    val sources = MusicSources(store.platform, { store.servers }, { deviceCountry() }, ::plugins).also { it.unlisted(YouTubeSound(store)); it.unlisted(web); it.unlisted(device); it.unlisted(deezer) }
     /** The source Music's home shows, by id; [LIBRARY] for the person's own music. */
-    var shown by mutableStateOf(Audius.ID)
+    private var at by mutableStateOf<Pair<String, String>?>(null)
+    private val whose get() = store.saved.profile + if (store.space != null) "|space" else ""
+    /** As it was left, by each profile; the first time the person's own music, where there is any, else Audius. */
+    var shown: String
+        get() = at?.takeIf { it.first == whose }?.second ?: saved.shown ?: if (saved.recent.isNotEmpty() || saved.liked.isNotEmpty() || saved.lists.isNotEmpty() || saved.kept.isNotEmpty() || saved.following.isNotEmpty() || store.downloads.songsHere.isNotEmpty() || store.ownSongs.songs.isNotEmpty()) LIBRARY else Audius.ID
+        set(v) { at = whose to v; if (saved.shown != v) store.changeMusic(quiet = true) { it.copy(shown = v) } }
+    /** Music opened: what it shows stays, though the first song is played or liked meanwhile. */
+    fun settle() { if (at?.first != whose) at = whose to shown }
     /** Each source's rows, once loaded. */
     val rows = mutableStateMapOf<String, List<MusicShelf>>()
     val errors = mutableStateMapOf<String, String>()
@@ -38,14 +48,16 @@ class MusicStore(private val store: Store) {
     private val had = HashMap<String, Long>()
     /** Sources' names, by id: said by a song of theirs. */
     val names = mutableStateMapOf<String, String>()
-    suspend fun listed(): List<MusicSource> = sources.all().also { l -> for (s in l) if (names[s.id] != s.name) names[s.id] = s.name }
+    suspend fun listed(): List<MusicSource> = every().filter { it.id !in saved.sources.hidden }
+    /** The hidden ones too, in the person's order. */
+    suspend fun every(): List<MusicSource> = saved.sources.of(sources.all()).also { l -> for (s in l) if (names[s.id] != s.name) names[s.id] = s.name }
     /** All of the person's music, gathered. */
     val yours = MusicYours(store)
     /** Music's search. */
     val search = MusicSearch(store); val query get() = search.query
     val found: MusicFound? get() = search.found
     /** The queue, and what plays. */
-    val player = MusicPlayer(store.scope, { store.platform.audio() }, { if (it == Books.SOURCE) store.books else sources.of(it) }, { store.downloads.songFile(it) ?: store.ownSongs.fileFor(it) }, ::played, { store.notice = it }, ::toDiscord, store.platform::now).also { it.hushed = { store.space != null } }
+    val player: MusicPlayer = MusicPlayer(store.scope, { store.platform.audio() }, { if (it == Books.SOURCE) store.books else sources.of(it) }, { store.downloads.songFile(it) ?: store.ownSongs.fileFor(it) }, ::played, { store.notice = it }, ::toDiscord, store.platform::now, ::heard).also { it.hushed = { store.space != null }; it.likes = { s -> if (s.source == Books.SOURCE) null else saved.likes(s) }; it.onLike = ::like; it.onLow = { radio.more() } }
 
     /** Songs' words: their source's, else LRCLIB's. */
     val lyrics = MusicLyrics(store.platform, { store.space == null }, { saved.wordsFor(it) }) { sources.of(it) }
@@ -97,7 +109,7 @@ class MusicStore(private val store: Store) {
     /** Music opened on one of the person's servers. */
     fun open(s: MediaServer) { shown = Subsonic.idOf(s) }
 
-    suspend fun source(id: String = shown): MusicSource = sources.of(id) ?: sources.audius.also { shown = it.id }
+    suspend fun source(id: String = shown): MusicSource = sources.of(id) ?: sources.audius.also { if (id == shown) at = whose to it.id }
 
     suspend fun home(again: Boolean = false) {
         val id = shown
@@ -221,6 +233,14 @@ class MusicStore(private val store: Store) {
 
     // The person's own music
 
+    /** Heard and not counted yet, and whose it is: a private space's is never the profile's. */
+    private var heardMs = 0L; private var heardBy: Whose? = null
+    /** [ms] more heard: added to the profile's time listened a minute at a time, and what is left of one as it pauses or stops (0). */
+    internal fun heard(ms: Long) {
+        if (store.whose != heardBy) { heardMs = 0; heardBy = store.whose }
+        heardMs += ms
+        if (heardMs >= 60_000 || ms == 0L && heardMs > 0) { val all = heardMs; heardMs = 0; store.addListened(all) }
+    }
     private fun played(s: Song) {
         // An audiobook's part: kept where films are, not among songs.
         if (s.source == Books.SOURCE) { store.books.started(s); return }
@@ -230,7 +250,36 @@ class MusicStore(private val store: Store) {
         store.scope.launch { lyrics.of(s) }
     }
     private fun addRecent(s: Song) = store.changeMusic { m -> m.copy(recent = (listOf(s) + m.recent.filter { it.key != s.key }).take(MusicSaved.RECENT)) }
-    fun like(s: Song, on: Boolean = !saved.likes(s)) = store.changeMusic { m -> m.copy(liked = if (on) listOf(s) + m.liked.filter { it.key != s.key } else m.liked.filter { it.key != s.key }) }
+    fun like(s: Song) = like(s, !saved.likes(s))
+    fun like(s: Song, on: Boolean) { store.changeMusic { m -> m.copy(liked = if (on) listOf(s) + m.liked.filter { it.key != s.key } else m.liked.filter { it.key != s.key }) }; if (player.now?.key == s.key) player.tell() }
+
+    /** Who [s] is by: the first of them, not who else sings on it; null where that isn't known. */
+    fun artistOf(s: Song): String? = s.artist?.takeIf { !s.live && it.isNotBlank() && !Regex("(?i)<?unknown( artist)?>?").matches(it.trim()) }?.let { a -> SongMatch.artists(YourSongs.lead(a)).firstOrNull() ?: a.trim() }
+    /** Their page at [s]'s own source: as the song says it, else the one there so named. */
+    suspend fun artistAt(s: Song): MusicItem? {
+        s.artistId?.let { return MusicItem(MusicKind.Artist, it, s.artist ?: s.title, s.source) }
+        val n = SongSort.plain(artistOf(s) ?: return null).ifEmpty { return null }
+        return kotlinx.coroutines.withTimeoutOrNull(8_000) { try { sources.of(s.source)?.search(artistOf(s)!!)?.artists?.firstOrNull { SongSort.plain(it.name) == n } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null } }
+    }
+    /**
+     * The artist of [s] opened, wherever their page is: at its source, else the person's own songs by them, else a search for them.
+     */
+    fun openArtist(nav: Nav, s: Song) {
+        val name = artistOf(s) ?: return
+        if (s.artistId != null) { player.open = false; nav.push(Screen.MusicOf(MusicItem(MusicKind.Artist, s.artistId, s.artist ?: s.title, s.source))); return }
+        finding?.cancel()
+        finding = store.scope.launch {
+            val was = nav.stack.lastOrNull(); val page = artistAt(s)?.let { Screen.MusicOf(it) }
+                ?: yours.ready().group(OF_ARTIST + SongSort.plain(YourSongs.lead(s.artist!!)))?.takeIf { it.songs.size > 1 || it.item != null }?.let { Screen.OwnMusic(it.id) }
+            // Gone elsewhere while it was looked for.
+            if (nav.stack.lastOrNull() !== was) return@launch
+            player.open = false
+            if (page != null) { nav.push(page); return@launch }
+            nav.stack.clear(); store.openMusic = true
+            query.edit { replace(0, length, name) }; search()
+        }
+    }
+    private var finding: kotlinx.coroutines.Job? = null
     /** An artist followed, or an album or playlist saved. */
     fun follow(i: MusicItem, on: Boolean = !saved.follows(i)) = store.changeMusic { m ->
         val artist = i.kind == MusicKind.Artist
@@ -370,7 +419,11 @@ class MusicStore(private val store: Store) {
     /** The playlist being arranged, and the song it began with (its place), if one. */
     var arranging by mutableStateOf<Pair<String, Int?>?>(null)
     fun rename(id: String, name: String) = store.changeMusic { m -> m.copy(lists = m.lists.map { if (it.id == id) it.copy(name = name.trim().ifEmpty { it.name }, at = store.platform.now()) else it }) }
-    fun deleteList(id: String) = store.changeMusic { m -> m.copy(lists = m.lists.filter { it.id != id }, keptDown = m.keptDown - id) }
+    fun deleteList(id: String) = store.changeMusic { m -> m.copy(lists = m.lists.filter { it.id != id }, keptDown = m.keptDown - id, pinned = m.pinned - id) }
+    /** A playlist first among them, on every device, or not any more. */
+    fun pin(id: String) = store.changeMusic { m -> m.copy(pinned = if (id in m.pinned) m.pinned - id else m.pinned + id) }
+    /** The sources in [order], and [hidden] of them left out of the list and of the search. */
+    fun arrangeSources(order: List<String> = saved.sources.order, hidden: List<String> = saved.sources.hidden) { store.changeMusic { it.copy(sources = SourceOrder(order, hidden)) }; if (shown in hidden) shown = LIBRARY }
     fun clearRecent() = store.changeMusic { it.copy(recent = emptyList()) }
     /** Songs taken out of Played lately: one the person chose, or sounds whose only copy (a download) was deleted. */
     fun forgetRecent(keys: Set<String>) { if (saved.recent.any { it.key in keys }) store.changeMusic { m -> m.copy(recent = m.recent.filter { it.key !in keys }) } }

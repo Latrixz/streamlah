@@ -190,9 +190,10 @@ fun EpisodeLines(put: String?, plot: String?, hidden: Boolean, lines: Int, modif
 }
 
 /** When [at] was put up, as a chapter's line says it: Today, Yesterday, 3 days ago within a week, else "14 Dec 2026". */
-fun putUp(at: Long, now: Long): String {
-    val day = localDay(at)
-    return when (val d = day - localDay(now)) { 0 -> tr("Today"); -1 -> tr("Yesterday"); 1 -> tr("Tomorrow"); in -6..-2 -> tr("{1} days ago", -d); else -> dayText(day) }
+fun putUp(at: Long, now: Long): String = putUpDay(localDay(at), localDay(now))
+/** The same of a [day] since 1970 (TMDB's, which says no hour). */
+fun putUpDay(day: Int, today: Int): String {
+    return when (val d = day - today) { 0 -> tr("Today"); -1 -> tr("Yesterday"); 1 -> tr("Tomorrow"); in -6..-2 -> tr("{1} days ago", -d); else -> dayText(day) }
 }
 
 /**

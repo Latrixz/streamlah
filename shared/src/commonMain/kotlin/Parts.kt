@@ -10,6 +10,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import androidx.compose.ui.graphics.Path
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -913,13 +914,30 @@ val LocalStanding = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 object Shapes {
     val wide = androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>()
-    /** A row's pictures are as wide as its first one is, as SkyStream has it; a channel's are wide until it is known. */
-    @Composable fun of(first: Title?): Boolean {
+    /** How each source's last row was laid out: what its next one starts as, until its own pictures are known. */
+    private val last = HashMap<String, Boolean>()
+    /**
+     * Whether a row (or a grid) of [titles] is laid out for wide pictures: most of its first ones are. By its first alone, a row turned over
+     * with each refresh that put another title first, and Keep watching with each title watched (Sandeep, Discord). Until enough of them are
+     * known it stays as it was, or as its source's last row; a channel's are wide until then. A picture that doesn't load says nothing.
+     */
+    @Composable fun row(titles: List<Title>): Boolean {
         if (LocalStanding.current) return false
-        val url = first?.poster ?: return false
-        val context = LocalPlatformContext.current
-        LaunchedEffect(url) { measure(context, first, url) }
-        return wide[url] ?: (first.type == "Live")
+        val store = LocalStore.current; val context = LocalPlatformContext.current
+        val first = titles.take(6).filter { !it.poster.isNullOrBlank() }
+        if (first.isEmpty()) return false
+        val source = first[0].source.takeIf { s -> first.all { it.source == s } }
+        fun stands(t: Title) = upright(t) || store.coverOf(t) != null
+        val urls = first.map { it.poster }
+        val done = remember(urls) { mutableStateOf(false) }
+        LaunchedEffect(urls) { coroutineScope { for (t in first) if (!stands(t)) launch { measure(context, t, t.poster!!) } }; done.value = true }
+        val now = remember(first) { derivedStateOf {
+            val known = first.mapNotNull { if (stands(it)) false else wide[it.poster!!] }; val lie = known.count { it }; val stand = known.size - lie
+            when { lie * 2 > first.size -> true; stand * 2 >= first.size -> false; done.value && known.isNotEmpty() -> lie > stand; else -> null }
+        } }.value
+        val was = remember(source) { arrayOfNulls<Boolean>(1) }
+        SideEffect { if (now != null) { was[0] = now; if (source != null) last[source] = now } }
+        return now ?: was[0] ?: source?.let { last[it] } ?: (first[0].type == "Live")
     }
     /**
      * Whether a page of [titles] from several sources is laid out for wide pictures: most of its first ones have them. Upright until
@@ -1004,7 +1022,7 @@ fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Ti
         // Of several sources, each picture is whole, whatever the first one's shape. (Audiobooks' covers are cut to stand, on purpose.)
         val mixed = one == null && !LocalStanding.current
         // What is saved is of any source: shaped as most of it is.
-        val across = if (which != null && mixed) Shapes.most(items) else Shapes.of(items.firstOrNull()); val w = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
+        val across = if (which != null && mixed) Shapes.most(items) else Shapes.row(items); val w = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
         Sideways(state, cardW * .75f) { Margins(edge, edge) { LazyRow(
             Modifier.focusRequester(cards).focusRestorer(first ?: FocusRequester.Default).focusGroup(), state,
             contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(if (tight) 9.dp else 14.dp),
@@ -1071,7 +1089,8 @@ fun CastRow(people: List<Person>, of: Title, edge: Dp, onPerson: ((Person) -> Un
     Column(Modifier.padding(bottom = 26.dp)) {
         Txt(if (of.source == ANILIST) tr("Characters") else if (of.read) tr("Made by") else tr("Cast"), type.row, Modifier.padding(start = edge, bottom = 14.dp))
         Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            items(people.size, key = { people[it].name }, contentType = { 0 }) { i ->
+            // Someone can be in it twice: two roles (Plex, Jellyfin), or its actor and its director.
+            items(people.size, key = { "$it " + people[it].name }, contentType = { 0 }) { i ->
                 val p = people[i]
                 Column(Modifier.width(84.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(if (onPerson != null) Modifier.pressable(42.dp, grows = true) { onPerson(p) } else Modifier, Alignment.Center) {

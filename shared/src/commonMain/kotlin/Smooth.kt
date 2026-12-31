@@ -22,8 +22,8 @@ class Struggle {
     companion object { const val SECONDS = 5 }
 }
 
-/** What to draw instead where this is more than the graphics chip draws in time: the small networks, the least there is, then none. */
-fun Upscaling.lighter(): Upscaling = if (best) copy(best = false) else if (!least) copy(least = true) else copy(on = false)
+/** What to draw instead where this is more than the graphics chip draws in time: the small networks, the least there is, one pass without any, then none. */
+fun Upscaling.lighter(): Upscaling = if (best) copy(best = false) else if (!least) copy(least = true) else if (!simple) copy(simple = true) else copy(on = false)
 
 /** Upscalings lowered since the app opened: one the person chooses again all the same is left to them. */
 private val lowered = mutableSetOf<Upscaling>()
@@ -44,10 +44,12 @@ fun KeptSmooth(player: Player, type: String?, of: Any?) {
             val now = player.positionMs; val gone = now - at; at = now
             if (!seen.second(drawn, late, player.playing && player.showing && !player.buffering && player.speed <= 1f && gone in 500..1500)) continue
             seen.reset()
-            val up = store.prefs.upscale
+            val up = store.upscaling()
             if (upscaled && player.canUpscale && player.drawsEffects && player.height <= 1088) {
                 if (!lowered.add(up.copy(strength = 100))) continue
-                store.setPrefs { it.copy(upscale = it.upscale.lighter()) }
+                store.setPrefs { it.copy(upscale = up.lighter()) }
+                // Lightest is still Lightest without its network: nothing to tell.
+                if (up.least && !up.simple) continue
                 store.notice = if (up.best) tr("Best upscaling is too much for this device, so it's on Fast now. Change it in Video effects.")
                     else if (!up.least) tr("Upscaling is too much for this device, so it's on Lightest now. Change it in Video effects.")
                     else tr("Upscaling is too much for this device, so it's off now. Turn it on again in Video effects.")

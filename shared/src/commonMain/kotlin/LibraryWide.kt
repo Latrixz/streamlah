@@ -197,10 +197,11 @@ internal fun ColumnScope.WidePlanner(nav: Nav, id: String, next: NextOf, week: L
                 ChapterCards(nav, read)
             }
             if (shown) item(key = " week") {
-                WideHeading(tr("This week"), null) { goal?.invoke() }
+                // A remote's Down goes past Month, to what the week brings; Up from there is Month.
+                val inWeek = remember { FocusRequester() }
+                WideHeading(tr("This week"), { nav.push(Screen.Calendar(planMedia(id) ?: libraryOwn(store))) }, tr("Month"), below = inWeek.takeIf { due }) { goal?.invoke() }
                 if (!due) Txt(if (store.airingBusy) tr("Looking for this week's episodes") else tr("Nothing new is due this week"), type.body, Modifier.padding(horizontal = edge), 1)
-                else if (columns) WeekAcross(nav, days, thisDay, now)
-                else WeekCards(nav, days, thisDay, now, cardW)
+                else Box(Modifier.focusRequester(inWeek).focusGroup()) { if (columns) WeekAcross(nav, days, thisDay, now) else WeekCards(nav, days, thisDay, now, cardW) }
             }
             else if (!reading && goal != null) item(key = " goal") { WideHeading("", null) { goal() } }
         } }
@@ -213,8 +214,8 @@ internal fun allSeen(store: Store, titles: List<Title>) = titles.none { t -> sto
 
 /** A part's name with what belongs to it at the line's other end. */
 @Composable
-private fun WideHeading(text: String, see: (() -> Unit)?, end: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth().padding(start = WIDE_EDGE, end = if (see == null) WIDE_EDGE else WIDE_EDGE - 10.dp, top = 14.dp, bottom = 4.dp).heightIn(min = 32.dp).focusGroup(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-    Txt(text, LocalType.current.row, maxLines = 1); Spacer(Modifier.weight(1f)); end(); see?.let { SeeAll(onClick = it) }
+internal fun WideHeading(text: String, see: (() -> Unit)?, /** What [see] is called, where it isn't See all. */ word: String? = null, /** Where a remote's Down goes in place of [see]. */ below: FocusRequester? = null, end: @Composable RowScope.() -> Unit) = Row(Modifier.then(if (below == null) Modifier else Modifier.focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Down) below.requestFocus() } }).fillMaxWidth().padding(start = WIDE_EDGE, end = if (see == null) WIDE_EDGE else WIDE_EDGE - 10.dp, top = 14.dp, bottom = 4.dp).heightIn(min = 32.dp).focusGroup(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Txt(text, LocalType.current.row, maxLines = 1); Spacer(Modifier.weight(1f)); end(); see?.let { SeeAll(word = word ?: tr("See all"), onClick = it) }
 }
 
 /**
@@ -330,7 +331,7 @@ private fun HeadKey(icon: ImageVector, tip: String, tint: Color = Ink.ivory, onC
 
 /** The week on a TV or a narrow window: a card for each day's episode in a row, its day on its picture; two on a day are two cards. */
 @Composable
-private fun WeekCards(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisDay: Long, now: Long, w: Dp) {
+internal fun WeekCards(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisDay: Long, now: Long, w: Dp) {
     val store = LocalStore.current; val tv = store.platform.isTv; val type = LocalType.current; val r = store.prefs.corners.dp.dp
     val all = remember(days) { days.flatMap { (day, dues) -> dues.map { day to it } } }
     Margins(WIDE_EDGE, WIDE_EDGE, snapped = store.platform.isTv) { val drag = rememberLazyListState(); LazyRow(Modifier.mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = WIDE_EDGE, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -338,8 +339,8 @@ private fun WeekCards(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisDa
             val out = d.aired.out(now); val lit = day == thisDay
             // A remote's ring is round the picture; a mouse presses the words too.
             val line = dueLine(d, now); val from = "week $day " + d.title.key; fun open() { nav.leftFrom = from; nav.push(Screen.DetailsOf(d.title)) }
-            Column(Modifier.width(w).then(if (tv) Modifier else Modifier.pressable(r) { open() })) {
-                Box(if (tv) Modifier.leftFrom(nav, from).pressable(r) { open() }.semantics { contentDescription = d.title.name + ", " + line } else Modifier) {
+            Column(Modifier.width(w).then(if (tv) Modifier else Modifier.pressable(r, onLong = { dueMenu(store, nav, d, now) }) { open() })) {
+                Box(if (tv) Modifier.leftFrom(nav, from).pressable(r, onLong = { dueMenu(store, nav, d, now) }) { open() }.semantics { contentDescription = d.title.name + ", " + line } else Modifier) {
                     WidePicture(d.title, store.progress(d.title), w, w * .5625f, r)
                     Txt(dayName(day, thisDay), type.small.copy(color = if (lit) Ink.on else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold), Modifier.padding(7.dp).background(if (lit) Ink.pandan else Color.Black.copy(alpha = .72f), RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 2.dp), 1)
                 }
@@ -352,7 +353,7 @@ private fun WeekCards(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisDa
 
 /** A computer's week: seven days beside each other, each under a line of its own (today's in the accent), with a picture for what comes. */
 @Composable
-private fun WeekAcross(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisDay: Long, now: Long) {
+internal fun WeekAcross(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisDay: Long, now: Long) {
     val store = LocalStore.current; val type = LocalType.current; val r = store.prefs.corners.dp.dp
     Row(Modifier.padding(horizontal = WIDE_EDGE).padding(top = 4.dp).fillMaxWidth().focusGroup(), Arrangement.spacedBy(14.dp)) {
         for ((day, dues) in days) BoxWithConstraints(Modifier.weight(1f)) { val w = maxWidth
@@ -362,7 +363,7 @@ private fun WeekAcross(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisD
                 Txt(if (lit) tr("Today") else dayWord(day), type.small.copy(color = if (lit) Ink.pandan else Ink.mute), Modifier.padding(top = 9.dp), 1)
                 Txt(today(day * DAY_MS)[2].toString(), type.row.copy(color = ink), Modifier.padding(bottom = 8.dp), 1)
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { for (d in dues) key(d.title.key) { val out = d.aired.out(now)
-                    Column(Modifier.fillMaxWidth().pressable(r) { nav.push(Screen.DetailsOf(d.title)) }) {
+                    Column(Modifier.fillMaxWidth().pressable(r, onLong = { dueMenu(store, nav, d, now) }) { nav.push(Screen.DetailsOf(d.title)) }) {
                         WidePicture(d.title, store.progress(d.title), w, w * .5625f, r)
                         Txt(d.title.name, type.small.copy(color = Ink.ivory, fontWeight = FontWeight.Bold), Modifier.padding(top = 7.dp), 2)
                         Txt(dueLine(d, now), type.small.copy(color = if (out) Ink.pandan else Ink.mute, fontSize = 11.5.sp), Modifier.padding(top = 1.dp), 2)

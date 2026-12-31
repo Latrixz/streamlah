@@ -46,6 +46,21 @@ class ManyExtensionsTest {
         for (t in listOf("", "a", "x".repeat((1 shl 16) - 1) + "😀新" + "é".repeat(200_000))) { p.write("long.json", t); assertEquals(t, p.read("long.json")); assertContentEquals(t.encodeToByteArray(), File(dir, "long.json").readBytes()) }
     }
 
+    /** What is saved is written as it is made: the same as one text of it, in a small part of that text's memory; one that fails leaves the old. */
+    @Test fun savedWithoutOneLongText() = runBlocking {
+        val json = Json { explicitNulls = false }; val s = many(); val text = json.encodeToString(s); val f = File(dir, "direct.json")
+        val mem = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        fun used(what: () -> Unit): Long { what(); val at = mem.currentThreadAllocatedBytes; what(); return mem.currentThreadAllocatedBytes - at }
+        val whole = used { f.writeThrough(json.encodeToString(s)) }; val pieces = used { f.writeJson(json, Saved.serializer(), s, true) }
+        println("MANY saved: ${text.length} letters; as one text $whole bytes of memory, in pieces $pieces")
+        assertEquals(text, f.readText()); assertTrue(pieces < whole / 4, "$pieces of $whole")
+        val p: Platform = DesktopPlatform(dir, File("/tmp/none"), scope)
+        p.writeJson(SAVED, json, Saved.serializer(), s); assertEquals(text, p.read(SAVED)); assertEquals(s, json.decodeFromString<Saved>(p.read(SAVED)!!))
+        val bad = object : kotlinx.serialization.KSerializer<Saved> by Saved.serializer() { override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: Saved) { Saved.serializer().serialize(encoder, value); throw OutOfMemoryError("made up") } }
+        assertFailsWith<OutOfMemoryError> { p.writeJson(SAVED, json, bad, Saved()) }
+        assertEquals(text, p.read(SAVED)); assertFalse(File(dir, "$SAVED.tmp").exists())
+    }
+
     private fun store(s: Saved): Store {
         val text = Json { encodeDefaults = true }.encodeToString(s)
         val p = object : Platform by DesktopPlatform(dir, File("/tmp/none"), scope) {

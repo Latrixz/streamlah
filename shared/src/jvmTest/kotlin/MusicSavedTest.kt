@@ -17,6 +17,19 @@ class MusicSavedTest {
         assertTrue(musicChanges("p", a, a).isEmpty())
     }
 
+    /** The sources' order and those hidden, and the playlists pinned: to the other device, changed and taken back there; what Music showed last stays each device's own. */
+    @Test fun sourcesAndPins() {
+        val lists = listOf(OwnPlaylist("x", "Mine", listOf(song(2))), OwnPlaylist("y", "Theirs", listOf(song(3))))
+        val a = MusicSaved(lists = lists, pinned = listOf("y"), sources = SourceOrder(listOf("b", "a"), listOf("audius")), shown = "b")
+        val b = MusicSaved(shown = "library").taking(musicChanges("p", MusicSaved(), a))
+        assertEquals(listOf("y"), b.pinned); assertEquals(a.sources, b.sources); assertEquals("library", b.shown); assertEquals("y", b.listsShown.first().id)
+        val c = a.copy(pinned = emptyList(), sources = SourceOrder()); val d = b.taking(musicChanges("p", a, c)); assertTrue(d.pinned.isEmpty()); assertEquals(SourceOrder(), d.sources); assertEquals(lists.map { it.id }.toSet(), d.listsShown.map { it.id }.toSet())
+        assertTrue(musicChanges("p", a, a.copy(shown = "z")).isEmpty())
+        // A backup's order where there is none here; pins, both.
+        val got = Saved(music = MusicSaved(pinned = listOf("x"))).shelf().merged(Saved(music = a).shelf()).music; assertEquals(listOf("x", "y"), got.pinned); assertEquals(a.sources, got.sources)
+        val text = kotlinx.serialization.json.Json.encodeToString(Backup.serializer(), Backup(saved = Saved(music = a))); assertEquals(a.sources, parseBackup(text)!!.saved.music.sources)
+    }
+
     /** Words chosen or moved: to the other device, changed there, and back to those found by themselves. */
     @Test fun words() {
         val a = MusicSaved(words = listOf(SongWords("audius|1", "[00:01.00]Hello", null, 500), SongWords("audius|2", shift = -1000)))

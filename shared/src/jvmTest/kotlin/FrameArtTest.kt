@@ -28,7 +28,7 @@ class FrameArtTest {
         val pictures = pictureArtIds
         assertEquals(setOf("bronze", "silver", "gold", "platinum", "diamond", "mythic", "legend", "lunar", "raya", "songkran", "sakura", "moon",
             "deepavali", "abyss", "christmas", "frostbound", "host", "stargazer", "binger", "phoenix", "overclock", "friendly", "nightowl", "dayone",
-            "supporter", "seraph", "founder", "moderator"), frames.toSet())
+            "supporter", "seraph", "founder", "moderator", "vinyl", "headphones", "equaliser", "goldrecord"), frames.toSet())
         assertEquals(listOf("robot", "cat", "ghost", "slime"), pictures)
         assertEquals(0f, frameReach(null)); assertEquals(0f, frameReach("nothing"))
         val team = setOf("founder", "moderator")

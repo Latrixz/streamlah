@@ -5,12 +5,14 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
 
 /** What the system shows of what plays (lock screen, notification, a computer's now playing), and is told to do from there. */
-@Immutable data class NowPlaying(val title: String, val artist: String?, val album: String?, val art: String?, val durationMs: Long, val positionMs: Long, val playing: Boolean, val live: Boolean, val hasNext: Boolean, val hasPrevious: Boolean)
+@Immutable data class NowPlaying(val title: String, val artist: String?, val album: String?, val art: String?, val durationMs: Long, val positionMs: Long, val playing: Boolean, val live: Boolean, val hasNext: Boolean, val hasPrevious: Boolean,
+    /** Whether it is among the songs liked; null where it can't be (an audiobook, a private space). */ val liked: Boolean? = null, /** Whether the queue is shuffled; null where that says nothing. */ val shuffled: Boolean? = null)
 
 /** Pressed elsewhere: on headphones, a lock screen, a notification, a keyboard's media keys. */
 sealed interface Remote {
     data object Play : Remote; data object Pause : Remote; data object Toggle : Remote
     data object Next : Remote; data object Previous : Remote; data object Stop : Remote
+    data object Like : Remote; data object Shuffle : Remote
     data class SeekTo(val ms: Long) : Remote
 }
 
@@ -80,12 +82,14 @@ class MusicQueue(private val random: kotlin.random.Random = kotlin.random.Random
     private var before: List<Song>? = null
     /** Where it came from: the album, playlist or list it was started from. */
     var from by mutableStateOf<MusicItem?>(null)
+    /** The song a radio was started from, while what follows is that radio ([MusicRadio]). */
+    var radio by mutableStateOf<Song?>(null); private set
 
     val now: Song? get() = songs.getOrNull(at)
 
     fun set(list: List<Song>, start: Int, shuffle: Boolean, from: MusicItem? = null) {
         songs.clear(); songs.addAll(list); at = start.coerceIn(0, (list.size - 1).coerceAtLeast(0)).takeIf { list.isNotEmpty() } ?: -1
-        this.from = from; before = null; shuffled = false
+        this.from = from; radio = null; before = null; shuffled = false
         if (shuffle) { if (list.size > 1) at = random.nextInt(list.size); shuffle(true) }
     }
     fun go(i: Int) { if (i in songs.indices) at = i }
@@ -113,8 +117,10 @@ class MusicQueue(private val random: kotlin.random.Random = kotlin.random.Random
         val now = list.mapNotNull { s -> rest.indexOfFirst { it.key == s.key }.takeIf { it >= 0 }?.let { rest.removeAt(it) } } + rest
         for ((i, s) in now.withIndex()) if (songs[at + 1 + i] != s) songs[at + 1 + i] = s
     }
+    /** [list] after the one playing, in place of what followed: [s]'s radio. */
+    fun radio(s: Song, list: List<Song>) { clearAfter(); songs.addAll(list); before = null; shuffled = false; from = null; radio = s }
     /** Takes away what follows the one playing: not brought back by shuffling off either. */
-    fun clearAfter() { while (songs.size > at + 1) songs.removeAt(songs.size - 1); before = before?.let { songs.toList() } }
+    fun clearAfter() { radio = null; while (songs.size > at + 1) songs.removeAt(songs.size - 1); before = before?.let { songs.toList() } }
     fun shuffle(on: Boolean) {
         if (on == shuffled) return
         val now = now
@@ -156,6 +162,8 @@ class MusicPlayer(
     /** What plays, each time it is told to the system; null once it stops. */
     private val told: (NowPlaying?) -> Unit = {},
     private val clock: () -> Long = { 0L },
+    /** Told how long has just been heard (sound playing, not loading), some of it at a time; 0 as it pauses or stops. */
+    private val heard: (Long) -> Unit = {},
 ) {
     val queue = MusicQueue()
     var playing by mutableStateOf(false); private set
@@ -163,6 +171,10 @@ class MusicPlayer(
     var positionMs by mutableLongStateOf(0L); private set
     var durationMs by mutableLongStateOf(0L); private set
     var failed by mutableStateOf<String?>(null); private set
+    /** Whether a song is liked, and a like pressed elsewhere (the notification's heart). */
+    var likes: (Song) -> Boolean? = { null }; var onLike: (Song) -> Unit = {}
+    /** Few are left of a radio: more are to come. */
+    var onLow: () -> Unit = {}
     /** The full player is open. */
     var open by mutableStateOf(false)
     /** How fast [Song] plays: an audiobook's as the person set it, a song as it is. */
@@ -193,6 +205,8 @@ class MusicPlayer(
     private var ticker: Job? = null
     private var following: Int? = null
     private var fails = 0
+    /** A radio's songs passed over in a row, as no source has them. */
+    private var passed = 0
     private val audio: AudioOut? by lazy { out()?.also { it.events = events } }
 
     private val events = object : AudioEvents {
@@ -202,6 +216,7 @@ class MusicPlayer(
         override fun remote(r: Remote) { scope.launch { when (r) {
             Remote.Play -> resume(); Remote.Pause -> pause(); Remote.Toggle -> toggle(); Remote.Stop -> stop()
             Remote.Next -> next(); Remote.Previous -> previous(); is Remote.SeekTo -> seek(r.ms)
+            Remote.Like -> queue.now?.let { onLike(it); tell() }; Remote.Shuffle -> shuffle()
         } } }
     }
 
@@ -209,7 +224,7 @@ class MusicPlayer(
     var hushed: () -> Boolean = { false }
     fun about(s: Song, at: Long = positionMs, going: Boolean = playing) = (if (hushed()) NowPlaying("Streamlah", null, null, null, s.ms.takeIf { it > 0 } ?: durationMs, at, going, s.live,
         queue.nextIndex(true) != null, queue.at > 0 || queue.repeat != Repeat.Off) else NowPlaying(s.title, s.artist, s.album, s.art, s.ms.takeIf { it > 0 } ?: durationMs, at, going, s.live,
-        queue.nextIndex(true) != null, queue.at > 0 || queue.repeat != Repeat.Off))
+        queue.nextIndex(true) != null, queue.at > 0 || queue.repeat != Repeat.Off, likes(s), queue.shuffled.takeIf { !s.live && likes(s) != null }))
 
     /** Plays [list] from [start]. */
     fun play(list: List<Song>, start: Int = 0, shuffle: Boolean = false, from: MusicItem? = null, startMs: Long = 0) {
@@ -228,6 +243,8 @@ class MusicPlayer(
     fun move(from: Int, to: Int) { queue.move(from, to); ready() }
     fun arrangeAfter(list: List<Song>) { queue.arrangeAfter(list); ready() }
     fun clearAfter() { queue.clearAfter(); ready() }
+    /** The one playing goes on, and [list] follows it: [s]'s radio. */
+    fun radio(s: Song, list: List<Song>) { queue.radio(s, list); passed = 0; ready() }
     fun remove(i: Int) { if (queue.remove(i)) { if (queue.now != null) start(queue.at, 0) else stop() } else ready() }
     fun shuffle(on: Boolean = !queue.shuffled) { queue.shuffle(on); ready() }
     fun repeat(r: Repeat = Repeat.entries[(queue.repeat.ordinal + 1) % Repeat.entries.size]) { queue.repeat = r; ready() }
@@ -247,6 +264,7 @@ class MusicPlayer(
         due = false; holdAfter = false; sleepAt = null; coming = false; sound = null
         job?.cancel(); ticker?.cancel(); audio?.stop(); audio?.show(null); told(null)
         playing = false; buffering = false; positionMs = 0; queue.set(emptyList(), 0, false); open = false
+        heard(0)
     }
 
     private suspend fun streamOf(s: Song): MusicStream? {
@@ -263,7 +281,8 @@ class MusicPlayer(
         // Quiet at once: finding the next one may take seconds, and what is shown is what is heard.
         coming = true; a.follow(null, null); a.pause()
         job = scope.launch {
-            val st = try { streamOf(s) } catch (e: CancellationException) { throw e } catch (e: Throwable) { onFailed(e.message); return@launch } ?: return@launch
+            val st = try { streamOf(s) } catch (e: CancellationException) { throw e } catch (e: Throwable) { if (e is SongNotFound && passes(queue.at)) start(queue.at, 0) else onFailed(e.message); return@launch } ?: return@launch
+            passed = 0
             // From where it was sought to meanwhile, and paused where it was paused.
             val at = positionMs
             coming = false
@@ -286,10 +305,20 @@ class MusicPlayer(
         val s = n?.let { queue.songs.getOrNull(it) }
         following = n
         scope.launch {
-            val st = s?.takeIf { !it.live }?.let { runCatching { streamOf(it) }.getOrNull() }
+            val st = s?.takeIf { !it.live }?.let { try { streamOf(it).also { passed = 0 } } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+                if (e is SongNotFound && following == n && queue.songs.getOrNull(n) == it && passes(n)) { ready(); return@launch }
+                null
+            } }
             if (following == n) a.follow(st, s?.let { about(it, 0, true) })
         }
+        if (queue.radio != null && queue.songs.size - queue.at <= 5) onLow()
         tell()
+    }
+
+    /** The song at [i] of a radio taken out unsaid, as none has it; false where it isn't one, or too many were already. */
+    private fun passes(i: Int): Boolean {
+        if (queue.radio == null || queue.songs.getOrNull(i)?.let { it.source == DeezerSongs.ID } != true || i + 1 >= queue.songs.size || passed >= 12) return false
+        passed++; queue.remove(i); return true
     }
 
     private fun onFollowed() {
@@ -323,7 +352,7 @@ class MusicPlayer(
     private fun tick() {
         if (ticker?.isActive == true) return
         ticker = scope.launch {
-            var told = 0L
+            var told = 0L; var last = clock(); var sounding = false
             while (isActive && queue.now != null) {
                 // Waiting at the next one's start: the one that ended says nothing of it.
                 audio?.takeIf { !due && !coming }?.let { a ->
@@ -335,6 +364,10 @@ class MusicPlayer(
                     // Once it has played a moment: at first it may still say the one before.
                     if (sound == null && a.playing && positionMs in 2_000..Long.MAX_VALUE) sound = a.sound
                 }
+                // The time that went by with sound, by the clock: not the song's own, which a seek or an audiobook's speed moves.
+                val t = clock(); val on = playing && !buffering && !coming && !due && audio?.playing == true
+                if (on && sounding) heard((t - last).coerceIn(0, 5_000)) else if (sounding && !playing) heard(0)
+                last = t; sounding = on || sounding && playing
                 sleepAt?.let { if (clock() >= it) { sleepAt = null; pause() } }
                 // Now and then, so the lock screen's line stays where it is.
                 if (playing && ++told % 20 == 0L) tell()
@@ -343,5 +376,6 @@ class MusicPlayer(
         }
     }
 
-    private fun tell() { queue.now?.let { val n = about(it); audio?.show(n); told(n) } }
+    /** The system told again how it is: a song liked, or not any more. */
+    fun tell() { queue.now?.let { val n = about(it); audio?.show(n); told(n) } }
 }

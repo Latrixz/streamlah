@@ -197,7 +197,7 @@ fun TvHome(nav: Nav) {
                         } }
                         is HomeLine.Part -> if (line.part == HomePart.Live) item(key = " live", contentType = 3) { LiveRow(nav, edge, if (n == 0) first else null) { c -> lead = TvLead(c.title, c.title.poster, false, tr("Live TV"), emptyList(), channel = c) } }
                         else item(key = " watching", contentType = 1) {
-                            val cards = store.prefs.cards(store.platform); val tall = media == Media.Shorts || cards == WatchCards.Posters && !Shapes.of(watching.first().first.title)
+                            val cards = store.prefs.cards(store.platform); val tall = media == Media.Shorts || cards == WatchCards.Posters && !Shapes.row(watching.map { it.first.title })
                             val start = if (n == 0) first else watchStart
                             TvRow(keepName, edge, more = {
                                 // All of it on its own page: Right from the last card comes here, or Up from one under it; Down goes back to the cards.
@@ -217,7 +217,7 @@ fun TvHome(nav: Nav) {
                             val items = pager?.items ?: row.items
                             val name = said(row.name)
                             // As wide as its source's pictures are, as on the other Home.
-                            val across = Shapes.of(items.firstOrNull()); val w = if (across) wideCard(cardW) else cardW
+                            val across = Shapes.row(items); val w = if (across) wideCard(cardW) else cardW
                             TvRow(name, edge) {
                                 LazyRow(Modifier.then(if (n == 0) Modifier.focusRestorer(first) else Modifier).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(gap)) {
                                     items(items.size, key = { items[it].key }, contentType = { 0 }) { i ->

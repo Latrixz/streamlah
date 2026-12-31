@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 class FilterGroup(val name: String, val choices: List<Pair<String, () -> Unit>>, val chosen: Int)
 
 /** Explore's filters, all in one panel that stays open as they are chosen ([FiltersPanel]); [groups] is read afresh as they change. */
-class FilterPanel(val groups: () -> List<FilterGroup>, val reset: () -> Unit)
+class FilterPanel(val groups: () -> List<FilterGroup>, /** Drawn by itself in the filters' place, given its slide and what closes it (Music's sources). */ val own: (@Composable BoxScope.(Modifier, () -> Unit) -> Unit)? = null, val reset: () -> Unit)
 
 /**
  * Explore's filters of [what] as the panel's lines, read from [seek]; [set] changes them. [language] and [country] where they are kept
@@ -64,6 +64,7 @@ fun BoxScope.FiltersPanel(p: FilterPanel, nav: Nav, slide: Modifier) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val here = nav.filters === p
     fun close() { if (nav.filters === p) { nav.filters = null; nav.closedSheet++ } }
+    p.own?.let { it(slide, ::close); return }
     val groups = p.groups()
     var open by remember(p) { mutableStateOf<Int?>(if (wide) 0 else null) }
     store.platform.BackHandler(here) { if (!wide && open != null) open = null else close() }
