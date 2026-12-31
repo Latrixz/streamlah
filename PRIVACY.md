@@ -151,6 +151,10 @@ Opening a shared link or code fetches the set from the Assistant and shows what 
 
 Opening such a link fetches the title from the Assistant; an extension it needs is installed only when you press **Install**.
 
+## The website
+
+Streamlah's website (streamlah.pages.dev, on Cloudflare) sets no cookies and asks nothing of any other service: its letters and pictures are its own. It counts, for each day, how many visits there were, how often each download button was pressed, and how often its film was opened and watched to the end, each with where the visit came from as one word (Discord, Google, direct…). Those totals are all that is kept: not your internet address, your device, the address you came from or anything that tells one visitor from another, and nobody is followed. If your browser asks not to be tracked (Global Privacy Control or Do Not Track), you aren't counted. Your browser remembers, until you close the tab, that you have seen its opening and that the visit was counted. As with any website, Cloudflare sees the address of who asks for the page. A download button there goes to Streamlah Assistant, which sends you on to the release's file.
+
 ## Children
 
 Streamlah isn't made for children under 13 and doesn't knowingly collect anything about them.
