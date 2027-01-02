@@ -85,7 +85,7 @@ interface MusicSource {
 }
 
 /** The sources there are: the built-in ones, the person's servers, and any added from a list. */
-class MusicSources(private val platform: Platform, private val servers: () -> List<MediaServer>, private val country: () -> String?, private val plugins: () -> List<MusicSource> = { emptyList() }) {
+class MusicSources(private val platform: Platform, private val servers: () -> List<MediaServer>, private val country: () -> String?, private val plugins: () -> List<MusicSource> = { emptyList() }, private val quality: () -> SoundQuality = { SoundQuality.Best }) {
     val audius = Audius(platform)
     val radio = RadioBrowser(platform, country)
     private val made = HashMap<String, Pair<String, Subsonic>>()
@@ -108,7 +108,7 @@ class MusicSources(private val platform: Platform, private val servers: () -> Li
     private suspend fun subsonic(s: MediaServer): Subsonic {
         val secret = platform.secret("server-${s.id}").orEmpty()
         made[s.id]?.takeIf { it.first == secret + s.hashCode() }?.let { return it.second }
-        return Subsonic(platform, s.name, s.address, s.user, secret, Subsonic.idOf(s)).also { made[s.id] = (secret + s.hashCode()) to it }
+        return Subsonic(platform, s.name, s.address, s.user, secret, Subsonic.idOf(s), quality).also { made[s.id] = (secret + s.hashCode()) to it }
     }
 }
 

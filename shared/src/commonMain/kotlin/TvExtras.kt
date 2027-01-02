@@ -61,7 +61,7 @@ fun rememberClock(): String {
     val life = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val now by produceState(clockText(platform.now()), life) {
         life.currentStateFlow.map { it.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) }.distinctUntilChanged().collectLatest { seen ->
-            while (seen) { value = clockText(platform.now()); delay(1_000L * (60 - (platform.now() / 1000 % 60)).coerceAtLeast(1)) }
+            while (seen) { platform.freshZone(); value = clockText(platform.now()); delay(1_000L * (60 - (platform.now() / 1000 % 60)).coerceAtLeast(1)) }
         }
     }
     return now

@@ -187,7 +187,7 @@ fun AddSourcesScreen(s: Screen.AddSources, nav: Nav) {
             if (most.isNotEmpty()) { over(tr("You play from these most")); gridItems(most, { it.source.id }, contentType = { "row" }) { OfferRow(it, place[it.source.id]) { turn(it) } }; over(tr("A to Z")) }
             gridItems(rest, { it.source.id }, contentType = { "row" }) { OfferRow(it, place[it.source.id]) { turn(it) } }
         } }
-        if (!wide) Box(Modifier.fillMaxWidth().background(Ink.base).padding(start = edge, end = edge, top = 10.dp, bottom = 20.dp)) { Button(tr("Done"), Icons.check, Look.Primary, Modifier.fillMaxWidth()) { nav.pop() } }
+        if (!wide) Box(Modifier.fillMaxWidth().groundHere().padding(start = edge, end = edge, top = 10.dp, bottom = 20.dp)) { Button(tr("Done"), Icons.check, Look.Primary, Modifier.fillMaxWidth()) { nav.pop() } }
     }
 }
 

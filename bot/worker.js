@@ -16,7 +16,11 @@
  * In Discord, /issues lists that channel's posts not tagged done (discord.js).
  * POST /party, from the app, announces a watch party in the server's watch party channel (party.js).
  * POST /title, from the app, keeps a title to send by link; GET /title/<code> is its page (title.js).
+ * GET /sound/<code> and GET /look/<code> are the pages of a sound or a player's look sent by link; all of it is in the code (tone.js).
+ * POST /playlist, from the app, keeps a copy of a playlist, sealed; GET /playlist/<code> and GET /fill are links' pages (playlist.js).
  * POST /pack, from the app, keeps a shared set of extensions under a code; GET /pack/<code> is its page (pack.js).
+ * POST /later keeps a picture and text to post at a time, on Telegram and Discord (later.js).
+ * On Mondays the website's numbers go to the owner's private chat, and /numbers there gives them (counts.js).
  * POST /website-report, from the app when its user presses Send report, posts a website that couldn't be read in #bug-reports (report.js).
  */
 import { REPO, PAGE, GUIDE, SHORT, esc, latest, latestTag, linkOf, tg, hookSecret, update } from "./telegram.js";
@@ -24,7 +28,11 @@ import { interaction, register } from "./discord.js";
 import { party, page } from "./party.js";
 import { make as makePack, show as showPack } from "./pack.js";
 import { make as makeTitle, show as showTitle, assetLinks } from "./title.js";
+import { make as makePlaylist, show as showPlaylist, fill } from "./playlist.js";
+import { show as showTone } from "./tone.js";
 import { report as websiteReport } from "./report.js";
+import { keep, due, waiting, forget } from "./later.js";
+import { weekly, asked } from "./counts.js";
 const CHAT = "@streamlah";
 const ICON = `https://raw.githubusercontent.com/${REPO}/main/brand/icon-1024.png`;
 
@@ -195,6 +203,8 @@ const allowed = (req, env) => env.ADMIN_TOKEN && req.headers.get("authorization"
 
 export default {
   async scheduled(_e, env, ctx) {
+    ctx.waitUntil(due(env, CHAT, Math.max(Date.now(), _e?.scheduledTime || 0)).then((r) => r && console.log("later", JSON.stringify(r))));
+    ctx.waitUntil(weekly(env).then((r) => r && console.log("numbers", JSON.stringify(r))).catch((e) => console.log("numbers", e?.message)));
     ctx.waitUntil(announce(env, { cron: true }).then((r) => console.log(JSON.stringify(r))));
     // /issues in Discord, set up by itself the first time (what happened is kept in KV "discordReady").
     if (!await env.STATE.get("discordReady")) ctx.waitUntil(register(env, `https://${SHORT}`).catch((e) => ({ ok: false, error: e.message })).then((r) => (r.ok || /already sends/.test(r.error || "")) ? env.STATE.put("discordReady", JSON.stringify({ ...r, at: new Date().toISOString() })) : console.log("discord", JSON.stringify(r))));
@@ -206,7 +216,9 @@ export default {
     if (url.pathname === "/telegram" && req.method === "POST") {
       if (req.headers.get("x-telegram-bot-api-secret-token") !== await hookSecret(env)) return new Response("no", { status: 403 });
       // Always 200: anything else makes Telegram send the same update again.
-      await update(env, await req.json().catch(() => ({}))).catch((e) => console.log("telegram", e?.message));
+      const u = await req.json().catch(() => ({}));
+      if (await asked(env, u.message).catch((e) => console.log("numbers", e?.message))) return new Response("ok");
+      await update(env, u).catch((e) => console.log("telegram", e?.message));
       return new Response("ok");
     }
     // Discord's commands (/issues), signed by Discord; and putting them there (once, after deploying).
@@ -215,12 +227,17 @@ export default {
     // A watch party announced in the Discord server's watch party channel, from the app (party.js).
     if (url.pathname === "/party" && req.method === "POST") { const r = await party(env, req); return json(r.body, r.status); }
     // A party's page, from a shared invite: opens the app in the party.
-    if (url.pathname.startsWith("/party/") && req.method === "GET") { const html = page(url.pathname.slice(7)); return html ? new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }) : new Response("No such party code", { status: 404 }); }
+    if (url.pathname.startsWith("/party/") && req.method === "GET") { const html = page(url.pathname.slice(7), url.searchParams.has("listen")); return html ? new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }) : new Response("No such party code", { status: 404 }); }
     // A shared set of extensions: kept from the app, and its page (or what the app reads of it, .json).
     if (url.pathname === "/pack" && req.method === "POST") { const r = await makePack(env, req); return json(r.body, r.status); }
     // A title sent by link: kept from the app, its page (or what the app reads of it, .json), and Android's leave to open it in the app.
     if (url.pathname === "/title" && req.method === "POST") { const r = await makeTitle(env, req); return json(r.body, r.status); }
     if (url.pathname.startsWith("/title/") && req.method === "GET") return showTitle(env, url.pathname.slice(7));
+    for (const kind of ["sound", "look"]) if (url.pathname.startsWith(`/${kind}/`) && req.method === "GET") return showTone(kind, url.pathname.slice(kind.length + 2));
+    // A copy of a playlist sent by link, and the invite to fill one together: what opens them is after the link's #, which never comes here.
+    if (url.pathname === "/playlist" && req.method === "POST") { const r = await makePlaylist(env, req); return json(r.body, r.status); }
+    if (url.pathname.startsWith("/playlist/") && req.method === "GET") return showPlaylist(env, url.pathname.slice(10));
+    if (/^\/fill\/?$/.test(url.pathname) && req.method === "GET") return fill();
     if (url.pathname === "/.well-known/assetlinks.json") return json(assetLinks());
     // A website that couldn't be read, reported from the app: a post of its own in #bug-reports (report.js).
     if (url.pathname === "/website-report" && req.method === "POST") { const r = await websiteReport(env, req); return json(r.body, r.status); }
@@ -281,6 +298,15 @@ export default {
       if (!ch || !m) return json({ error: "channel and message" }, 400);
       const r = await fetch(`https://discord.com/api/v10/channels/${ch}/pins/${m}`, { method: url.searchParams.get("unpin") === "1" ? "DELETE" : "PUT", headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}` } });
       return r.ok ? json({ ok: true, channel: ch, message: m }) : json({ error: r.status, why: await r.text() }, 502);
+    }
+    // A post for later (same token): POST /later?at=<ISO time>&channel=<Discord's id> with a form of text and file0, for Telegram's group too;
+    // GET /later says what waits and what came of the last one, DELETE /later calls it off.
+    if (url.pathname === "/later") {
+      if (!allowed(req, env)) return json({ error: "no" }, 403);
+      if (req.method === "DELETE") return json(await forget(env));
+      if (req.method !== "POST") return json(await waiting(env));
+      const r = await keep(env, url.searchParams.get("at"), url.searchParams.get("channel"), await req.formData());
+      return json(r.body, r.status);
     }
     // A post with pictures as the bot (same token): POST /post-files?channel=<id>[&title=<a forum post's title>] with a form of
     // text and files (file0, file1…, up to 10, Discord's). In a forum channel, title makes a new post (a thread) of it.

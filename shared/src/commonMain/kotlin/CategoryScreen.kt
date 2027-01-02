@@ -24,7 +24,7 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val c = s.category
     val edge = if (wide) 56.dp else 20.dp
-    val cardW = cardWidth(source = s.source.id); val grid = rememberAheadGrid()
+    val card = gridCard(s.source.id); val grid = rememberAheadGrid()
     val first = remember { FocusRequester() }
     val back = remember { FocusRequester() }
     var choosing by remember { mutableStateOf<CategoryFilter?>(null) }
@@ -66,7 +66,7 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
             }
             // As many across as fit (three at least on a phone), each widened to fill the row: no gap beside them.
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val across = Shapes.row(pager?.items.orEmpty()); val tall = cardTall(across)
-            val (cols, w) = filling(maxWidth - edge * 2, if (across) wideCard(cardW) else cardW, 14.dp, if (wide || across) 1 else 3)
+            val (cols, w) = filling(maxWidth - edge * 2, card, across, if (wide || across) 1 else 3, 1f)
             Margins(14.dp, 70.dp) { LazyVerticalGrid(
                 GridCells.Fixed(cols), Modifier.fillMaxSize().scrollBar(grid), grid, PaddingValues(edge, 10.dp, edge, 60.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -75,7 +75,7 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
                 items(items.size, key = { items[it].url }, contentType = { 0 }) { i ->
                     val t = items[i]
                     val m = if (s.opened == t.key) Modifier.focusRequester(back) else if (i == 0 && sort == null && c.filters.isEmpty()) Modifier.focusRequester(first) else Modifier
-                    PosterCard(t, w, m, tall = tall) { s.opened = t.key; nav.push(Screen.DetailsOf(t)) }
+                    PosterCard(t, w, m, tall = tall, whole = true, asks = false) { s.opened = t.key; nav.push(Screen.DetailsOf(t)) }
                 }
                 if (pager != null && pager.loading) items(if (items.isEmpty()) 14 else 7, contentType = { 1 }) { Bone(Modifier.size(w, w * tall), 10.dp) }
             } } }

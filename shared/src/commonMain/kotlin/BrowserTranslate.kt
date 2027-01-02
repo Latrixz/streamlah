@@ -99,7 +99,7 @@ internal fun TranslateOffer(from: String, to: String, always: Boolean, tv: Boole
             SmallKey(Icons.close, tr("Not now"), false) { does.away() }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(from, type.small.copy(color = Ink.ivory, fontWeight = FontWeight.Bold), Modifier.background(Color.White.copy(alpha = .08f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp), 1)
+            Txt(from, type.small.copy(color = Ink.ivory, fontWeight = FontWeight.Bold), Modifier.background(Ink.ivory.copy(alpha = .08f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp), 1)
             Txt("→", type.small, maxLines = 1)
             Row(Modifier.clip(RoundedCornerShape(12.dp)).pressable(12.dp, onClick = does.language).background(Ink.pandan.copy(alpha = .14f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp)
                 .semantics { contentDescription = tr("Translate pages into") }, Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
@@ -110,7 +110,7 @@ internal fun TranslateOffer(from: String, to: String, always: Boolean, tv: Boole
             Button(tr("Translate"), Icons.translate, Look.Primary, Modifier.weight(1f).focusRequester(first)) { does.translate() }
             Button(tr("Not now"), null, Look.Plain) { does.away() }
         }
-        if (more) Column(Modifier.fillMaxWidth().background(Color.White.copy(alpha = .05f), RoundedCornerShape(12.dp)).padding(4.dp)) {
+        if (more) Column(Modifier.fillMaxWidth().background(Ink.ivory.copy(alpha = .05f), RoundedCornerShape(12.dp)).padding(4.dp)) {
             OfferLine(if (always) Icons.check else Icons.translate, tr("Always translate {1}", from), always, does.always)
             OfferLine(Icons.close, tr("Never offer for {1}", from), false, does.neverLanguage)
             OfferLine(Icons.close, tr("Never offer on this site"), false, does.neverSite)
@@ -120,7 +120,7 @@ internal fun TranslateOffer(from: String, to: String, always: Boolean, tv: Boole
 
 @Composable
 private fun SmallKey(icon: androidx.compose.ui.graphics.vector.ImageVector, said: String, lit: Boolean, onClick: () -> Unit) =
-    Box(Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).pressable(16.dp, onClick = onClick).background(if (lit) Color.White.copy(alpha = .14f) else Color.White.copy(alpha = .06f), RoundedCornerShape(16.dp))
+    Box(Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).pressable(16.dp, onClick = onClick).background(if (lit) Ink.ivory.copy(alpha = .14f) else Ink.ivory.copy(alpha = .06f), RoundedCornerShape(16.dp))
         .semantics { contentDescription = said }, Alignment.Center) { Icon(icon, 15.dp) }
 
 @Composable

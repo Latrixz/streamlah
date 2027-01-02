@@ -316,7 +316,7 @@ fun PlanAllScreen(s: Screen.PlanAll, nav: Nav) {
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val (cols, w) = filling(maxWidth - edge * 2, if (tall) cardWidth() else if (store.platform.hasWindow && wide) 240.dp else if (wide) 200.dp else 150.dp, 14.dp, if (tall && !wide) 3 else 2)
+            val (cols, w) = if (tall) filling(maxWidth - edge * 2, gridCard(), false, if (wide) 2 else 3) else filling(maxWidth - edge * 2, if (store.platform.hasWindow && wide) 240.dp else if (wide) 200.dp else 150.dp, 14.dp, 2)
             val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
             val arr = rememberGridArranging(grid, cols, w, 14.dp, 20.dp, { all.map { it.key } }) { arrange?.invoke(it) }
             val moving = arr.moving

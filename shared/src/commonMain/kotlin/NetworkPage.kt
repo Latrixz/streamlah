@@ -141,7 +141,7 @@ internal fun ProxyCard(proxy: String, first: FocusRequester?, use: (String) -> S
             Toggle(open)
         }
         if (open) Box(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {
-            AddressLine(at, "127.0.0.1:10000", wrong, proxy.isNotEmpty(), ground = Ink.base, onClear = { at.edit { replace(0, length, "") } }) { apply() }
+            AddressLine(at, "127.0.0.1:10000", wrong, proxy.isNotEmpty(), ground = Ink.well, onClear = { at.edit { replace(0, length, "") } }) { apply() }
         }
     }
 }

@@ -35,7 +35,8 @@ internal class AndroidTube(private val activity: Activity, start: String, privat
         page.settings.mediaPlaybackRequiresUserGesture = false
         page.settings.allowFileAccess = false; page.settings.allowContentAccess = false; page.settings.setGeolocationEnabled(false)
         page.settings.setSupportMultipleWindows(true)
-        page.setBackgroundColor(android.graphics.Color.BLACK)
+        // Its place is black, not itself: a web view's ground fills what it is clipped to, also while it is moved aside.
+        page.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         // As tall as its place, said so: Compose lays a view that says nothing as one as tall as what it holds, whose page is told it has
         // no height; YouTube then gives its video none, and only its sound and controls were there (genome, Discord).
         page.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -73,6 +74,7 @@ internal class AndroidTube(private val activity: Activity, start: String, privat
     }
     @Composable override fun Page(modifier: Modifier) { AndroidView({ (page.parent as? ViewGroup)?.removeView(page); page }, modifier) }
     override fun go(url: String) = page.loadUrl(url, headers)
+    override suspend fun ask(script: String): String? = kotlinx.coroutines.withTimeoutOrNull(4_000) { kotlinx.coroutines.suspendCancellableCoroutine { go -> page.evaluateJavascript(script) { r -> if (go.isActive) go.resumeWith(Result.success(r?.trim('"'))) } } }
     override fun back() = small()
     override fun close() {
         onLink = null; small(); (activity as? LifecycleOwner)?.lifecycle?.removeObserver(away)

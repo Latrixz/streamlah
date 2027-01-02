@@ -2,6 +2,8 @@ package com.streamlah
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.animation.EnterTransition
@@ -254,7 +256,7 @@ private fun ZoomLine(z: Float, to: (Float) -> Unit, big: Boolean) {
     Row(Modifier.fillMaxWidth().height(38.dp).padding(start = 10.dp, end = 2.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Icon(Icons.zoom, 17.dp)
         Txt(tr("Zoom"), type.small.copy(color = Ink.ivory, fontWeight = FontWeight.Medium), Modifier.weight(1f), 1)
-        Row(Modifier.background(Color.White.copy(alpha = .06f), RoundedCornerShape(9.dp)).padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.background(Ink.ivory.copy(alpha = .06f), RoundedCornerShape(9.dp)).padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(30.dp, 28.dp).clip(RoundedCornerShape(7.dp)).pressable(7.dp, onClick = less).semantics { contentDescription = tr("Smaller") }, Alignment.Center) { Txt("−", type.label, maxLines = 1) }
             Box(Modifier.width(52.dp).clip(RoundedCornerShape(7.dp)).pressable(7.dp) { to(1f) }, Alignment.Center) { Txt(pct, type.small.copy(color = Ink.ivory), maxLines = 1) }
             Box(Modifier.size(30.dp, 28.dp).clip(RoundedCornerShape(7.dp)).pressable(7.dp, onClick = more).semantics { contentDescription = tr("Larger") }, Alignment.Center) { Txt("+", type.label, maxLines = 1) }
@@ -340,7 +342,7 @@ internal fun MoreSheet(w: MoreWhat, shown: Boolean, above: androidx.compose.ui.u
             Column(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, down.toInt()) }.then(if (floats) Modifier.padding(horizontal = 8.dp).padding(bottom = 2.dp) else Modifier)
                 .widthIn(max = 520.dp).fillMaxWidth()
                 .then(if (lifted > 0f) Modifier.height(with(density) { (rest + lifted).toDp() }) else Modifier.animateContentSize().onSizeChanged { rest = it.height })
-                .sheetGround(shape).border(1.dp, Color.White.copy(alpha = .14f), shape).nestedScroll(nested)
+                .sheetGround(shape).border(1.dp, Ink.ivory.copy(alpha = .14f), shape).nestedScroll(nested)
                 .pointerInput(Unit) {
                     val speed = androidx.compose.ui.input.pointer.util.VelocityTracker()
                     detectVerticalDragGestures(onDragStart = { speed.resetTracking() }, onDragEnd = { let(speed.calculateVelocity().y) }, onDragCancel = { let(0f) }) { c, d ->
@@ -348,7 +350,7 @@ internal fun MoreSheet(w: MoreWhat, shown: Boolean, above: androidx.compose.ui.u
                     }
                 }
                 .then(if (floats) Modifier else Modifier.navigationBarsPadding()).padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp).focusGroup(), Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.align(Alignment.CenterHorizontally).size(40.dp, 5.dp).background(Color.White.copy(alpha = .25f), RoundedCornerShape(3.dp)))
+                Box(Modifier.align(Alignment.CenterHorizontally).size(40.dp, 5.dp).background(Ink.ivory.copy(alpha = .25f), RoundedCornerShape(3.dp)))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Logo(w.icon ?: "https://${w.host}/favicon.ico", w.host, 32.dp)
                     Column(Modifier.weight(1f)) {
@@ -363,7 +365,7 @@ internal fun MoreSheet(w: MoreWhat, shown: Boolean, above: androidx.compose.ui.u
                     }
                     val q = remember { androidx.compose.foundation.text.input.TextFieldState() }
                     LanguageFind(q)
-                    Column(Modifier.fillMaxWidth().then(if (lifted > 0f) Modifier.weight(1f) else Modifier.heightIn(max = 400.dp)).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .05f)).verticalScroll(rememberScrollState())) {
+                    Column(Modifier.fillMaxWidth().then(if (lifted > 0f) Modifier.weight(1f) else Modifier.heightIn(max = 400.dp)).clip(RoundedCornerShape(16.dp)).background(Ink.ivory.copy(alpha = .05f)).verticalScroll(rememberScrollState())) {
                         LanguageLines(w, LanguageLook.Phone, q = q.text.toString()) { close() }
                     }
                     return@Column
@@ -374,7 +376,7 @@ internal fun MoreSheet(w: MoreWhat, shown: Boolean, above: androidx.compose.ui.u
                     w.find?.let { Tile(Icons.search, tr("Find"), false) { it(); close() } }
                     w.share?.let { Tile(Icons.share, tr("Share…"), false) { it(); close() } } ?: w.copy?.let { Tile(Icons.copy, tr("Copy"), false) { it(); close() } }
                 }
-                Column(Modifier.fillMaxWidth().then(if (lifted > 0f) Modifier.weight(1f, fill = false) else Modifier.heightIn(max = 380.dp)).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .05f)).verticalScroll(rememberScrollState())) {
+                Column(Modifier.fillMaxWidth().then(if (lifted > 0f) Modifier.weight(1f, fill = false) else Modifier.heightIn(max = 380.dp)).clip(RoundedCornerShape(16.dp)).background(Ink.ivory.copy(alpha = .05f)).verticalScroll(rememberScrollState())) {
                     val lines = listOfNotNull(
                         w.showMarks?.let { MoreItem(Icons.bookmark, tr("Bookmarks"), opens = true, does = it) },
                         MoreItem(Icons.translate, if (w.translated) tr("Show the original") else tr("Translate this page"), value = if (w.translated) null else w.translateTo, does = w.translate),
@@ -391,7 +393,7 @@ internal fun MoreSheet(w: MoreWhat, shown: Boolean, above: androidx.compose.ui.u
                         MoreItem(Icons.settings, tr("Browser settings"), opens = true, does = w.settings),
                     )
                     lines.forEachIndexed { i, l ->
-                        if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = .06f)))
+                        if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.ivory.copy(alpha = .06f)))
                         Row(Modifier.fillMaxWidth().height(50.dp).pressable(0.dp) { l.does(); close() }.padding(horizontal = 16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                             Icon(l.icon, 19.dp, if (l.lit) Ink.pandan else Ink.ivory)
                             Txt(l.label, type.body.copy(color = if (l.lit) Ink.pandan else Ink.ivory), Modifier.weight(1f), 1)
@@ -410,8 +412,8 @@ private fun RowScope.Tile(icon: ImageVector, label: String, on: Boolean, onClick
     val type = LocalType.current
     val shape = RoundedCornerShape(16.dp)
     Column(Modifier.weight(1f).heightIn(min = 72.dp).clip(shape).pressable(16.dp, onClick = onClick)
-        .background(if (on) Ink.pandan.copy(alpha = .14f) else Color.White.copy(alpha = .08f), shape)
-        .border(1.dp, if (on) Ink.pandan.copy(alpha = .35f) else Color.White.copy(alpha = .08f), shape).semantics { contentDescription = label },
+        .background(if (on) Ink.pandan.copy(alpha = .14f) else Ink.ivory.copy(alpha = .08f), shape)
+        .border(1.dp, if (on) Ink.pandan.copy(alpha = .35f) else Ink.ivory.copy(alpha = .08f), shape).semantics { contentDescription = label },
         Arrangement.Center, Alignment.CenterHorizontally) {
         Spacer(Modifier.height(8.dp))
         Icon(icon, 22.dp, if (on) Ink.pandan else Ink.ivory)
@@ -433,7 +435,7 @@ internal fun MorePanel(w: MoreWhat, shown: Boolean, close: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         if (shown) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .35f)).pointerInput(Unit) { detectTapGestures { close() } })
         AnimatedVisibility(shown, Modifier.align(Alignment.CenterEnd), enter = if (store.light) EnterTransition.None else slideInHorizontally { it }, exit = if (store.light) ExitTransition.None else slideOutHorizontally { it }) {
-            Column(Modifier.fillMaxHeight().width(420.dp).background(Ink.panel.copy(alpha = .97f)).border(1.dp, Color.White.copy(alpha = .14f))
+            Column(Modifier.fillMaxHeight().width(420.dp).then(if (Ink.glass) Modifier.panelled(androidx.compose.ui.graphics.RectangleShape) else Modifier.background(Ink.panel.copy(alpha = .97f)).border(1.dp, Ink.ivory.copy(alpha = .14f)))
                 .padding(horizontal = 24.dp, vertical = 32.dp).verticalScroll(rememberScrollState()).focusGroup(), Arrangement.spacedBy(6.dp)) {
                 Txt(w.title.ifBlank { w.host }, type.title, maxLines = 1)
                 Txt(w.host, type.body, Modifier.padding(bottom = 18.dp), 1)
@@ -474,7 +476,7 @@ private fun LanguageLines(w: MoreWhat, look: LanguageLook, first: FocusRequester
             LanguageLook.Computer -> DropLine(MoreItem(if (on) Icons.check else Icons.globe, name, note, lit = on, does = pick), m)
             LanguageLook.Tv -> PanelLine(MoreItem(if (on) Icons.check else Icons.globe, name, lit = on, value = note) {}, m, pick)
             LanguageLook.Phone -> {
-                if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = .06f)))
+                if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.ivory.copy(alpha = .06f)))
                 Row(Modifier.fillMaxWidth().height(50.dp).pressable(0.dp, onClick = pick).padding(horizontal = 16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                     Txt(name, type.body.copy(color = if (on) Ink.pandan else Ink.ivory), Modifier.weight(1f), 1)
                     note?.let { Txt(it, type.small, maxLines = 1) }
@@ -664,24 +666,28 @@ internal fun TabSheet(store: Store, t: OpenTab?, arrange: (OpenTab) -> Unit, clo
         }
         AnimatedVisibility(shown, Modifier.align(Alignment.BottomCenter), enter = if (store.light) EnterTransition.None else slideInVertically { it }, exit = if (store.light) ExitTransition.None else slideOutVertically { it }) {
             val x = was ?: return@AnimatedVisibility
-            var pulled by remember { mutableStateOf(0f) }
+            // Drawn down by its top, it follows the finger and slides shut or springs back, as the shared Drawer does.
+            val drop = remember { Animatable(0f) }; val scope = rememberCoroutineScope(); var tall by remember { mutableFloatStateOf(1f) }
             val host = hostIn(x.url)?.removePrefix("www.").orEmpty()
-            Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().sheetGround()
-                .border(1.dp, Color.White.copy(alpha = .14f), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-                .pointerInput(Unit) { detectVerticalDragGestures(onDragEnd = { if (pulled > 120f) close(); pulled = 0f }) { _, d -> pulled = (pulled + d).coerceAtLeast(0f) } }
+            Column(Modifier.widthIn(max = 520.dp).fillMaxWidth()
+                .onSizeChanged { tall = it.height.toFloat().coerceAtLeast(1f) }.graphicsLayer { translationY = drop.value }.sheetGround()
+                .border(1.dp, Ink.ivory.copy(alpha = .14f), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp).focusGroup(), Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.align(Alignment.CenterHorizontally).size(40.dp, 5.dp).background(Color.White.copy(alpha = .25f), RoundedCornerShape(3.dp)))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (x.fresh) Icon(Icons.search, 28.dp, Ink.pandan) else Logo("https://$host/favicon.ico", host, 32.dp)
-                    Column(Modifier.weight(1f)) {
-                        Txt(if (x.fresh) tr("New tab") else x.name.ifBlank { host }, type.label, maxLines = 1)
-                        if (host.isNotEmpty()) Txt(host, type.small, maxLines = 1)
+                // The handle and the head are the grab: a vertical drag there pulls the sheet down, not the list below.
+                Column(Modifier.fillMaxWidth().pullsDown(drop, scope, { tall }, close), Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.align(Alignment.CenterHorizontally).size(40.dp, 5.dp).background(Ink.ivory.copy(alpha = .25f), RoundedCornerShape(3.dp)))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (x.fresh) Icon(Icons.search, 28.dp, Ink.pandan) else Logo("https://$host/favicon.ico", host, 32.dp)
+                        Column(Modifier.weight(1f)) {
+                            Txt(if (x.fresh) tr("New tab") else x.name.ifBlank { host }, type.label, maxLines = 1)
+                            if (host.isNotEmpty()) Txt(host, type.small, maxLines = 1)
+                        }
                     }
                 }
-                Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .05f)).verticalScroll(rememberScrollState())) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(16.dp)).background(Ink.ivory.copy(alpha = .05f)).verticalScroll(rememberScrollState())) {
                     val lines = tabLines(store, x, false, false) { arrange(x) }.let { g -> g.getOrNull(1).orEmpty() + g.drop(2).flatten() }
                     lines.forEachIndexed { i, l ->
-                        if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = .06f)))
+                        if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.ivory.copy(alpha = .06f)))
                         Row(Modifier.fillMaxWidth().height(50.dp).pressable(0.dp) { l.does(); close() }.padding(horizontal = 16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                             Icon(l.icon, 19.dp, if (l.lit) Ink.pandan else Ink.ivory)
                             Txt(l.label, type.body.copy(color = if (l.lit) Ink.pandan else Ink.ivory), Modifier.weight(1f), 1)

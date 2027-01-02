@@ -1,0 +1,34 @@
+/* what only the real page has: the opening, the tilt, sizes between a phone and a wide screen, and what site.js steers */
+:root{--o:1}.js{--o:0}button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button:focus-visible{outline:3px solid currentColor;outline-offset:3px;border-radius:99px}
+.jump{position:fixed;left:16px;top:-80px;z-index:60;background:#0B0C0F;color:#C7F24A;padding:12px 20px;border-radius:99px;font-weight:600}.jump:focus{top:14px}
+.intro{display:none}.first .intro{display:block;position:fixed;inset:0;z-index:50;background:#0B0C0F;overflow:hidden;pointer-events:none;animation:gone .3s .85s both}@keyframes gone{to{opacity:0;visibility:hidden}}
+.im{position:absolute;left:50%;top:50%;width:200vmax;height:215vmax;margin:-107.5vmax 0 0 -100vmax;transform-origin:38% 36%;animation:zoomin .9s cubic-bezier(.7,0,.2,1) both}@keyframes zoomin{0%,18%{transform:translate(12%,14%) scale(.06)}to{transform:translate(12%,14%) scale(3.4)}}
+.first h1 span{animation-delay:.75s}.first h1 span+span{animation-delay:.87s}
+.tilt{position:absolute;inset:0;z-index:4;pointer-events:none;transform-origin:81% 60%;transform:perspective(1500px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .35s ease-out}
+.js .s:not(.on) *,.js .s:not(.on) :before,.js .s:not(.on):after{animation-play-state:paused!important}
+.rm .gl,.rm .dock,.k-ph .gl,.k-ph .dock,.fm .gl,.fm .dock{backdrop-filter:none;-webkit-backdrop-filter:none}
+/* the switch, steered */
+.js .sc{animation:none;visibility:hidden;transition:opacity .35s,visibility 0s .35s}.js .sc.cur{opacity:1;visibility:visible;transition:opacity .35s}.js .sc:not(.cur) *{animation:none}
+.js .ok,.js .ok small,.js .hopc{animation-delay:0s;animation-iteration-count:1;animation-fill-mode:both}
+.switch button{border-radius:99px}.js .switch button{animation:none;color:#C9C8C1;transition:color .3s}.js .switch .cur{color:#0B0C0F}.js .switch button:not(.cur):hover{color:#fff}
+.js .lightp{animation:none;transform:translateX(calc(var(--c,0)*100%));transition:transform .55s var(--ease)}
+.js .says p{animation:none;transition:opacity .3s}.js .says .cur{opacity:1}
+/* the page of manga, translated by the scroll */
+.js .tr{animation:none;clip-path:inset(0 0 calc(100% - var(--p,0)*100%))}.js .wand{animation:none;top:calc(var(--p,0)*100%);opacity:var(--w,0);transition:opacity .25s}
+.k-ph .dock{background:rgb(24 24 30/.88)}.fm .dock{background:color-mix(in srgb,var(--sf) 92%,transparent)}
+/* the picker: held where it was pressed */
+.js .held *,.js .held :before{animation-play-state:paused!important}.k-tb button:focus-visible{border-radius:18px;outline-offset:-3px;outline-color:#F5F1E8}
+/* rooms */
+figure{position:relative}.try{position:absolute;inset:0;border-radius:50px}.mqo:hover,.mqo:hover .mq,.mqo:focus-within,.mqo:focus-within .mq{animation-play-state:paused}.rooms{transition:background .5s,color .5s}.rooms h2{transition:color .5s}.rm{transition:transform .35s var(--ease)}figure:hover .rm{transform:translateY(-8px)}
+.av{height:auto}.pair>div{display:flex;flex-direction:column}.page,.now{flex:1 0 auto}
+.fl{position:relative;z-index:2}.lah{pointer-events:none}
+.fine.two{display:flex;flex-wrap:wrap;gap:10px 28px;margin-top:14px}.fine a{text-decoration:underline;text-underline-offset:4px}
+.gets a.mine{background:#0B0C0F;color:var(--sl-accent);padding-left:24px;padding-right:24px;border-radius:20px;border-color:transparent}.gets a.mine+a{border-color:transparent}
+.cinema{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;border:0;background:rgb(5 5 8/.94);color:#F5F1E8}.cinema[open]{display:grid;place-items:center}.cinema::backdrop{background:none}.cinema video{width:min(94%,calc(82vh*16/9));aspect-ratio:16/9;border-radius:18px;background:#101116;outline:0}.shut{position:absolute;right:20px;top:16px;border-radius:99px;background:#F5F1E8;color:#0B0C0F;font-weight:600;font-size:17px;padding:11px 20px}
+.lost{min-height:100vh;display:grid;place-content:center;justify-items:start;gap:28px;padding:var(--x);background:var(--sl-accent);color:#0B0C0F}.lost h1{font-size:clamp(64px,14vw,176px);padding:0}.lost p{font-size:22px}
+/* wider and narrower than the drawing (1440): the whole page grows or shrinks */
+@media(min-width:1700px){body{zoom:1.16}}@media(min-width:2000px){body{zoom:1.35}}@media(min-width:2500px){body{zoom:1.75}}
+@media(min-width:1001px) and (max-width:1400px){body{zoom:.9}}@media(min-width:1001px) and (max-width:1270px){body{zoom:.8}}@media(min-width:1001px) and (max-width:1130px){body{zoom:.71}}
+@media(min-width:560px) and (max-width:1000px){body{zoom:1.2}.tile{offset-path:path("M-90 700C120 800 260 560 420 640S720 860 940 700")}.ph.big{left:calc(50% - 40px)}.stage{aspect-ratio:16/11}.cta{margin-top:24px}.crowd{flex-wrap:nowrap}.seat{width:11%}.manga{height:1040px}.leaf{width:400px;height:554px}.also ul{grid-template-columns:1fr 1fr}.shelf{height:600px}.row1{flex-wrap:nowrap;gap:6px}.row1:before{display:none}.bk,.bk:nth-child(3n+2){width:11.6%;height:auto;aspect-ratio:2/3}.bk q{font-size:11px;padding:4px 7px}.tvs{width:440px}.tv{height:252px}.pals h2{font-size:58px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}:root,.js{--o:1}*,*:before,*:after{animation-play-state:paused!important;transition:none!important}.intro{display:none!important}.js .ok,.js .ok small,.js .hopc{animation-delay:-3s}.first h1 span{animation:none}}

@@ -10,20 +10,24 @@ import kotlin.math.abs
 
 /**
  * The songs of a catalogue ([MusicSource.catalogue]: Spotify's, Tidal's…, which lists songs and has no sound of its own),
- * found in the sources that play: the person's own songs and servers first, then YouTube Music, then the others. All are
- * asked at once and taken in that order, so a slow one is waited for only where those before it lack the song.
+ * found in the sources that play: the person's own songs and servers first, then YouTube Music, then the others; once the person has put
+ * their sources in an order ([order], by id), in that. All are asked at once and taken in turn, so a slow one is waited for only where those before it lack the song.
  */
-class SongFinder(private val sources: suspend () -> List<MusicSource>) {
+class SongFinder(private val order: () -> List<String> = { emptyList() }, private val sources: suspend () -> List<MusicSource>) {
     /** Where each was found, for as long as the app runs: played again, or downloaded, without being looked for again. */
     private val known = LinkedHashMap<String, Pair<String, Song>>()
     private val lock = Mutex()
+    /** The order [known] was found in: another one may find them elsewhere. */
+    private var by = emptyList<String>()
 
     suspend fun stream(t: Song): MusicStream = find(t) { s, x -> s.stream(x) }
     /** Downloaded from the source it is found in, where that one lets it be. */
     suspend fun keep(t: Song): MusicStream = find(t) { s, x -> if (x.keepable) s.keep(x) else null }
 
     private suspend fun find(t: Song, open: suspend (MusicSource, Song) -> MusicStream?): MusicStream {
-        val all = sources().filter { !it.catalogue && it.id != RadioBrowser.ID && it.id != t.source }.sortedBy { it.playsFirst }
+        val mine = order()
+        lock.withLock { if (by != mine) { known.clear(); by = mine } }
+        val all = sources().filter { !it.catalogue && it.id != RadioBrowser.ID && it.id != t.source }.sortedBy { turn(it, mine) }
         suspend fun opened(s: MusicSource, x: Song) = try { open(s, x) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
         lock.withLock { known[t.key] }?.let { (id, x) -> all.firstOrNull { it.id == id }?.let { opened(it, x) }?.let { return it } }
         val words = listOfNotNull(SongMatch.artists(t.artist).firstOrNull(), SongMatch.sought(t.title)).joinToString(" ")
@@ -46,7 +50,11 @@ class SongFinder(private val sources: suspend () -> List<MusicSource>) {
         } ?: throw SongNotFound(tr("None of your sources has this song. Add one that plays, such as YouTube Music"))
     }
 
-    private companion object { const val WAIT = 12_000L; const val KEPT = 400 }
+    companion object {
+        private const val WAIT = 12_000L; private const val KEPT = 400
+        /** Where [s] comes in [order]; one not put anywhere in it: the person's own songs and servers before all, any other after. */
+        fun turn(s: MusicSource, order: List<String>): Int = if (order.isEmpty()) s.playsFirst else order.indexOf(s.id).let { if (it >= 0) it else if (s.playsFirst == 0) -1 else order.size + s.playsFirst }
+    }
 }
 
 /** Whether a song of one source is that of another, by its name, its artists and its length. */
@@ -102,11 +110,69 @@ object SongMatch {
         if (far != null && far > LENGTH) return null
         val na = names(want.artist); val nb = names(got.artist)
         if (na.any { it in nb }) return far ?: 0
+        // Named in full by one: "Dato' Sri Siti Nurhaliza" as "Siti Nurhaliza". Two words at least ("Queen" isn't Queen Latifah), and as good as the same length.
+        if (artists(want.artist).any { a -> artists(got.artist).any { b -> within(words(a), words(b)) || within(words(b), words(a)) } }) return far?.takeIf { it <= 2_000 }
         // Its artist not said, or written in another script: only where the length is as good as the same.
         val unsure = na.isEmpty() || nb.isEmpty() || na.all(::latin) != nb.all(::latin)
         return far?.takeIf { unsure && it <= 2_000 }
     }
 
+    /** Said of a recording without making it another one. */
+    private val harmless = setOf("remaster", "remastered", "explicit", "official", "audio", "video", "music", "lyrics", "lyric", "hd", "hq", "4k", "original", "single", "album", "version", "mono", "stereo")
+    private val guests = Regex("(?i)[(\\[（【]\\s*(?:feat|ft|featuring|with)\\b[^)\\]）】]*[)\\]）】]")
+    /** What sets [x] apart from the plain song: not its guests, nor its name again in another script. */
+    private fun apartBy(x: Song): Set<String> {
+        val t = named(x).replace(guests, " "); val l = latin(title(t))
+        val again = around.findAll(t).map { it.value }.filter { b -> b.any { it.isLetter() } && latin(b) != l }.toList()
+        return said(again.fold(t) { a, b -> a.replace(b, " ") }).filter { it !in harmless && !(it.length == 4 && it.all { c -> c.isDigit() }) }.toSet()
+    }
+    /** What a song is filed under to find [same] ones: those that are have one in common. */
+    fun files(x: Song): Set<String> = named(x).let { n -> setOf(plain(title(n))) + brackets(n).map(::plain) }.filter { it.isNotEmpty() }.toSet()
+    /** Whether the two are shown as one: stricter than what plays in another's place ([apart]), as a song joined wrongly can't be found. Where it isn't sure, they aren't. */
+    fun same(a: Song, b: Song): Boolean = !a.live && !a.artist.isNullOrBlank() && !b.artist.isNullOrBlank() && apartBy(a) == apartBy(b) && apart(a, b) != null
+
+    /** How well [s] is what was typed: its name (and by whom) whole, its name's beginning, every word somewhere in it, some of them, none. Another recording than the plain one, not asked for, a step lower. */
+    fun fit(typed: String, s: Song): Int {
+        val q = words(typed); val whole = plain(typed); if (whole.isEmpty()) return 0
+        val n = named(s); val t = plain(n); val bare = plain(title(n)); val by = names(s.artist); val all = t + " " + by.joinToString(" ") + " " + plain(s.album.orEmpty())
+        val rest = if (bare.isNotEmpty() && whole.startsWith(bare)) whole.removePrefix(bare) else if (bare.isNotEmpty() && whole.endsWith(bare)) whole.removeSuffix(bare) else null
+        val found = q.count { plain(it) in all }; val makers = by.joinToString(" ")
+        val fit = when {
+            t == whole || bare == whole || whole in by || rest != null && (by.any { it.startsWith(rest) || rest.startsWith(it) } || rest.isNotEmpty() && q.all { plain(it) in bare || plain(it) in makers }) -> 10
+            t.startsWith(whole) -> 8
+            found == q.size -> if (q.all { plain(it) in t }) 6 else 5
+            found > 0 -> 2
+            else -> 0
+        }
+        return if (fit > 2 && said(n).any { it in versions && it !in q }) fit - 1 else fit
+    }
+    /** As [fit], for what has a name alone: an artist, album or playlist. */
+    fun fit(typed: String, name: String): Int = plain(typed).let { q -> val n = plain(name); if (q.isEmpty()) 0 else if (n == q) 10 else if (n.startsWith(q)) 8 else if (q in n) 6 else if (n.isNotEmpty() && n in q) 5 else if (words(typed).any { plain(it) in n }) 2 else 0 }
+    fun sameName(a: String, b: String): Boolean = plain(a).let { it.isNotEmpty() && it == plain(b) }
+    /** Whether the two lines under albums name one artist: "Nadia Rahman · 2019" and "Nadia Rahman". */
+    fun sameMaker(a: String?, b: String?): Boolean {
+        fun of(x: String?): Set<String> = x.orEmpty().split("·", "•").flatMap { names(it) }.filter { p -> p.any { it.isLetter() } && p !in kinds }.toSet()
+        val m = of(a)
+        return of(b).any { it in m }
+    }
+    private val kinds = setOf("album", "single", "ep", "compilation", "artist", "playlist")
+
+    private fun within(part: List<String>, whole: List<String>) = part.size >= 2 && whole.windowed(part.size).any { it == part }
+
+    /**
+     * [want] under a name in another script: "Sunny Day" by Jay Chou as 晴天 by 周杰倫. The names can't be compared, so only
+     * for the first thing a source answers with, where the length is as good as the same and nothing speaks against it.
+     */
+    fun otherScript(want: Song, first: Song): Boolean {
+        if (first.live || want.ms <= 0 || first.ms <= 0 || abs(want.ms - first.ms) > 1_500) return false
+        val a = title(named(want)); val b = title(named(first))
+        if (a.none { it.isLetter() } || b.none { it.isLetter() } || latin(a) == latin(b)) return false
+        if (said(named(want)).filter { it in versions }.toSet() != said(named(first)).filter { it in versions }.toSet()) return false
+        val na = names(want.artist); val nb = names(first.artist)
+        return na.isNotEmpty() && nb.isNotEmpty() && (na.any { it in nb } || na.all(::latin) != nb.all(::latin))
+    }
+
     /** Those of [found] that are [want], the nearest in length first (one that doesn't say its length after those as good as the same); as they came where equally near. */
     fun best(want: Song, found: List<Song>): List<Song> = found.mapNotNull { x -> apart(want, x)?.let { x to if (want.ms > 0 && x.ms <= 0) 5 else it / 1000 } }.sortedBy { it.second }.map { it.first }
+        .ifEmpty { listOfNotNull(found.firstOrNull()?.takeIf { otherScript(want, it) }) }
 }

@@ -83,6 +83,14 @@ private class MacVoice(private val say: String) : Voice {
         while (true) { val c = r.read(); if (c < 0) break; if (c == '\r'.code) seen() else frame.append(c.toChar()) }
         seen()
     }
+    // Four at once say twice as much as one (tried on an M1 Max, 2027-01-01): each is a process of its own.
+    override val recordsAtOnce = 4
+    // Its plain voices proper, not the ones from old Macs (Albert, Fred) nor Eloquence's (Eddy, Flo).
+    override suspend fun usual(language: String) = voicesFor(voices().filter { "com.apple.voice." in it.id }, language, java.util.Locale.getDefault().toLanguageTag()).firstOrNull()?.id
+    override suspend fun record(text: String, voice: String): ByteArray = withContext(Dispatchers.IO) {
+        val f = File.createTempFile("streamlah-said", ".aac")
+        try { runToEnd(listOf(say, "-v", voice, "--file-format=adts", "--data-format=aac", "-o", f.path, "-f", "-"), text); f.readBytes().also { if (!isAdts(it)) throw java.io.IOException("It gave no sound") } } finally { f.delete() }
+    }
     override fun stop() { now?.destroy() }
     // System Settings, Accessibility, Spoken Content: where its natural voices (Ava, Zoe, Evan…) are downloaded.
     override fun more() = listOf("x-apple.systempreferences:com.apple.Accessibility-Settings.extension?SpokenContent", "x-apple.systempreferences:com.apple.preference.universalaccess?SpokenContent")
@@ -150,6 +158,52 @@ private class WindowsVoice : Voice {
         } catch (e: CancellationException) { stop(); throw e }
     }
     override fun more() = runCatching { ProcessBuilder("cmd", "/c", "start", "", "ms-settings:speech").start(); true }.getOrDefault(false)
+    // Into a file (a WAV, 22 kHz) by a PowerShell of its own, kept open, so reading aloud isn't held up; then an MP3, as Windows' speech makes none.
+    override val recordsAtOnce = 1
+    override val ownRate get() = SPOKEN_RATE
+    private var recorder: Process? = null
+    private var recorded: java.io.BufferedReader? = null
+    private val writes = """
+        ${'$'}ErrorActionPreference = 'Stop'
+        Add-Type -AssemblyName System.Speech
+        ${'$'}s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+        ${'$'}f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(22050, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
+        ${'$'}in = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), (New-Object System.Text.UTF8Encoding(${'$'}false)))
+        while (${'$'}true) {
+          ${'$'}line = ${'$'}in.ReadLine(); if (${'$'}line -eq ${'$'}null) { break }
+          try {
+            ${'$'}o = ${'$'}line | ConvertFrom-Json
+            ${'$'}s.SelectVoice(${'$'}o.voice); ${'$'}s.SetOutputToWaveFile(${'$'}o.file, ${'$'}f); ${'$'}s.Speak(${'$'}o.text); ${'$'}s.SetOutputToNull()
+            [Console]::Out.WriteLine('done')
+          } catch { try { ${'$'}s.SetOutputToNull() } catch {}; [Console]::Out.WriteLine('failed') }
+          [Console]::Out.Flush()
+        }
+    """.trimIndent()
+    override suspend fun record(text: String, voice: String): ByteArray = withContext(Dispatchers.IO) {
+        val f = File.createTempFile("streamlah-said", ".wav")
+        try {
+            val p = recorder?.takeIf { it.isAlive } ?: ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", java.util.Base64.getEncoder().encodeToString(writes.toByteArray(Charsets.UTF_16LE)))
+                .redirectError(ProcessBuilder.Redirect.DISCARD).start().also { recorder = it; recorded = it.inputStream.bufferedReader(Charsets.UTF_8) }
+            val line = buildJsonObject { put("text", text.replace('\n', ' ')); put("voice", voice); put("file", f.path) }.toString()
+            p.outputStream.write((line + "\r\n").toByteArray(Charsets.UTF_8)); p.outputStream.flush()
+            val said = runInterruptible { recorded?.readLine() }
+            if (said != "done") throw java.io.IOException("It gave no sound")
+            val b = f.readBytes(); mp3Of(b, wavIn(b) ?: throw java.io.IOException("It gave no sound"))
+        } catch (e: Throwable) { recorder?.destroyForcibly(); recorder = null; recorded = null; throw e } finally { f.delete() }
+    }
     // Stopping mid-sentence: the shell goes, and the next sentence opens another.
     override fun stop() { shell?.destroy(); shell = null; answers = null }
+}
+
+/** A WAV's sound as an MP3 (LAME, in Java), 48 kbit as the online voices' are, so its pieces can follow each other in one file. */
+internal fun mp3Of(b: ByteArray, w: Wav): ByteArray {
+    val lame = de.sciss.jump3r.lowlevel.LameEncoder(javax.sound.sampled.AudioFormat(w.rate.toFloat(), 16, w.channels, true, false), 48,
+        if (w.channels == 1) de.sciss.jump3r.lowlevel.LameEncoder.CHANNEL_MODE_MONO else de.sciss.jump3r.lowlevel.LameEncoder.CHANNEL_MODE_JOINT_STEREO, de.sciss.jump3r.lowlevel.LameEncoder.QUALITY_MIDDLE, false)
+    try {
+        val out = java.io.ByteArrayOutputStream(w.size / 6); val into = ByteArray(maxOf(lame.mP3BufferSize, 16384)); val step = lame.pcmBufferSize.let { it - it % (2 * w.channels) }
+        var i = 0
+        while (i < w.size) { val n = minOf(step, w.size - i); val k = lame.encodeBuffer(b, w.at + i, n, into); out.write(into, 0, k); i += n }
+        out.write(into, 0, lame.encodeFinish(into))
+        return out.toByteArray()
+    } finally { lame.close() }
 }

@@ -64,7 +64,7 @@ fun TvHome(nav: Nav) {
     val rows = store.rows
     val watching = remember(store.saved.history, store.trackers.lists.all, store.trackers.lists.hidden, media, store.prefs.placed) { store.watchingIn(media, false) }
     // Live TV's row, as the other Home has it: in Movies & Dramas alone, never in a private space (the playlists are the profile's, outside it).
-    val liveHere = store.prefs.liveHome && media == Media.Films && store.space == null
+    val liveHere = Feature.Live.on && store.prefs.liveHome && media == Media.Films && store.space == null
     if (liveHere) LaunchedEffect(store.ready, store.saved.playlists.size) { if (store.ready) store.live.startRow() }
     val mine = rememberHomeShelf(nav, media, watching)
     // The one the remote is on, and what the top shows: that one once it has rested on it a moment. Another category begins with its own.
@@ -148,12 +148,15 @@ fun TvHome(nav: Nav) {
         val look = cardLook; val compact = store.prefs.compact
         val big = store.prefs.posterSizeOn(store.platform) / 100f * (if (compact) .9f else 1f); val gap = if (compact) 10.dp else 16.dp
         val cardW = 124.dp * big
+        // Keep watching's are its own size ([Prefs.watchSizeOn]), no bigger than the rows' unless that was chosen.
+        val watchBig = store.prefs.watchSizeOn(store.platform) / 100f * (if (compact) .9f else 1f)
+        val tallest = if (watching.isEmpty()) cardW * 1.5f else maxOf(cardW * 1.5f, if (store.prefs.cards(store.platform) == WatchCards.Posters || media == Media.Shorts) 186.dp * watchBig else 130.5f.dp * watchBig)
         // Live TV's name stands higher over its row than the others' ([LiveRow]).
         val above = if (live) 58.dp else 36.dp
         // The collections' names, over My list's cards.
         val names = if (mine?.collections.isNullOrEmpty()) 0.dp else 44.dp
         // The top gives way to bigger posters, so a row of them is seen whole under it; where too little of it would be left, it goes.
-        val heroH = if (!store.prefs.banner) 0.dp else minOf(maxHeight * (if (store.prefs.bannerSize == BannerSize.Low) .38f else .52f), maxHeight - cardW * 1.5f - maxOf(above, 36.dp + names) - if (look.names == Names.Below) 30.dp else 10.dp).takeIf { it >= 158.dp } ?: 0.dp
+        val heroH = if (!store.prefs.banner) 0.dp else minOf(maxHeight * (if (store.prefs.bannerSize == BannerSize.Low) .38f else .52f), maxHeight - tallest - maxOf(above, 36.dp + names) - if (look.names == Names.Below) 30.dp else 10.dp).takeIf { it >= 158.dp } ?: 0.dp
         val edge = 48.dp
         if (heroH > 0.dp) TvHero(shown, Modifier.fillMaxWidth().height(heroH).testTag("tvTop"))
         Column(Modifier.fillMaxSize()) {
@@ -197,7 +200,7 @@ fun TvHome(nav: Nav) {
                         } }
                         is HomeLine.Part -> if (line.part == HomePart.Live) item(key = " live", contentType = 3) { LiveRow(nav, edge, if (n == 0) first else null) { c -> lead = TvLead(c.title, c.title.poster, false, tr("Live TV"), emptyList(), channel = c) } }
                         else item(key = " watching", contentType = 1) {
-                            val cards = store.prefs.cards(store.platform); val tall = media == Media.Shorts || cards == WatchCards.Posters && !Shapes.row(watching.map { it.first.title })
+                            val cards = store.prefs.cards(store.platform); val tall = media == Media.Shorts || cards == WatchCards.Posters && !Shapes.row(watching.map { it.first.title }, asChosen = false)
                             val start = if (n == 0) first else watchStart
                             TvRow(keepName, edge, more = {
                                 // All of it on its own page: Right from the last card comes here, or Up from one under it; Down goes back to the cards.
@@ -206,7 +209,7 @@ fun TvHome(nav: Nav) {
                                 LazyRow(Modifier.focusRequester(cardsRow).focusRestorer(start).focusGroup(), along, contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(gap)) {
                                     items(watching.size, key = { watching[it].first.title.key }, contentType = { 0 }) { i ->
                                         val (p, from) = watching[i]
-                                        TvWatchCard(p, tall, cards == WatchCards.Backdrops, if (tall) cardW else 232.dp * big, look, (if (i == 0) Modifier.focusRequester(start) else Modifier).pressedOne(WATCHED + p.title.key).then(if (i == watching.lastIndex) Modifier.focusProperties { if (Lang.rtl) left = all else right = all } else Modifier), onFocus = { lead = watchLead(p, keepName) },
+                                        TvWatchCard(p, tall, cards == WatchCards.Backdrops, (if (tall) 124.dp else 232.dp) * watchBig, look, (if (i == 0) Modifier.focusRequester(start) else Modifier).pressedOne(WATCHED + p.title.key).then(if (i == watching.lastIndex) Modifier.focusProperties { if (Lang.rtl) left = all else right = all } else Modifier), onFocus = { lead = watchLead(p, keepName) },
                                             onLong = { back -> held[0] = back; nav.watchSheet(store, p, from, false) {} }) { nav.opened = WATCHED + p.title.key; nav.playWatched(store, p, from) }
                                     }
                                 }
@@ -326,7 +329,7 @@ private fun TvPosterCard(t: Title, w: Dp, /** Height over width. */ tall: Float,
     Column(Modifier.width(w)) {
         Box(Modifier.onPlaced { at[0] = it }.drawWithContent { if (lifter?.now?.token !== at) drawContent() }.focusRequester(back).then(modifier).then(if (look.nameTags || grey) Modifier.watched(over) else Modifier).pressable(look.corners + 2.dp, onFocus = onFocus, hoverRing = false,
             onLong = lifter?.let { l -> { at[0]?.takeIf { it.isAttached }?.let { c -> l.now = Lift(t, c.boundsInRoot(), { open() }, true, back, at) }; Unit } }, onClick = onClick).testTag("tvPoster")) {
-            Poster(t, w, w * tall, radius = look.corners, grey = if (grey) ({ !over.value }) else null)
+            WholePoster(t, w, w * tall, look.corners, if (grey) ({ !over.value }) else null, ask = false)
             val star = if (look.scores && !watched) shownStar(t.score) else null
             PosterTags(t, w, look, 0.dp, star != null, look.nameTags && over.value, low = look.names != Names.On)
             if (star != null) ScoreTag(star, Modifier.align(Alignment.TopEnd))

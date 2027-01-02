@@ -408,11 +408,11 @@ private fun SourceCard(s: Source, on: Boolean, modifier: Modifier, /** Not worki
         }
         // The one in use: a filled mark.
         if (on) Box(Modifier.size(22.dp).background(Ink.pandan, CircleShape), Alignment.Center) { Icon(Icons.check, 13.dp, Ink.on) }
-        if (settings != null) Box(Modifier.background(Ink.base, RoundedCornerShape(18.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 36, Ink.ivory, settings) }
+        if (settings != null) Box(Modifier.background(Ink.well, RoundedCornerShape(18.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 36, Ink.ivory, settings) }
         // Removed from here as when held.
-        if (trouble != null) Box(Modifier.background(Ink.base, RoundedCornerShape(18.dp))) { PlayerKey(Icons.bin, tr("Remove it"), 36, Ink.ivory, onLong) }
+        if (trouble != null) Box(Modifier.background(Ink.well, RoundedCornerShape(18.dp))) { PlayerKey(Icons.bin, tr("Remove it"), 36, Ink.ivory, onLong) }
         // Its place kept while it is hidden, so that the name doesn't move under the mouse.
-        if (more) Box(Modifier.graphicsLayer { alpha = if (shown) 1f else 0f }.background(Ink.base, RoundedCornerShape(18.dp))) { PlayerKey(Icons.dots, tr("More"), 36, Ink.ivory, onLong) }
+        if (more) Box(Modifier.graphicsLayer { alpha = if (shown) 1f else 0f }.background(Ink.well, RoundedCornerShape(18.dp))) { PlayerKey(Icons.dots, tr("More"), 36, Ink.ivory, onLong) }
     }
 }
 

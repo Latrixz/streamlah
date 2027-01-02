@@ -17,8 +17,21 @@ object Shared {
                 .memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(90L * 1024 * 1024).build() }
                 .diskCache { coil3.disk.DiskCache.Builder().directory("$caches/pictures".toPath()).maxSizeBytes(150L * 1024 * 1024).build() }.build()
         }
-        Store(IosPlatform(scope), scope).also { it.start() }
+        Store(IosPlatform(scope), scope).also { it.start(); hearScreen() }
     }
+    /**
+     * The iPhone locked: an open private space locks with it ([Store.screenLocked]). iOS says so to whoever listens (put away
+     * meanwhile, the app hears it as it is come back to), and, with a passcode, a few seconds later that the files are sealed.
+     */
+    @OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+    private fun hearScreen() {
+        platform.CoreFoundation.CFNotificationCenterAddObserver(platform.CoreFoundation.CFNotificationCenterGetDarwinNotifyCenter(), null,
+            kotlinx.cinterop.staticCFunction { _, _, _, _, _ -> Shared.screenLocked() },
+            platform.CoreFoundation.CFStringCreateWithCString(null, "com.apple.springboard.lockcomplete", platform.CoreFoundation.kCFStringEncodingUTF8), null,
+            platform.CoreFoundation.CFNotificationSuspensionBehaviorDeliverImmediately)
+        NSNotificationCenter.defaultCenter.addObserverForName(platform.UIKit.UIApplicationProtectedDataWillBecomeUnavailable, null, null) { _ -> screenLocked() }
+    }
+    private fun screenLocked() { scope.launch { store.screenLocked() } }
     fun controller(): UIViewController = KeyboardGone.watch().also { Opening.arm() }.let { ComposeUIViewController(configure = { enforceStrictPlistSanityCheck = false }) { App(store) } }
     /** The clock at the top tapped (main.swift): the list in sight to its top. */
     fun clockTapped() = ClockTap.tapped()
@@ -38,7 +51,7 @@ object Shared {
     fun lookForNew(done: () -> Unit) {
         IosNotes.refresh()
         looking = scope.launch {
-            try { withTimeoutOrNull(25_000) { while (!store.ready) delay(200); store.lookForNew() } }
+            try { withTimeoutOrNull(25_000) { while (!store.ready) delay(200); store.lookForNew(hurried = true) } }
             finally { store.platform.checkClosed(if (store.prefs.notifyNew) CLOSED_EVERY_HOURS else 0); done() }
         }
     }

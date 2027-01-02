@@ -3,6 +3,7 @@
 // (wrangler.old.toml): the same code and the same database. SkyStream Dev's apps are turned away (notApp).
 //
 // Friends (friends.js): each profile's own key, its handle, and an inbox of messages sealed for it.
+// Shared playlists (lists.js): songs friends put in one list, sealed on their devices.
 // Tips (support.js): Buy Me a Coffee's webhook, and how many tips each profile's key has, for its frames.
 //
 // A person's devices share a random sync code. The code is never stored: its
@@ -17,6 +18,7 @@
 import { introDb, forgetSends } from './skips.js';
 import { wrong, forgetWrong } from './wrong.js';
 import { friends, forgetFriends } from './friends.js';
+import { lists, forgetLists } from './lists.js';
 import { support } from './support.js';
 // The wires friends.js opens (Durable Objects, bound as WIRE in wrangler.toml).
 export { FriendWire } from './wire.js';
@@ -115,6 +117,9 @@ async function handle(request, env) {
 
   // Friends: handles, codes and an inbox of sealed messages for each profile's key (friends.js).
   if (path.startsWith('/v1/friends/')) return friends(request, env, path);
+
+  // Shared playlists: songs friends put in one list together, sealed on their devices (lists.js).
+  if (path.startsWith('/v1/lists/')) return lists(request, env, path);
 
   // Tips to the owner: Buy Me a Coffee's webhook, and each profile's tips, claimed by a code or an email (support.js).
   if (path.startsWith('/v1/support/')) return support(request, env, path);
@@ -319,6 +324,7 @@ async function cleanUp(env) {
   await forgetSends(env);
   await forgetWrong(env);
   await forgetFriends(env);
+  await forgetLists(env);
   return results.length;
 }
 

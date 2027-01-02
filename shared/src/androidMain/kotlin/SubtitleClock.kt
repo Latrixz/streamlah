@@ -134,9 +134,21 @@ internal class SubtitleClock(output: TextOutput, looper: android.os.Looper, priv
  */
 @OptIn(UnstableApi::class)
 internal class StackedLines(private val output: TextOutput) : TextOutput {
-    override fun onCues(cueGroup: CueGroup) = output.onCues(CueGroup(stackedLines(cueGroup.cues), cueGroup.presentationTimeUs))
+    override fun onCues(cueGroup: CueGroup) = output.onCues(CueGroup(stackedLines(bareLines(cueGroup.cues)), cueGroup.presentationTimeUs))
     @Deprecated("Media3's own") @Suppress("DEPRECATION")
-    override fun onCues(cues: List<Cue>) = output.onCues(stackedLines(cues))
+    override fun onCues(cues: List<Cue>) = output.onCues(stackedLines(bareLines(cues)))
+}
+
+/** What is heard and who speaks left out of the lines ([SubtitleLook.noSounds]), from the next line on when it is changed. */
+@Volatile internal var soundsHidden = false
+
+/** [cues] without them, their looks kept; a line that was nothing else isn't shown. */
+@OptIn(UnstableApi::class)
+internal fun bareLines(cues: List<Cue>): List<Cue> = if (!soundsHidden) cues else cues.mapNotNull { c ->
+    val parts = c.text?.let { soundParts(it.toString()) }.orEmpty()
+    if (parts.isEmpty()) return@mapNotNull c
+    val left = SpannableStringBuilder(c.text).apply { parts.asReversed().forEach { delete(it.first, it.last + 1) } }
+    if (left.isBlank()) null else c.buildUpon().setText(left).build()
 }
 
 /** A line at the bottom: one with no place of its own, numbered up from the bottom, or SSA's bottom middle; its row, -1 the lowest. */

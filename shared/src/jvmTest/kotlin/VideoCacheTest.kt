@@ -12,6 +12,9 @@ class VideoCacheTest {
         override val there get() = kept.isNotEmpty()
         override fun owners() = kept.toMap()
         override fun drop(owners: Set<String>) { owners.forEach(kept::remove) }
+        /** What [drop] of a part was asked. */
+        val parts: MutableList<Pair<String, Long>> = java.util.concurrent.CopyOnWriteArrayList()
+        override fun drop(owner: String, before: Long) { parts += owner to before }
         override fun used() = kept.size * 1000L
         override fun most(bytes: Long) { limit = bytes }
         override fun free() = left
@@ -40,6 +43,34 @@ class VideoCacheTest {
         c.open("e2"); disk.kept["e2"] = clock; c.letGo("e1", true)
         until("the one before is gone") { "e1" !in disk.kept }; assertTrue("e2" in disk.kept)
     }
+    /** Another stream of the episode plays: what was kept of the one before goes, and not before it does. */
+    @Test fun anotherStreamDeletesTheOneBefore() = run {
+        var t = clock; val c = VideoCache(disk, scope, Dispatchers.IO.limitedParallelism(1), { t }, 20).started()
+        fun to(url: String) { c.open("a", url); if (t > clock) c.letGo("a", false); t += 1000 }
+        to("http://a/1"); c.shown("a"); c.shown("a")
+        // One that doesn't play: back to the first, nothing gone.
+        to("http://a/2"); to("http://a/1"); c.shown("a"); delay(50); assertEquals(emptyList(), disk.parts.toList())
+        val at = t; to("http://a/3"); delay(50); assertEquals(emptyList(), disk.parts.toList(), "not until it plays")
+        c.shown("a"); until("what was used before it was opened") { disk.parts.toList() == listOf("a" to at) }
+        c.shown("a"); delay(50); assertEquals(1, disk.parts.size, "once")
+    }
+    /** An episode left for another of its title goes, wherever it was left; gone back into, it stays. */
+    @Test fun anotherEpisodeDeletesTheOneBefore() = run {
+        fun dir() = java.io.File.createTempFile("video", "").let { it.delete(); it.mkdirs(); it }
+        val real = DesktopPlatform(dir(), dir(), scope); val c = cache().started()
+        val s = Store(object : Platform by real { override val videoCache get() = c }, scope)
+        val t = Title("T", "/t", "S", type = "TvSeries"); val (e1, e2) = listOf(1, 2).map { Episode("E$it", 1, it, "/e$it", null, null, null) }
+        val (o1, o2) = listOf(videoOwner(t, "/e1"), videoOwner(t, "/e2"))
+        for (history in listOf(true, false)) {
+            s.setPrefs { it.copy(history = history) }
+            c.open(o1); disk.kept[o1] = clock; disk.kept["other"] = clock; s.opened(t, e1); c.letGo(o1, false); delay(150); assertTrue(o1 in disk.kept, "half watched, it can be gone on with")
+            c.open(o2); disk.kept[o2] = clock; s.opened(t, e2); until("the first is gone, history $history") { o1 !in disk.kept }
+            assertTrue(o2 in disk.kept && "other" in disk.kept); c.letGo(o2, false); delay(150); assertTrue(o2 in disk.kept)
+            // The first waits in a player of its own (a swipe away), and is gone back into: unfinished again.
+            c.open(o1); disk.kept[o1] = clock; s.opened(t, e1); until("the second") { o2 !in disk.kept }
+            c.open(o2); s.opened(t, e2); s.opened(t, e1); c.letGo(o1, false); delay(150); assertTrue(o1 in disk.kept); c.letGo(o2, false)
+        }
+    }
     @Test fun endedGoesAtOnce() = run {
         val c = cache().started(); c.open("a"); disk.kept["a"] = clock
         c.ended("a"); until("it is gone though its player is still there") { "a" !in disk.kept }
@@ -59,6 +90,16 @@ class VideoCacheTest {
     @Test fun unfinishedStaysThreeDays() = run {
         val c = cache().started(); c.open("a"); disk.kept["a"] = clock; c.letGo("a", false); delay(200); assertTrue("a" in disk.kept)
         disk.kept["old"] = clock - VIDEO_KEPT_MS - 1; c.open("a"); until("the old one is gone") { "old" !in disk.kept }; assertTrue("a" in disk.kept)
+    }
+    /** As long as the link it last played with, and never under three days. */
+    @Test fun unfinishedStaysAsItsLink() = run {
+        val day = 24 * 3_600_000L
+        for ((hours, days) in listOf(6 to 3, 24 to 3, 72 to 3, 168 to 7)) assertEquals(days * day, Prefs(reuseHours = hours).videoKeptMs())
+        assertEquals(3 * day, Prefs(reuseLinks = false, reuseHours = 168).videoKeptMs())
+        disk.kept["five"] = clock - 5 * day; disk.kept["eight"] = clock - 8 * day
+        val c = cache(); c.limit(500_000_000, 7 * day); until("past seven days") { "eight" !in disk.kept && c.on }; assertTrue("five" in disk.kept)
+        // Changed back to less: what is past it goes, the size the same.
+        c.limit(500_000_000, 3 * day); until("past three") { "five" !in disk.kept }
     }
     @Test fun markedByHand() = run {
         val c = cache().started(); disk.kept["a"] = clock; disk.kept["b"] = clock; disk.kept["c"] = clock; c.finish(listOf("a", "b"))

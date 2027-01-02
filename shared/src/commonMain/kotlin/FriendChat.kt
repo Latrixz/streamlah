@@ -68,7 +68,7 @@ fun ChatPage(nav: Nav, key: String) {
                     Box { FriendFace(c, 44.dp); if (p != null) HereDot(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp)) }
                     Column(Modifier.weight(1f)) {
                         Txt(c.label, type.row, maxLines = 1)
-                        Txt(if (typing) tr("Writing…") else p?.watching?.let { tr("Watching {1}", it) } ?: if (p != null) tr("Online now") else c.handle?.let { "@$it" } ?: "", type.small.copy(color = if (typing || p != null) HERE else Ink.mute), maxLines = 1)
+                        Txt(if (typing) tr("Writing…") else p?.watching?.let { tr("Watching {1}", it) } ?: if (p != null) tr("Online now") else c.handle?.let { "@$it" } ?: "", type.small.copy(color = if (typing || p != null) Ink.said(HERE) else Ink.mute), maxLines = 1)
                     }
                 }
                 // A watch party for later, with them.
@@ -189,7 +189,7 @@ fun PlanCard(nav: Nav, p: Plan, modifier: Modifier = Modifier, /** In a row of t
         if (even) Spacer(Modifier.weight(1f))
         if (!p.off) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
             // The host's: how long until it, or Start once it is near; calling it off beside, in the same bar as a guest's answers.
-            if (p.hosting) Row(Modifier.fillMaxWidth().background(Ink.base, RoundedCornerShape(20.dp)).padding(3.dp), Arrangement.spacedBy(3.dp)) {
+            if (p.hosting) Row(Modifier.fillMaxWidth().background(Ink.well, RoundedCornerShape(20.dp)).padding(3.dp), Arrangement.spacedBy(3.dp)) {
                 val bold = type.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                 if (now > p.at - 15 * 60_000) Row(Modifier.weight(1f).pressable(17.dp) { scope.launch { friends.startPlan(p)?.let { store.notice = it } } }.background(Ink.pandan, RoundedCornerShape(17.dp)).height(34.dp), Arrangement.Center, Alignment.CenterVertically) {
                     Icon(Icons.play, 13.dp, Ink.base); Spacer(Modifier.width(6.dp)); Txt(tr("Start"), bold.copy(color = Ink.base), maxLines = 1) }
@@ -199,7 +199,7 @@ fun PlanCard(nav: Nav, p: Plan, modifier: Modifier = Modifier, /** In a row of t
                     Txt(if (mins < 60) tr("Starts in {1} min", mins) else tr("Starts in {1} h", (mins + 30) / 60), bold.copy(color = Ink.mute), maxLines = 1) }
                 Box(Modifier.weight(1f).pressable(17.dp) { nav.sheet = Sheet(tr("Call off {1}?", p.title.name), tr("Those asked are told."), listOf(tr("Keep") to {}, tr("Call off") to { scope.launch { friends.callOff(p) }; Unit })) }
                     .background(Ink.raised, RoundedCornerShape(17.dp)).height(34.dp), Alignment.Center) { Txt(tr("Call off"), bold.copy(color = Ink.chili), maxLines = 1) }
-            } else Row(Modifier.fillMaxWidth().background(Ink.base, RoundedCornerShape(20.dp)).padding(3.dp), Arrangement.spacedBy(3.dp)) {
+            } else Row(Modifier.fillMaxWidth().background(Ink.well, RoundedCornerShape(20.dp)).padding(3.dp), Arrangement.spacedBy(3.dp)) {
                 for ((a, w) in listOf(Rsvp.Going to tr("Going"), Rsvp.Maybe to tr("Maybe"), Rsvp.No to tr("Can't"))) { val on = p.mine == a
                     Box(Modifier.weight(1f).pressable(17.dp) { scope.launch { friends.answer(p, a)?.let { store.notice = it } } }.background(if (on) Ink.pandan else Ink.base, RoundedCornerShape(17.dp)).height(34.dp), Alignment.Center) {
                         Txt(w, type.small.copy(color = if (on) Ink.base else Ink.ivory, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1) }
@@ -246,7 +246,7 @@ private fun SentLook(got: Prefs, from: String) {
             ThemeSwatch(own, got.glassy, 44.dp)
             Column(Modifier.weight(1f)) {
                 Txt(tr("A theme from {1}", from), type.label, maxLines = 2)
-                Txt(listOfNotNull(tr("A theme"), if (got.glassy) tr("Glass effect") else null, if (got.letters != AppLetters.Own) got.letters.label else null).joinToString(" · "), type.small, maxLines = 2)
+                Txt(listOfNotNull(tr("A theme"), if (got.glassy) tr("Liquid glass") else null, if (got.letters != AppLetters.Own) got.letters.label else null).joinToString(" · "), type.small, maxLines = 2)
             }
         }
         val named = own.copy(name = tr("From {1}", from).take(24))

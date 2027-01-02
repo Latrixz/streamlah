@@ -343,7 +343,7 @@ private fun MoveDone(m: MoveMany, nav: Nav) {
     if (store.platform.keys) LaunchedEffect(moved) { first.take() }
     val by = remember(moved) { moved.plans.groupingBy { it.to.source }.eachCount().entries.sortedByDescending { it.value } }
     MovePage(tr("{1} moved", counted(moved.size, "title")), tr("What you read and watched goes along"), nav, keys = {
-        Button(tr("Open the Library"), Icons.library, Look.Primary, Modifier.focusRequester(first)) { store.moveMany = null; nav.downloadsPart = false; nav.stack.clear(); nav.tab = Tab.Library }
+        Button(tr("Open the Library"), Icons.library, Look.Primary, Modifier.focusRequester(first)) { store.moveMany = null; nav.downloadsPart = false; nav.toLibrary() }
         if (store.moved === moved) Button(tr("Undo all")) { m.undo() }
     }) {
         items(by.size, key = { by[it].key }) { i -> val s = store.source(by[i].key)

@@ -137,9 +137,9 @@ fun UpdatePill(store: Store, modifier: Modifier) {
         else -> tr("The update didn't finish")
     }
     // Swiped away, it hides while the update goes on (as the card does); a failure or Install brings it back.
-    Row(modifier.swipeAway(u.step) { if (u.busy) u.away = true else u.hide() }.pressable(24.dp) { u.open = true }.background(Color(0xF21E2027), RoundedCornerShape(24.dp)).border(1.dp, Color.White.copy(alpha = .14f), RoundedCornerShape(24.dp))
+    Row(modifier.swipeAway(u.step) { if (u.busy) u.away = true else u.hide() }.pressable(24.dp) { u.open = true }.smokeGlass(RoundedCornerShape(24.dp), Color(0xF21E2027), CARD_VEIL, Color.White.copy(alpha = .14f))
         .padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        val ring = if (failed) Ink.chili else Ink.pandan
+        val ring = if (failed) Ink.chili else Ink.glow
         val spin by rememberLoop(0f, 360f, 1200)
         val part = u.part
         Canvas(Modifier.size(28.dp)) {
@@ -182,7 +182,7 @@ fun UpdateBanner(store: Store, nav: Nav, modifier: Modifier) {
     // Put away while it had the focus: the page has it back.
     fun away() { nav.closedSheet++ }
     fun gone() { when (u.step) { UpdateStep.Idle -> u.offered = null; UpdateStep.Down, UpdateStep.Ready -> u.away = true; else -> u.hide() }; away() }
-    Column(modifier.widthIn(max = 560.dp).fillMaxWidth().swipeAway(r.version to u.step, up = true) { gone() }.shadow(16.dp, shape).background(Ink.panel, shape).border(1.dp, Ink.line, shape).clip(shape)) {
+    Column(modifier.widthIn(max = 560.dp).fillMaxWidth().swipeAway(r.version to u.step, up = true) { gone() }.floating(shape, 16.dp).clip(shape)) {
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             // Its mark: how far, in a ring, as the pill has it; the arrow down while it waits to be taken.
             Box(Modifier.size(40.dp).background((if (failed) Ink.chili else Ink.pandan).copy(alpha = .16f), RoundedCornerShape(20.dp)), Alignment.Center) {
@@ -292,7 +292,7 @@ fun FasterBanner(store: Store, nav: Nav, modifier: Modifier) {
     // Asked and left: back on the button, once the page beneath has done with the focus.
     var asked by remember { mutableStateOf(false) }
     if (store.platform.keys) LaunchedEffect(nav.closedSheet) { if (asked) { asked = false; kotlinx.coroutines.delay(60); doIt.take() } }
-    Row(modifier.widthIn(max = 640.dp).fillMaxWidth().shadow(16.dp, shape).background(Ink.panel, shape).border(1.dp, Ink.line, shape).clip(shape)
+    Row(modifier.widthIn(max = 640.dp).fillMaxWidth().floating(shape, 16.dp).clip(shape)
         .padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Box(Modifier.size(40.dp).background(Ink.pandan.copy(alpha = .16f), RoundedCornerShape(20.dp)), Alignment.Center) { Icon(Icons.sparkle, 20.dp, Ink.pandan) }
         Column(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 2.dp)) {

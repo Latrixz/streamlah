@@ -1,6 +1,8 @@
 package com.streamlah
 
 import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 
 /**
@@ -14,8 +16,8 @@ import kotlinx.coroutines.flow.first
  * be on) and the person hasn't chosen ([settled]).
  */
 @Composable
-internal fun LateSubtitles(player: Player, given: Handed, subs: List<Subtitle>, link: Stream?, settled: () -> Boolean, want: String, title: Title, data: String, reopen: () -> Unit) {
-    val store = LocalStore.current
+internal fun LateSubtitles(player: Player, given: Handed, subs: List<Subtitle>, link: Stream?, settled: () -> Boolean, wants: WantedSubtitle, title: Title, data: String, reopen: () -> Unit) {
+    val store = LocalStore.current; val want = wants.name
     LaunchedEffect(given.opens, subs, link?.url) {
         if (link == null) return@LaunchedEffect
         val new = subs.filter { it.url !in given.urls }
@@ -28,7 +30,8 @@ internal fun LateSubtitles(player: Player, given: Handed, subs: List<Subtitle>, 
         val lang = languageOf(want) ?: want
         val wanted = !settled() && want.isNotEmpty() && choose(player.subtitleTracks, want, or = false) == null && fresh.any { saysLanguage(it.lang, lang) }
         val named = languagesOf.keys.none { it.equals(want, true) }
-        if (!fresh.all { player.addSubtitle(it, on = named && it.lang.equals(want, true)) } && wanted) reopen()
+        // Nor opened again for a whole one where the sound needs none ([onlyForced]).
+        if (!fresh.all { player.addSubtitle(it, on = named && it.lang.equals(want, true)) } && wanted && !onlyForced(store.prefs, wants, player, link.name)) reopen()
     }
 }
 
@@ -36,16 +39,18 @@ internal fun LateSubtitles(player: Player, given: Handed, subs: List<Subtitle>, 
  * Puts on the subtitle this person wants, as the video opens. A player may tell of them a few at a time (those in the stream first, the
  * files beside it after): the first told of was put on, and the one in the person's language, a moment later, never was (the owner's
  * sister, on a TV). So one that doesn't say its language stands in only until the wanted one comes, or the person picks ([settled]).
+ * With forced subtitles on ([SubtitleLook.forced]) it goes by the sound playing, of the stream called [stream], and again as that changes.
  */
 @Composable
-internal fun PicksSubtitle(player: Player, settled: () -> Boolean, settle: () -> Unit, want: () -> String) {
+internal fun PicksSubtitle(player: Player, settled: () -> Boolean, settle: () -> Unit, stream: () -> String, want: () -> WantedSubtitle) {
     val store = LocalStore.current
-    LaunchedEffect(player) {
+    LaunchedEffect(player, store.prefs.subtitles.forced) {
+        if (store.prefs.subtitles.forced && !want().picked) { picksBySound(player, store, settled, stream, want); return@LaunchedEffect }
         var first = true; var none = true
         snapshotFlow { player.subtitleTracks.map { it.id to it.label } to settled() }.collect { (told, done) ->
             if (told.isEmpty()) { first = true; return@collect }
             if (done) return@collect
-            val (t, right) = chooseSubtitle(player.subtitleTracks, want(), store.prefs.subtitleLang)
+            val (t, right) = chooseSubtitle(player.subtitleTracks, want().name, store.prefs.subtitleLang)
             if (right) settle()
             // None yet, all being in other languages: one that may be theirs is put on as it comes.
             if (first || right || (none && t != null)) player.selectSubtitle(t?.id)
@@ -54,14 +59,32 @@ internal fun PicksSubtitle(player: Player, settled: () -> Boolean, settle: () ->
     }
 }
 
+/** [PicksSubtitle] with forced subtitles on: never settled but by the person, as the sound may change. */
+private suspend fun picksBySound(player: Player, store: Store, settled: () -> Boolean, stream: () -> String, want: () -> WantedSubtitle) {
+    var last: Pair<String, String>? = null; var begun = false
+    snapshotFlow { Triple(player.subtitleTracks.map { it.id to it.label }, player.audioTracks.map { Triple(it.id, it.label, it.on) }, settled()) to (player.deadSubtitles to stream()) }.collectLatest { (told, _) ->
+        if (told.first.isEmpty()) { last = null; begun = false; return@collectLatest }
+        if (told.third) return@collectLatest
+        val p = store.prefs; val wants = want()
+        // The sound they want is there and about to be put on: a moment, or a whole subtitle would flash by first.
+        if (!begun && player.audioTracks.none { it.on } || !begun && soundKnown(player.audioTracks, stream(), knownSounds(p)) != true && chooseSound(player.audioTracks, soundsOf(p)) != null) delay(1_000)
+        val tracks = player.subtitleTracks.filter { it.id !in player.deadSubtitles }
+        val t = if (onlyForced(p, wants, player, stream())) forcedSubtitle(tracks, p.subtitleLang) else chooseSubtitle(tracks, wants.name, p.subtitleLang).first
+        val now = t?.let { it.id to it.label }
+        if (!begun || now != last) player.selectSubtitle(t?.id)
+        begun = true; last = now
+    }
+}
+
 /**
  * The subtitle a video begins with: the one picked for its title ([Progress.subtitle]; the owner: gone on with, it has what was set for it, in
  * the person's language or not), else the last picked since the app opened (in another title, only off or one in a language they read), else one translated for this episode before ([kept]), else as set.
  */
-internal fun wantedSubtitle(store: Store, nav: Nav, t: Title, kept: List<Subtitle>): String =
+internal fun wantedSubtitle(store: Store, nav: Nav, t: Title, kept: List<Subtitle>): WantedSubtitle =
     // Its place is kept every few seconds: not a reason to compose the player again.
-    androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { store.progress(t)?.subtitle }
-        ?: nav.subtitleHere?.takeIf { it.first == t.key }?.second ?: nav.subtitle ?: kept.firstOrNull()?.lang ?: if (store.prefs.showSubtitles) store.prefs.subtitleLang else ""
+    (androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { store.progress(t)?.subtitle }
+        ?: nav.subtitleHere?.takeIf { it.first == t.key }?.second ?: nav.subtitle ?: kept.firstOrNull()?.lang)?.let { WantedSubtitle(it, true) }
+        ?: WantedSubtitle(if (store.prefs.showSubtitles) store.prefs.subtitleLang else "", false)
 
 /**
  * Picked by the person ("" is off): for this title from now on, and for others until the app closes where it is off or in a language they

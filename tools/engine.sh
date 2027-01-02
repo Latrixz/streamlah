@@ -1,7 +1,7 @@
 #!/bin/sh
 # The CloudStream engine of Mac, Windows, Linux and iPhone (engine-desktop/engine, a Gradle build of its own) into
 # engine-desktop/lib: its jar, the filled Android stand-ins and every library it runs with. EngineLoader.kt starts them
-# on computers, tools/iphone.sh copies them for iPhone. lib/compose (engine-compose's intoEngine), lib/manga and
+# on computers, tools/iphone.sh copies them for iPhone. lib/compose and lib/compose-light (engine-compose's and engine-compose-light's intoEngine), lib/manga and
 # manga-entry.jar (engine-manga-jvm's intoEngine) are left as they are.
 # Needs JDK 17 or later, and Android's android.jar for API 36 (ANDROID_HOME, or ~/Library/Android/sdk): framework-gen reads it.
 set -e

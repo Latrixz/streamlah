@@ -388,7 +388,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun clockOff(url: String) = withContext(Dispatchers.IO) {
         runCatching { orMirror(url, mirror) { u -> http.newBuilder().cache(null).callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build().newCall(Request.Builder().url(u).head().build()).execute().use { r -> r.headers.getDate("Date")?.let { now() - it.time } } } }.getOrNull()
     }
-    override suspend fun fetch(url: String) = withContext(Dispatchers.IO) { orMirror(url, mirror) { u -> http.newCall(Request.Builder().url(u).build()).execute().use { if (!it.isSuccessful) throw IOException("HTTP ${it.code}"); it.body.string() } } }
+    override suspend fun fetch(url: String) = withContext(Dispatchers.IO) { val patience = currentCoroutineContext()[Patience]; orMirror(url, mirror) { u -> if (patience != null) fetchPatiently(http, u, patience.ms) else http.newCall(Request.Builder().url(u).build()).execute().use { if (!it.isSuccessful) throw IOException("HTTP ${it.code}"); it.body.string() } } }
     override suspend fun follow(url: String) = withContext(Dispatchers.IO) {
         val client = http.newBuilder().callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).followRedirects(false).build()
         var at = url
@@ -453,6 +453,8 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun todayAt() = java.text.SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", java.util.Locale.US).format(java.util.Date())
     override val language: String get() = java.util.Locale.getDefault().toLanguageTag()
     override val voice: Voice? by lazy { OnlineVoice(desktopVoice(), DesktopSound(), File(System.getProperty("java.io.tmpdir"), "streamlah-voice")) { java.util.Locale.getDefault().toLanguageTag() } }
+    override fun freshZone() = zoneAgain()
+    override val hour12 by lazy { computer12() }
     override val hour get() = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
     private val backs = mutableStateListOf<() -> Unit>()
     fun back() { backs.lastOrNull()?.invoke() }
@@ -545,8 +547,9 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         f.delete(); out.writeText(text)
         return out.path
     }
-    private val music by lazy { MpvAudio({ JvmMpv.make() }, "StreamLah/$APP_VERSION", desktopControls()) }
+    private val music by lazy { MpvAudio({ JvmMpv.make() }, "StreamLah/$APP_VERSION", desktopControls(), host = JvmHost(http, File(dir, "subtitles"))) }
     override fun audio(): AudioOut? = music
+    override fun audioBeside(): AudioOut? = music.beside()
     override suspend fun loop(name: String, sound: ByteArray): SoundLoop? = desktopLoop(name, sound)
     // As on a phone, its small ones for old computers (a user with a slow Windows one); no more than a quarter of the computer's memory.
     override val buffers = readAheads(memoryBytes / 1_048_576)
@@ -890,7 +893,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     override fun nudgeBrightness(by: Float) = 1f
     private val videoKeep by lazy { desktopKeep(http, File(dir, "video-cache"), scope) }
     override val videoCache get() = videoKeep.rules
-    @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.keeps = videoKeep; it.behindSecs = behind; shown = it } } }
+    @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay, own = OwnMpvNow.ready).also { it.keeps = videoKeep; it.behindSecs = behind; shown = it } } }
     @Composable override fun rememberQuietPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.keeps = videoKeep; it.behindSecs = behind } } }
     @Composable override fun rememberPreview(): Player? = remember { mpvVideo(http, File(dir, "subtitles"), 16, false, { loudness }, ::relay, previews = false).also { it.quiet = true; it.mute(true) } }
     @Composable override fun Video(player: Player, modifier: Modifier, zoom: Zoom) {

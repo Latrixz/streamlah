@@ -156,7 +156,7 @@ fun VideoEffectsPanel(player: Player, type: String?, /** How the picture is made
                 .then(if (low) Modifier.padding(horizontal = if (narrow) 0.dp else 14.dp) else Modifier.padding(if (narrow) 8.dp else 14.dp)).widthIn(max = 1000.dp).fillMaxWidth()
                 // Pressed between its things, it isn't the video that is pressed.
                 .pointerInput(Unit) { detectTapGestures { } }
-                .testTag("videoEffects").background(Ink.base.copy(alpha = .92f), shape).border(1.dp, Ink.line, shape).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = foot),
+                .testTag("videoEffects").videoPane(shape, Ink.base.copy(alpha = .92f)).border(1.dp, Ink.line, shape).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = foot),
             Arrangement.spacedBy(10.dp),
         ) {
             val heads: @Composable RowScope.() -> Unit = {
@@ -271,7 +271,7 @@ internal fun Anime4KPill(mode: Upscale, modifier: Modifier = Modifier) = Over(mo
 /** Words over the picture, on a dark pill. */
 @Composable
 private fun Over(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) =
-    Row(modifier.background(Color(0xCC101216), RoundedCornerShape(21.dp)).heightIn(min = 42.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+    Row(modifier.smokeGlass(RoundedCornerShape(21.dp), Color(0xCC101216)).heightIn(min = 42.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, content = content)
 @Composable
 private fun OverSaid(text: String, modifier: Modifier) = Over(modifier) { Txt(text, LocalType.current.label.copy(color = Color.White), maxLines = 2) }
 

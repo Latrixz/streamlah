@@ -17,7 +17,7 @@ internal val unaccented: Map<Char, String> = listOf(
     "ạảấầẩẫậắằẳẵặ" to "a", "ẹẻẽếềểễệ" to "e", "ỉị" to "i", "ọỏốồổỗộớờởỡợơ" to "o", "ụủứừửữựư" to "u", "ỳỵỷỹ" to "y",
     "ß" to "ss", "æ" to "ae", "œ" to "oe", "þ" to "th", "ð" to "d",
 ).flatMap { (from, to) -> from.map { it to to } }.toMap()
-val Title.explored get() = source == TMDB || source == ANILIST
+val Title.explored get() = source == TMDB || source == ANILIST || source == BAKA
 val Title.isFilm get() = type == "Movie" || type == "AnimeMovie"
 
 /** Where a sharper poster of a source's title is looked for ([Explore.coverFor]): TMDB's films, shows or either; AniList's anime, manga or novels. */
@@ -115,11 +115,11 @@ fun Prefs.exploring(k: Exploring) = copy(exploreAnime = k == Exploring.Anime, ex
 @Immutable data class Seek(val genre: String? = null, val year: Int? = null, val rating: Int? = null, val language: String? = null, val country: String? = null, val topic: String? = null,
     /** AniList's alone: its format, status and an anime's season (its codes: TV, RELEASING, WINTER). */ val format: String? = null, val status: String? = null, val season: String? = null) {
     val any get() = this != Seek()
-    /** With the language and country kept in [p], which only films and shows have; AniList's own for anime and manga. Hentai only in a private space ([adult]). */
+    /** With the language and country kept in [p], which only films and shows have; AniList's own for anime and manga, and for novels MangaBaka's ([on] leaves it out of AniList's). Hentai only in a private space ([adult]). */
     fun of(k: Exploring, p: Prefs, adult: Boolean = false) = if (k == Exploring.Films) copy(language = p.exploreLanguage, country = p.exploreCountry, format = null, status = null, season = null)
         // Short dramas are shows, all of one topic: a genre only where shows have it.
         else if (k == Exploring.Shorts) copy(language = p.exploreLanguage, country = p.exploreCountry, format = null, status = null, season = null, topic = null, genre = genre?.takeIf { it in shortGenres })
-        else copy(language = language?.takeIf { it in aniLanguages && k != Exploring.Novels }, country = null, topic = topic?.takeIf { it in animeTopics }, format = format?.takeIf { k != Exploring.Novels }, season = season?.takeIf { k == Exploring.Anime },
+        else copy(language = language?.takeIf { it in aniLanguages }, country = null, topic = topic?.takeIf { it in animeTopics }, format = format?.takeIf { k != Exploring.Novels }, season = season?.takeIf { k == Exploring.Anime },
             genre = genre?.takeUnless { it == HENTAI && !adult })
 }
 class ExploreRow(val name: String, val pager: Pager, /** Whose it is, said after its name: a tracker's catalog that is not in it. */ val whose: String? = null)
@@ -285,7 +285,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     private var said = ""; private var of: Asked? = null; private var at = 0L; private var job: Job? = null
     private data class Asked(val kind: Exploring, val seek: Seek, val adult: Boolean, val from: Catalog)
     /** Trakt's, Simkl's and MyAnimeList's. */
-    val catalogs = Catalogs(platform, scope)
+    val catalogs = Catalogs(platform, scope).also { it.named = { t, names -> bakaNamed(t, names) } }
     private val more = HashMap<String, Found2>()
     private val key get() = ownKey().ifEmpty { TrackerIds.tmdb }
     val hasKey get() = key.isNotEmpty()
@@ -324,12 +324,20 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         }
         return when {
             exists && dnsOff() -> TmdbUnreached(tr("This network seems to block TMDB, where these titles come from. Secure DNS gets around most blocks."), true)
-            !exists && (e.message?.contains("resolve host") == true || e.message?.contains("offline") == true) -> TmdbUnreached(tr("There is no connection"), false)
+            !exists && noConnection(e) -> TmdbUnreached(tr("There is no connection"), false)
             else -> TmdbUnreached(tr("TMDB isn't reachable"), false)
         }
     }
+    private fun noConnection(e: Exception) = e.message?.let { "resolve host" in it || "offline" in it } == true
     private suspend fun anilist(query: String): JsonObject = withContext(Dispatchers.Default) {
-        val a = withTimeout(15_000) { platform.send("https://graphql.anilist.co", mapOf("Content-Type" to "application/json", "Accept" to "application/json"), buildJsonObject { put("query", query) }.toString()) }
+        suspend fun ask() = withTimeout(15_000) { platform.send("https://graphql.anilist.co", mapOf("Content-Type" to "application/json", "Accept" to "application/json"), buildJsonObject { put("query", query) }.toString()) }
+        // Asked again once where nothing came: a phone's connection kept from before is often dead, and the next one answers at once.
+        // What the system says of it ("timeout") tells nobody anything; and its own time running out must not look like the page being left.
+        val a = try { ask() } catch (e: Exception) {
+            ensureActive()
+            if (noConnection(e)) throw EngineError(tr("There is no connection"))
+            try { ask() } catch (again: Exception) { ensureActive(); throw EngineError(if (noConnection(again)) tr("There is no connection") else tr("AniList isn't reachable")) }
+        }
         if (a.code == 429) throw AskedToWait(((a.wait?.trim()?.toLongOrNull() ?: 60) + 1).coerceIn(5, 120))
         if (!a.ok) throw EngineError(tr("AniList isn't reachable"))
         loose.parseToJsonElement(a.text).jsonObject.o("data") ?: throw EngineError(tr("AniList had no answer"))
@@ -644,8 +652,28 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         if (!hasKey || trailers.isNotEmpty() && platform.now() - trailersAt < 6 * 3_600_000L) return
         try { trailers = toTrail(TrailerList.Soon, 1).first.filter { it.art != null }.take(15); trailersAt = platform.now() } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
     }
+    /** And its row of anime's: those to come that AniList has a trailer of. */
+    var animeTrailers by mutableStateOf<List<ToTrail>>(emptyList()); private set
+    private var animeTrailersAt = 0L
+    suspend fun findAnimeTrailers() {
+        if (animeTrailers.isNotEmpty() && platform.now() - animeTrailersAt < 6 * 3_600_000L) return
+        try { animeTrailers = toTrail(TrailerList.AnimeSoon, 1).first.take(15); animeTrailersAt = platform.now() } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+    }
+    /** AniList's anime of [list] with a trailer, on YouTube as all of theirs are; with what its page here says, so that none is asked for by itself (AniList answers so many a minute). */
+    private suspend fun animeToTrail(list: TrailerList, n: Int): Pair<List<ToTrail>, Boolean> {
+        val by = when (list) { TrailerList.AnimeSoon -> "status:NOT_YET_RELEASED,sort:POPULARITY_DESC"; TrailerList.AnimeAiring -> "status:RELEASING,sort:POPULARITY_DESC"; else -> "sort:TRENDING_DESC" }
+        val o = anilist("{Page(page:$n,perPage:30){pageInfo{hasNextPage} media(type:ANIME,$by,isAdult:false){$fields startDate{year month day} description(asHtml:false) genres duration idMal trailer{id site}}}}").o("Page") ?: return emptyList<ToTrail>() to false
+        return o.all("media").mapNotNull { m ->
+            val t = animeTitle(m) ?: return@mapNotNull null
+            val tube = m.o("trailer")?.takeIf { it.s("site") == "youtube" }?.s("id")?.takeIf { Regex("[\\w-]{6,20}").matches(it) } ?: return@mapNotNull null
+            val day = m.o("startDate")?.let { d -> dateDay("${d.i("year") ?: return@let null}-${(d.i("month") ?: return@let null).toString().padStart(2, '0')}-${(d.i("day") ?: return@let null).toString().padStart(2, '0')}") }
+            val told = Details(t, unmarked(m.s("description")), null, (m["genres"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }, m.i("duration"), null, emptyList(), emptyList(), ids = mapOf("anilist" to t.url))
+            ToTrail(t, day, "https://i.ytimg.com/vi/$tube/hqdefault.jpg", tube, told)
+        }.distinctBy { it.title.key } to (o.o("pageInfo")?.get("hasNextPage")?.toString() == "true")
+    }
     /** Page [n] of [list]'s titles, and whether there are more. */
     suspend fun toTrail(list: TrailerList, n: Int): Pair<List<ToTrail>, Boolean> {
+        if (list.anime) return animeToTrail(list, n)
         val today = platform.today(); val kind = if (list == TrailerList.Shows) "tv" else "movie"
         val o = when (list) {
             // Not TMDB's own list of them, which has films out for weeks in it.
@@ -710,7 +738,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         lead = rows.firstOrNull()?.pager?.items?.take(6).orEmpty()
         if (rows.isEmpty()) failed = tr("Nothing matches these choices")
     }
-    /** AniList's manga, or its light novels alone ([novels]). */
+    /** AniList's manga, or its light novels alone ([novels]), with Korea's and China's novels from MangaBaka among them. */
     private suspend fun manga(s: Seek, novels: Boolean = false) {
         val limit = aniLimit(s, if (novels) Exploring.Novels else Exploring.Manga, adult())
         val stands = s.year != null || s.status != null
@@ -719,8 +747,8 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             if (!stands) tr("Publishing now") to "status:RELEASING,sort:POPULARITY_DESC" else null,
             tr("Popular") to "sort:POPULARITY_DESC",
             if (novels) tr("From Japan") to "countryOfOrigin:\"JP\",sort:POPULARITY_DESC" else tr("Manhwa") to "countryOfOrigin:\"KR\",sort:POPULARITY_DESC",
-            if (novels) tr("From Korea") to "countryOfOrigin:\"KR\",sort:POPULARITY_DESC" else tr("Manhua") to "countryOfOrigin:\"CN\",sort:POPULARITY_DESC",
-            if (novels) tr("From China") to "countryOfOrigin:\"CN\",sort:POPULARITY_DESC" else null,
+            // Of novels AniList has Japan's alone: Korea's and China's are MangaBaka's ([abroad]).
+            if (novels) null else tr("Manhua") to "countryOfOrigin:\"CN\",sort:POPULARITY_DESC",
             tr("Best rated") to "sort:SCORE_DESC",
             if (!stands) tr("Coming soon") to "status:NOT_YET_RELEASED,sort:POPULARITY_DESC" else null,
             // A language chosen says the country already: said twice, AniList answers nothing.
@@ -730,7 +758,26 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         val got = anilist("{" + defs.withIndex().joinToString(" ") { (i, d) -> "r$i:" + ask(d, 1) } + "}")
         rows = defs.mapIndexedNotNull { i, d -> page(got.o("r$i")).takeIf { it.items.isNotEmpty() }?.let { p -> ExploreRow(d.first, Pager(scope, p) { n -> page(anilist("{" + ask(d, n) + "}").o("Page")) }) } }
         lead = rows.firstOrNull()?.pager?.items?.take(6).orEmpty()
+        if (novels) {
+            val own = rows; val after = own.indexOfFirst { it.name == tr("Popular") } + 1
+            abroad(s) { l -> rows = own.take(after) + l + own.drop(after); if (own.isEmpty()) lead = l.first().pager.items.take(6) }
+        }
         if (rows.isEmpty()) failed = tr("Nothing matches these choices")
+    }
+    /** The rows of Korea's and China's novels, each as it comes; left out where MangaBaka doesn't answer: AniList's are there all the same. */
+    private suspend fun abroad(s: Seek, told: (List<ExploreRow>) -> Unit) = coroutineScope {
+        val adult = adult(); val out = ArrayList<ExploreRow>()
+        val asked = listOf(tr("From Korea") to "ko", tr("From China") to "zh").map { (name, l) -> val q = bakaQuery(s, true, adult, bakaLanguages.getValue(l)); Triple(name, q, async { quiet { bakaList(platform, q, "popularity_asc", 1, bakaNamed) } }) }
+        for ((name, q, first) in asked) { val p = first.await() ?: continue
+            if (p.items.isNotEmpty()) { out += ExploreRow(name, Pager(scope, p) { n -> bakaList(platform, q, "popularity_asc", n, bakaNamed) }, "MangaBaka"); told(out.toList()) } }
+    }
+    /** [f]'s answer, or null where it doesn't come. */
+    private suspend fun <T> quiet(f: suspend () -> T): T? = try { f() } catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+    /** Page [n] of a search of novels ([own], AniList's) with Korea's and China's, which AniList hasn't: after its own, or among them ([mixed]). [also]: what else MangaBaka is asked. */
+    private suspend fun withAbroad(own: Page, s: Seek, sort: String, n: Int, also: String, mixed: Boolean): Page {
+        val p = quiet { bakaList(platform, bakaQuery(s, true, adult(), bakaLanguages.getValue("ko") + bakaLanguages.getValue("zh")) + also, sort, n, bakaNamed) } ?: return own
+        val all = if (!mixed) own.items + p.items else (0 until maxOf(own.items.size, p.items.size)).flatMap { listOfNotNull(own.items.getOrNull(it), p.items.getOrNull(it)) }
+        return Page(all.distinctBy { it.key }, own.more || p.more)
     }
 
     /** What TMDB has by the name [query], films and shows together, or only [kind]'s; or AniList, for anime and manga ([what]). Narrowed by [seek]. A page at a time.
@@ -745,7 +792,8 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             val limit = aniLimit(seek, what, adult())
             suspend fun page(n: Int): Page {
                 val o = anilist("{Page(page:$n,perPage:24){pageInfo{hasNextPage} media(type:${if (manga) "MANGA" else "ANIME"},search:${JsonPrimitive(query)},sort:SEARCH_MATCH$limit){$fields}}}").o("Page")
-                return Page(o?.all("media").orEmpty().mapNotNull { a -> animeTitle(a)?.also { t -> more[t.key] = Found2(animeNames(a), null, null, null) } }, (o?.o("pageInfo")?.get("hasNextPage") as? JsonPrimitive)?.booleanOrNull == true)
+                val own = Page(o?.all("media").orEmpty().mapNotNull { a -> animeTitle(a)?.also { t -> more[t.key] = Found2(animeNames(a), null, null, null) } }, (o?.o("pageInfo")?.get("hasNextPage") as? JsonPrimitive)?.booleanOrNull == true)
+                return if (what == Exploring.Novels) withAbroad(own, seek, "relevance_desc", n, "&q=" + webEnc(query), false) else own
             }
             return Pager(scope, page(1), ::page)
         }
@@ -805,7 +853,10 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             val sort = when (order) { FindOrder.Popular -> "POPULARITY_DESC"; FindOrder.New -> "START_DATE_DESC"; FindOrder.Best -> "SCORE_DESC" } + if (order == FindOrder.New && seek.status == null) ",status_not:NOT_YET_RELEASED" + (if (seek.year == null) ",startDate_greater:19000000,startDate_lesser:${(today.filter { it.isDigit() }.toIntOrNull() ?: 99990000) + 1}" else "") else ""
             suspend fun page(n: Int): Page {
                 val o = anilist("{Page(page:$n,perPage:24){pageInfo{hasNextPage} media(type:${if (manga) "MANGA" else "ANIME"},sort:$sort${aniLimit(seek, what, adult())}){$fields}}}").o("Page")
-                return Page(o?.all("media").orEmpty().mapNotNull { a -> animeTitle(a)?.also { t -> more[t.key] = Found2(animeNames(a), null, null, null) } }, (o?.o("pageInfo")?.get("hasNextPage") as? JsonPrimitive)?.booleanOrNull == true)
+                val own = Page(o?.all("media").orEmpty().mapNotNull { a -> animeTitle(a)?.also { t -> more[t.key] = Found2(animeNames(a), null, null, null) } }, (o?.o("pageInfo")?.get("hasNextPage") as? JsonPrimitive)?.booleanOrNull == true)
+                if (what != Exploring.Novels) return own
+                val (by, until) = when (order) { FindOrder.Popular -> "popularity_asc" to ""; FindOrder.Best -> "score_desc" to ""; FindOrder.New -> "published_start_date_desc" to (if (seek.year == null && seek.status == null) "&published_start_date_upper=$today" else "") }
+                return withAbroad(own, seek, by, n, until, true)
             }
             return Pager(scope, page(1), ::page)
         }
@@ -1004,7 +1055,13 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         val id = anilist("{Media($by,type:ANIME){trailer{id site}}}").o("Media")?.o("trailer")?.takeIf { it.s("site") == "youtube" }?.s("id") ?: return null
         return "https://www.youtube.com/watch?v=$id"
     }
-    suspend fun details(t: Title): Details = if (t.source == TMDB) ofTmdb(t) else ofAnime(t)
+    suspend fun details(t: Title): Details = when (t.source) { TMDB -> ofTmdb(t); BAKA -> ofBaka(t); else -> ofAnime(t) }
+    /** A manga's or a novel's AniList hasn't, as MangaBaka has it. */
+    private suspend fun ofBaka(t: Title): Details {
+        val o = askBaka(platform, "/v1/series/${t.url.toInt()}")?.o("data") ?: throw EngineError(tr("It isn't there any more"))
+        val (d, found) = bakaDetails(o, t); more[t.key] = found; return d
+    }
+    private val bakaNamed: BakaNamed = { t, names -> if (t.key !in more) more[t.key] = Found2(names, null, null, null) }
     private suspend fun ofTmdb(t: Title): Details {
         val kind = t.url.substringBefore('/')
         val o = tmdb("/" + t.url, "language" to "en-US", "append_to_response" to "credits,videos,external_ids,alternative_titles,translations,recommendations,images," + if (kind == "movie") "release_dates,keywords" else "content_ratings", "include_image_language" to LOGO_LANGUAGES)
@@ -1352,7 +1409,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             for (n in part) for (e in o.o("season/$n")?.all("episodes").orEmpty().sortedBy { it.i("episode_number") ?: 0 }) {
                 val aired = e.s("air_date")?.let(::dayIn)
                 val name = e.s("name")?.takeUnless { Regex("(?i)^(episode|ep\\.?)\\s*\\d+$").matches(it) }
-                all += Triple(aired, e.i("episode_number"), EpisodeLook(name, e.s("still_path")?.let { ART + (if (platform.lowMemory) "w185" else "w300") + it }, e.s("overview"), e.d("vote_average")?.takeIf { it > 0 }, e.i("vote_count") ?: 0))
+                all += Triple(aired, e.i("episode_number"), EpisodeLook(name, e.s("still_path")?.let { ART + (if (platform.lowMemory) "w185" else "w300") + it }, e.s("overview"), e.d("vote_average")?.takeIf { it > 0 }, e.i("vote_count") ?: 0, aired))
             }
         }
         // The day it began, a day either way; else a season's first episode within a week of it (one put out online first,
@@ -1436,7 +1493,7 @@ class Seeker(private val store: Store, val title: Title, /** Already asked elsew
 /** An episode as TMDB shows it: its picture, its own name (none where it is only numbered), what happens in it. */
 @androidx.compose.runtime.Immutable
 class EpisodeLook(val name: String?, val picture: String?, val plot: String?, /** TMDB's score of it out of 10, and how many gave one. */ val vote: Double? = null, val votes: Int = 0,
-    /** The day it came out, in days since 1970, where TMDB said. */ val aired: Long? = null)
+    /** The day it came out, in days since 1970, where TMDB or Kitsu said. */ val aired: Long? = null)
 
 /** A day as AniList writes it ({year month day}), in the app's words; its year alone where that is all it has. */
 private fun aniDay(d: JsonObject?): String? {

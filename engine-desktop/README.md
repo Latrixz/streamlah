@@ -91,6 +91,11 @@ What Streamlah changed in SkyStream's (once patches, now in the code):
 Beside it, Streamlah's own: extensions' screens made with Compose (StreamPlay's, Cinemacity's) need nothing of
 SkyStream's: ../engine-compose stands in for Android's Compose classes they name and runs them on the app's own Compose,
 out of sight, read as the engine's views (`./gradlew :engine-compose:intoEngine` puts it and material3 in lib/compose).
+An iPhone's Java has none of the graphics that needs (Skia, AWT): there ../engine-compose-light runs them, Compose's own runtime
+and value classes with Streamlah's own stand-ins for the controls, which draw nothing and only say what they are
+(`./gradlew :engine-compose-light:intoEngine` puts it and those into lib/compose-light, which tools/iphone.sh puts beside the
+engine's jars). They have what extensions call, read out of over 1,000 public extensions by tools/compose-calls.py (34 have such a
+screen): a call that is new fails its screen, so make the list again now and then, and `:engine-compose-light:test` names what is missing.
 Manga: ../engine-manga-jvm (`./gradlew :engine-manga-jvm:intoEngine`: lib/manga and lib/manga-entry.jar). Its own
 kotlinx.coroutines has a Main dispatcher of its own (the engine's main thread), and its loader lists only its own
 coroutines services: the engine's are for the engine's copy, and left the host with none.

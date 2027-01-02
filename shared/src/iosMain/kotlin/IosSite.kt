@@ -111,13 +111,18 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
         shielded = on
         val c = page.configuration.userContentController
         if (on) { adRules(c); filterRules(c) } else c.removeAllContentRuleLists()
+        scripts(c, popups)
+    }
+    /** The scripts of its pages, put in again as what they say changes (pop-ups, the sites the person let ads on). */
+    private fun scripts(c: WKUserContentController, popups: Boolean) {
+        c.removeAllUserScripts()
+        c.addUserScript(WKUserScript(watchScript("webkit.messageHandlers.sl.postMessage([u, m]);"), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
+        c.addUserScript(WKUserScript(AdShield.script(TELL, popups), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
     }
     override fun allowPopups(on: Boolean) {
         super.allowPopups(on)
         val c = page.configuration.userContentController
-        c.removeAllUserScripts()
-        c.addUserScript(WKUserScript(watchScript("webkit.messageHandlers.sl.postMessage([u, m]);"), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
-        c.addUserScript(WKUserScript(AdShield.script(TELL, on), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
+        scripts(c, on)
         page.reload()
     }
     override suspend fun eval(script: String): String? = withTimeoutOrNull(8000) { suspendCancellableCoroutine { go -> page.evaluateJavaScript(script) { r, _ -> if (go.isActive) go.resume(when (r) {

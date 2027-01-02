@@ -209,7 +209,7 @@ fun ShareLookCard(p: Prefs, /** To a friend in a chat, where there are friends. 
         Txt(tr("A friend types it in here, in Appearance, and gets your theme, colour, cards and banner. Nothing is sent anywhere: it is all in the code."), settingNote(type), maxLines = 4)
         Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
         FieldLine {
-            Field(typed, tr("A friend's code"), Modifier.weight(1f), ImeAction.Done, ground = Ink.base) { got?.let { use(it); typed.setTextAndPlaceCursorAtEnd("") } }
+            Field(typed, tr("A friend's code"), Modifier.weight(1f), ImeAction.Done, ground = Ink.well) { got?.let { use(it); typed.setTextAndPlaceCursorAtEnd("") } }
             Button(tr("Use it"), null, if (got != null) Look.Primary else Look.Plain) { got?.let { use(it); typed.setTextAndPlaceCursorAtEnd("") } }
         }
         if (got != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

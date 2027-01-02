@@ -48,13 +48,16 @@ class NovelLooksTest {
         /** What the dictionary was asked. */
         val looked = mutableListOf<String>()
         var offline = false
-        /** Google's translator, as capitals; and Wiktionary, which knows one word. */
+        /** The translator alone turns away, or is waited for. */
+        var mute = false; var slow: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        /** Google's translator, as capitals (and what is into German says so); and Wiktionary, which knows one word. */
         override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
             if (offline) throw Exception("offline")
             if ("wiktionary" in url) { looked += url.substringAfterLast('/')
                 return if (url.endsWith("/paragraph")) Answer(200, """{"en":[{"partOfSpeech":"Noun","language":"English","definitions":[{"definition":"A passage in <a href='x'>text</a> that starts on a new line, usually dealing with a single topic."},{"definition":"A mark or note set in the margin to call attention to something in the text."}]},{"partOfSpeech":"Verb","language":"English","definitions":[{"definition":"To sort text into paragraphs."}]}]}""".encodeToByteArray()) else Answer(404, "{}".encodeToByteArray()) }
+            slow?.await(); if (mute) return Answer(429, ByteArray(0))
             val qs = body.orEmpty().split('&').map { java.net.URLDecoder.decode(it.removePrefix("q="), "UTF-8") }
-            return Answer(200, qs.joinToString(",", "[", "]") { "\"${it.uppercase()}\"" }.encodeToByteArray())
+            return Answer(200, qs.joinToString(",", "[", "]") { "\"${it.uppercase()}${if ("tl=de" in url || "tl=de" in body.orEmpty()) " (de)" else ""}\"" }.encodeToByteArray())
         }
         override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?): String {
             val v: JsonElement = when {
@@ -128,6 +131,36 @@ class NovelLooksTest {
         assertEquals(null, nav.saveAudio); assertEquals((12..21).map { "Chapter $it" }, store.downloads.all.map { it.name }); assertTrue(store.downloads.all.all { it.spoken?.voice == "edge:guy" })
         runOnIdle { store.downloads.pauseAll() }; runBlocking { Lang.use("en") }
     } }
+    /** Save as audio where the device's own voices can be kept: nothing asked first, the online ones only offered; an iPhone's, which stops out of sight. */
+    @Test fun saveAudioHere() { for ((name, lang, wide) in listOf(Triple("phone", "en", false), Triple("phone", "ta", false), Triple("phone", "zh", false), Triple("tv", "en", true))) runComposeUiTest {
+        val iphone = lang == "ta"
+        val own = object : Voice by Quiet { override val canGoOnline = !iphone; override var online = false; override val recordsAtOnce = 1; override val recordsAsleep = !iphone
+            override suspend fun usual(language: String) = "s"
+            override suspend fun voices() = (if (lang == "zh") listOf(VoiceChoice("al", "Albert", "en-US", false, 0), VoiceChoice("s", "Samantha", "en-US", true, 0)) else Quiet.voices()) + if (online) listOf(VoiceChoice("edge:ava", "Ava", "en-US", true, 3)) else emptyList() }
+        val real = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), words, remote = wide)
+        val store = Store(object : Platform by real { override val voice: Voice = own }, scope); val nav = Nav()
+        runBlocking { store.start().join(); store.toggleInstall(PluginInfo("lnr", "Novel Bin", "u", language = "en", tvTypes = listOf(NovelParts.KIND)), Repo("k", "LNReader", novel = true)).join(); Lang.use(lang) }
+        val r = Screen.Novel(Title("Martial Peak", "/n/peak", "lnr/Novel Bin", type = NovelParts.KIND), (1..30).map { n -> Episode("Chapter $n", null, n, "/c/$n", null, null, null) }, 11)
+        fun rest() { mainClock.advanceTimeBy(400); repeat(6) { Thread.sleep(80); waitForIdle() } }
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide, LocalNav provides nav) { Box(Modifier.size(if (wide) 960.dp else 360.dp, if (wide) 540.dp else 740.dp).background(Ink.base).testTag("reader")) {
+            NovelReaderScreen(r, nav); nav.saveAudio?.let { key(it) { SaveAudioPanel(it, nav, Modifier) } }; nav.sheet?.let { key(it) { SheetPanel(it, nav, Modifier) } } } } }
+        rest(); rest()
+        onNodeWithContentDescription(tr("Read aloud")).performClick(); rest(); onNodeWithContentDescription(tr("Save as audio")).performClick(); rest()
+        assertTrue(nav.saveAudio != null); assertEquals(null, nav.sheet); assertFalse(store.prefs.onlineVoices)
+        onNode(hasText(tr("Voice")) and hasText(if (lang == "zh") "Samantha" else "Ava", substring = true)).assertExists()
+        onNodeWithText(tr(if (iphone) "Made on this device, nothing is sent. Keep Streamlah open until it is done." else "Made on this device, nothing is sent.")).assertExists()
+        if (wide) onNode(isFocused()).assertTextContains(tr("Save this chapter"), substring = true)
+        save("novel-own-$name-$lang-one")
+        onNode(hasText(tr("Voice")) and hasText("en-US", substring = true)).performClick(); rest(); save("novel-own-$name-$lang-voices")
+        if (iphone) onNodeWithText(tr("Use online voices")).assertDoesNotExist() else {
+            onNodeWithText(tr("Use online voices")).performScrollTo().performClick(); rest(); onNodeWithText(tr("Use online voices?")).assertExists(); assertFalse(store.prefs.onlineVoices)
+            onNodeWithText(tr("Leave it off")).performClick()
+        }
+        runOnIdle { nav.sheet = null }; rest(); runOnIdle { store.downloads.seed(emptyList()) }
+        onNodeWithText(tr("Save this chapter")).performClick(); rest()
+        assertEquals(null, nav.saveAudio); assertFalse(onlineVoice(store.downloads.all.single().spoken!!.voice)); assertFalse(store.prefs.onlineVoices)
+        runOnIdle { store.downloads.pauseAll() }; runBlocking { Lang.use("en") }
+    } }
     /** Lims's bookmarks: the key keeps the paragraph at the top, with its first words. A phone, in English and Tamil. */
     @Test fun bookmark() { for (lang in listOf("en", "ta")) shot("novel-bookmark-$lang", lang, false) { s ->
         onNodeWithContentDescription(tr("Bookmark")).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
@@ -135,6 +168,14 @@ class NovelLooksTest {
         onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(10f, 400f)) }; repeat(5) { Thread.sleep(100); waitForIdle() }
         assertTrue(s.bookmarks().single().second.words.orEmpty().isNotEmpty())
     } }
+    /** In a private space the key is there too, and what it keeps is the space's alone. */
+    @Test fun bookmarkInASpace() = shot("novel-bookmark-space", "en", false) { s ->
+        runBlocking { assertTrue(s.openSpace("hunter22", again = true)) }; repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithContentDescription(tr("Bookmark")).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithContentDescription(tr("Remove bookmark")).assertExists()
+        assertEquals(1, s.bookmarks().size); assertTrue(s.saved.bookmarks.isEmpty())
+        runBlocking { s.lockSpace() }; assertTrue(s.bookmarks().isEmpty())
+    }
     /** Issue 64: words chosen are highlighted where they are, scrolling and page by page; a highlight's own words chosen take it away; a wider choice takes its place, with its note.
      *  All of a novel's are beside its chapters: pressed, gone to, in this chapter or another; held, the note and taking it away. */
     @Test fun highlight() { for ((lang, paper) in listOf("en" to Paper.Night, "ta" to Paper.Sepia, "zh" to Paper.Day, "ar" to Paper.Black)) for (pages in listOf(false, true)) {
@@ -225,6 +266,14 @@ class NovelLooksTest {
     /** Define (Lims): a word's meaning at it, in English and then in the reader's language; a word it hasn't, into the glossary; with no connection, again. */
     @Test fun define() = defining(false)
     @Test fun definePages() = defining(true)
+    /** The card is never see-through: on a glass theme the chapter's words read through it. */
+    @Test fun defineOnGlass() { try { for ((name, look) in listOf("theme" to Prefs(room = Room.Glass), "effect" to Prefs(room = Room.Ink, glassy = true), "light" to Prefs(room = Room.Light, glassy = true))) reads("novel-define-glass-$name", "en") { s, _, _ ->
+        runOnIdle { s.setPrefs { it.copy(room = look.room, glassy = look.glassy) }; Ink.use(s.prefs) }; rest()
+        hold("wind", -1f, "Paragraph 3."); tap("chosen-define"); rest(); onNodeWithTag("card-add").assertExists(); save("novel-define-glass-$name")
+        // Along the card's empty foot, under its keys, only its own colour.
+        val px = onNodeWithTag("word-card").captureToImage().toPixelMap(); val y = px.height - 8
+        for (x in 30 until px.width - 30) { val c = px[x, y]; val p = Ink.panel; assertTrue(p.alpha == 1f && maxOf(kotlin.math.abs(c.red - p.red), kotlin.math.abs(c.green - p.green), kotlin.math.abs(c.blue - p.blue)) < .02f, "$name: $c at $x, not $p") }
+    } } finally { Ink.use(Prefs()) } }
     private fun defining(pages: Boolean) { for (lang in listOf("en", "ta", "zh", "ar")) { val name = "novel-define-$lang" + if (pages) "-pages" else ""; reads(name, lang, pages) { s, nav, _ ->
         val f = s.platform as Fake
         hold("Paragraph 2.", 12f); save("$name-bar"); tap("chosen-define"); rest(); rest()
@@ -243,6 +292,41 @@ class NovelLooksTest {
         onNodeWithTag("card-add").performClick(); rest(); assertTrue(nav.term!!.word.isNotEmpty() && nav.term!!.sentence == null); runOnIdle { nav.term = null }; rest()
         f.offline = true; hold("Paragraph 3.", 140f); tap("chosen-define"); rest(); onNodeWithText(tr("The dictionary couldn't be reached")).assertExists()
         f.offline = false; onNodeWithTag("card-again").performClick(); rest(); onNodeWithTag("card-again").assertDoesNotExist()
+    } } }
+    /** The card's own language (the owner): another chosen on it, the meaning and the translation are in it at once, the chapter as it was; read translated, the word stays the language it was in. */
+    @Test fun defineLanguage() { for (lang in listOf("en", "ta", "zh", "ar")) { val name = "novel-define-language-$lang"; reads(name, lang) { s, nav, _ ->
+        val meaning = "To sort text into paragraphs."
+        fun choose(code: String) { onNodeWithTag("card-language").performClick(); rest(); assertEquals(tr("Translate into"), nav.sheet!!.title); if (code == "de") save("$name-list")
+            val it = nav.sheet!!.actions.first { x -> x.first == translateLanguages[code] }; runOnIdle { nav.sheet = null; it.second() }; rest(); rest() }
+        hold("Paragraph 2.", 12f); tap("chosen-define"); rest(); rest(); onNodeWithText(translateLanguages[lang]!!).assertExists()
+        choose("de"); onNodeWithText(meaning.uppercase() + " (de)").assertExists(); onNodeWithText("Deutsch").assertExists(); assertFalse(s.prefs.novelTranslate); save(name)
+        onNodeWithTag("word-card").fetchSemanticsNode().boundsInRoot.let { b -> assertTrue(b.left >= 0f && b.top >= 0f && b.right <= 400f && b.bottom <= 860f, "$b") }
+        onNodeWithTag("card-translate").performClick(); rest(); onNodeWithText("PARAGRAPH (de)").assertExists(); save("$name-said")
+        choose("fr"); onNodeWithText("PARAGRAPH").assertExists(); onNodeWithText("Français").assertExists()
+        // The language it is in already: into the app's, or as it is where that is the same.
+        choose("en"); onNodeWithText(if (lang == "en") "English" else translateLanguages[lang]!!).assertExists()
+        // The chapter read translated: it turns into the language too, and the card stays, its word still English.
+        onNodeWithTag("reader").performTouchInput { click(Offset(width * .5f, height * .9f)) }; rest()
+        runOnIdle { s.setPrefs { it.copy(novelTranslate = true, translateTo = "fr") } }; repeat(3) { rest() }
+        hold("PARAGRAPH 2.", 12f); tap("chosen-define"); rest(); rest(); choose("de"); repeat(2) { rest() }
+        onNodeWithTag("word-card").assertExists(); onNodeWithText("Deutsch").assertExists(); onNodeWithTag("card-translate").performClick(); rest(); onNodeWithText("PARAGRAPH (de)").assertExists(); save("$name-chapter")
+    } } }
+    /** Another language chosen while the translator is slow, or turns away (the owner: "i have to close the define and reopen"): the card says so over the English, and has it once it answers, or is asked again. */
+    @Test fun defineLanguageLate() { // Languages of each one's own: what was translated once is remembered.
+        for ((lang, one, two) in listOf(Triple("en", "id", "ko"), Triple("ta", "ja", "ru"), Triple("zh", "th", "vi"), Triple("ar", "es", "tr"))) { val name = "novel-define-late-$lang"; reads(name, lang) { s, _, _ ->
+        val f = s.platform as Fake; val meaning = "To sort text into paragraphs."
+        fun into(code: String) { runOnIdle { s.setPrefs { it.copy(translateTo = code) } }; rest() }
+        hold("Paragraph 2.", 12f); tap("chosen-define"); rest(); rest(); onNodeWithTag("card-saying").assertDoesNotExist()
+        val wait = kotlinx.coroutines.CompletableDeferred<Unit>(); f.slow = wait; into(one)
+        onNodeWithText(tr("Translating…")).assertExists(); onNodeWithText(meaning).assertExists(); onNodeWithTag("card-again").assertDoesNotExist(); save("$name-waits")
+        f.slow = null; wait.complete(Unit); rest(); onNodeWithText(meaning.uppercase()).assertExists(); onNodeWithTag("card-saying").assertDoesNotExist()
+        // Turned away for good: asked thrice, 2 and 6 seconds apart.
+        f.mute = true; into(two); ui.mainClock.advanceTimeBy(3000); rest(); ui.mainClock.advanceTimeBy(7000); rest()
+        onNodeWithText(tr("Couldn't be translated just now")).assertExists(); onNodeWithText(meaning).assertExists(); save("$name-failed")
+        onNodeWithTag("word-card").fetchSemanticsNode().boundsInRoot.let { b -> assertTrue(b.left >= 0f && b.top >= 0f && b.right <= 400f && b.bottom <= 860f, "$b") }
+        // Asked again: there without the card closed.
+        f.mute = false; onNodeWithTag("card-again").performClick(); rest(); onNodeWithText(meaning.uppercase()).assertExists(); onNodeWithTag("card-saying").assertDoesNotExist(); onNodeWithTag("card-again").assertDoesNotExist()
+        into("en"); onNodeWithText(meaning).assertExists(); onNodeWithTag("card-saying").assertDoesNotExist()
     } } }
     /** The glossary (Lims): a word chosen and written another way; in the translation, its own word pressed in the original's sentence; its list, and with its switch on the untranslated page too. */
     @Test fun glossary() { for (lang in listOf("en", "ta", "zh", "ar")) reads("novel-glossary-$lang", lang) { s, nav, t ->

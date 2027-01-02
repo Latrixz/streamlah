@@ -28,7 +28,7 @@ class MusicYoursTest {
         override fun show(n: NowPlaying?) {}
     }
     /** Answers when [go] is let go. */
-    private inner class Src(override val id: String, override val name: String, val go: CompletableDeferred<Unit> = CompletableDeferred(Unit), val fails: Boolean = false) : MusicSource {
+    private inner class Src(override val id: String, override val name: String, val go: CompletableDeferred<Unit> = CompletableDeferred(Unit), val fails: Boolean = false, override val catalogue: Boolean = false) : MusicSource {
         override suspend fun home() = emptyList<MusicShelf>()
         override suspend fun search(query: String): MusicFound { go.await(); if (fails) error("down"); return MusicFound((0..7).map { song(it, id) }, listOf(MusicItem(MusicKind.Album, "x", "Broken Glass", id, "Dane Cole")), listOf(MusicItem(MusicKind.Artist, "y", "Glass Avenue", id))) }
         override suspend fun page(item: MusicItem) = MusicPage(item, (0..3).map(::song))
@@ -180,7 +180,7 @@ class MusicYoursTest {
     /** The person's own at once, each source in its place as it answers; one kind; one source whole; one that doesn't answer said. */
     @Test fun search() { for ((lang, on) in listOf("en" to On.Phone, "ta" to On.Phone, "en" to On.Computer, "en" to On.Tv)) {
         val slow = CompletableDeferred<Unit>()
-        page("yours-search", on, lang, listOf(Src("one", "First Source"), Src("two", "Slow Source", slow), Src("three", "Gone Source", fails = true)), page = { _, n -> MusicScreen(n) }) { s, _ ->
+        page("yours-search", on, lang, listOf(Src("one", "First Source"), Src("two", "Slow Source", slow), Src("three", "Gone Source", fails = true)), before = { mine(it); it.setPrefs { p -> p.copy(orders = p.orders.copy(rowsSearch = true)) } }, page = { _, n -> MusicScreen(n) }) { s, _ ->
             runOnIdle { s.music.query.edit { replace(0, length, "glass") }; scope.launch { s.music.search() } }; settle()
             fun answer(id: String) = s.music.search.answers!!.single { it.id == id }
             assertEquals("yours", s.music.search.answers!![0].id); assertNotNull(answer("one").found); assertNull(answer("two").found); assertTrue(answer("three").failed); assertTrue(s.music.search.searching)
@@ -188,6 +188,30 @@ class MusicYoursTest {
             assertEquals(listOf("yours", "one", "two", "three"), s.music.search.answers!!.map { it.id }.filter { it in setOf("yours", "one", "two", "three") })
             if (lang == "en") { onAllNodesWithText("More").onFirst().performClick(); settle(3); assertEquals("one", s.music.search.whole); onNodeWithText("Show less").performClick(); settle(3); assertNull(s.music.search.whole) }
             runOnIdle { s.music.search.kind = 2 }; settle(3); onAllNodesWithText("Broken Glass").onFirst().assertExists(); runOnIdle { s.music.search.kind = 0 }
+        }
+    } }
+    /** Each song once: the best of them on top, where it is said and chosen, a slow source's joining the lines there, and one source alone. */
+    @Test fun searchOnce() { for ((lang, on) in listOf("en" to On.Phone, "ta" to On.Phone, "zh" to On.Phone, "ar" to On.Phone, "en" to On.Computer, "ta" to On.Computer, "en" to On.Tv, "ta" to On.Tv)) {
+        val slow = CompletableDeferred<Unit>()
+        page("once", on, lang, listOf(Src("lists", "Tidal", catalogue = true), Src("one", "First Source"), Src("two", "Slow Source", slow), Src("three", "Gone Source", fails = true)), before = { it.music.like(song(3)); it.music.arrangeSources(listOf("lists", "two", "one", "three")) }, page = { _, n -> MusicScreen(n) }) { s, nav ->
+            val find = s.music.search; runOnIdle { s.music.query.edit { replace(0, length, "paper moonlight") }; scope.launch { s.music.search() } }
+            settle(3); onNodeWithText(tr("Best match")).assertDoesNotExist(); onNodeWithText(tr("Still looking…")).assertExists()
+            Thread.sleep(1500); settle(4); save("once-half-$lang-$on")
+            val best = find.once!!.best!!; assertEquals("Paper Moonlight", best.face.title); assertEquals(listOf("one", "lists"), best.at.map { it.song.source }); val were = find.once!!.songs.map { it.key }
+            onNodeWithText(tr("Best match")).assertExists()
+            slow.complete(Unit); settle(5); assertFalse(find.searching); assertEquals(were, find.once!!.songs.map { it.key }); assertEquals(listOf("two", "one", "lists"), find.once!!.best!!.at.map { it.song.source })
+            save("once-all-$lang-$on")
+            if (on == On.Tv) { onNodeWithText("Paper Moonlight").performTouchInput { longClick() } } else onAllNodesWithText(tr("{1} sources", 3)).onFirst().performClick()
+            settle(4); save("once-places-$lang-$on"); onNodeWithText(tr("Play from")).assertExists()
+            if (on != On.Phone) assertTrue(onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty(), "nothing has the focus")
+            onAllNodes(hasText("First Source") and hasClickAction()).onLast().performClick(); settle(3); assertNull(nav.filters); assertEquals("one", s.music.player.now?.source); assertEquals("Paper Moonlight", s.music.player.now?.title)
+            runOnIdle { s.music.player.open = false }; settle(2)
+            // Pressed, a line plays from the first of them that has it.
+            onAllNodesWithText("Glasshouse").onFirst().performClick(); settle(3); assertEquals("two", s.music.player.now?.source)
+            onNodeWithText(tr("All sources")).performClick(); settle(3); save("once-where-$lang-$on"); onAllNodes(hasText("First Source") and hasClickAction()).onLast().performClick(); settle(3)
+            assertEquals("one", find.only); onNodeWithText(tr("All sources")).assertDoesNotExist(); if (on != On.Computer) onNodeWithText("Slow Source").assertDoesNotExist(); save("once-only-$lang-$on")
+            runOnIdle { find.only = null; find.kind = 3 }; settle(3); onAllNodesWithText("Glass Avenue").onFirst().assertExists(); save("once-artists-$lang-$on")
+            runOnIdle { find.kind = 1 }; settle(3); save("once-songs-$lang-$on"); runOnIdle { s.music.clearSearch() }; settle(3); assertNull(find.once)
         }
     } }
     @Test fun addSongs() { for ((lang, on) in listOf("en" to On.Phone, "ta" to On.Phone, "en" to On.Computer, "en" to On.Tv)) {

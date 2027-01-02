@@ -19,7 +19,9 @@ OUT=iosApp/build/${NAME:-$1}; APP=$OUT/StreamLah.app; FW=shared/build/bin/$KT/$K
 SYS=$(xcrun --sdk $SDK --show-sdk-path)
 # shaderc as an object of its own (tools/iphone-shaderc.sh says why).
 tools/iphone-shaderc.sh $MSLICE
-MPV=""; for f in iosApp/native/mpv/*.xcframework; do n=$(basename $f .xcframework); if [ -f iosApp/native/mpv-local/$MSLICE/$n.o ]; then MPV="$MPV iosApp/native/mpv-local/$MSLICE/$n.o"; elif [ -f $f/$MSLICE/lib$n.a ]; then MPV="$MPV $f/$MSLICE/lib$n.a"; else MPV="$MPV -F $f/$MSLICE -framework $n"; fi; done
+# Its audio filters with those Music's effects need (tools/apple-avfilter.sh says why).
+tools/apple-avfilter.sh ios
+MPV=""; for f in iosApp/native/mpv/*.xcframework; do n=$(basename $f .xcframework); if [ $n = Libavfilter ]; then MPV="$MPV .deps/avfilter/$MSLICE/libavfilter.a"; elif [ -f iosApp/native/mpv-local/$MSLICE/$n.o ]; then MPV="$MPV iosApp/native/mpv-local/$MSLICE/$n.o"; elif [ -f $f/$MSLICE/lib$n.a ]; then MPV="$MPV $f/$MSLICE/lib$n.a"; else MPV="$MPV -F $f/$MSLICE -framework $n"; fi; done
 rm -rf "$OUT"; mkdir -p "$APP/Frameworks" "$APP/engine" "$APP/compose-resources/composeResources"
 xcrun --sdk $SDK clang -c -fobjc-arc -O2 -target $TARGET -isysroot "$SYS" -F "$JDK" -I iosApp iosApp/Engine.m -o $OUT/Engine.o
 xcrun --sdk $SDK swiftc $OPT -target $TARGET -sdk "$SYS" -F "$FW" -F "$JDK" iosApp/main.swift $OUT/Engine.o -framework Shared -framework OpenJDKRuntime \
@@ -46,6 +48,8 @@ xcrun actool iosApp/Assets.xcassets --compile "$APP" --platform $SDK --minimum-d
 /usr/libexec/PlistBuddy -c "Merge $OUT/icons.plist" "$APP/Info.plist" >/dev/null
 /usr/libexec/PlistBuddy -c "Add :DTPlatformName string $SDK" "$APP/Info.plist"
 cp engine-desktop/lib/*.jar "$APP/engine/"
+# Extensions' screens made with Compose (engine-compose-light: the computers' lib/compose needs graphics an iPhone's Java has none of).
+cp engine-desktop/lib/compose-light/*.jar "$APP/engine/"
 # Manga: its host and libraries, loaded by manga-entry.jar (beside the engine) on their own.
 mkdir -p "$APP/engine/manga"; cp engine-desktop/lib/manga/*.jar "$APP/engine/manga/"
 cp -R shared/build/generated/compose/resourceGenerator/preparedResources/commonMain/composeResources "$APP/compose-resources/composeResources/com.streamlah.res"

@@ -173,10 +173,10 @@ fun ServersPage(nav: Nav) {
                 ServerKind.Website -> ""
             }, type.small, Modifier.padding(start = 2.dp, bottom = 2.dp), maxLines = 4)
             if (kind != ServerKind.Plex) {
-                Field(address, if (kind == ServerKind.Smb) tr("NAS name or address") else tr("Address"), Modifier.fillMaxWidth().focusRequester(form), ImeAction.Next, ground = Ink.base) { next() }
-                if (kind.files) Field(folder, tr("Folder"), Modifier.fillMaxWidth(), ImeAction.Next, ground = Ink.base) { next() }
-                val name = @Composable { m: Modifier -> Field(user, tr("Name"), m, ImeAction.Next, ground = Ink.base) { next() } }
-                val pass = @Composable { m: Modifier -> Field(password, tr("Password"), m, ImeAction.Done, hidden = true, ground = Ink.base) { add() } }
+                Field(address, if (kind == ServerKind.Smb) tr("NAS name or address") else tr("Address"), Modifier.fillMaxWidth().focusRequester(form), ImeAction.Next, ground = Ink.well) { next() }
+                if (kind.files) Field(folder, tr("Folder"), Modifier.fillMaxWidth(), ImeAction.Next, ground = Ink.well) { next() }
+                val name = @Composable { m: Modifier -> Field(user, tr("Name"), m, ImeAction.Next, ground = Ink.well) { next() } }
+                val pass = @Composable { m: Modifier -> Field(password, tr("Password"), m, ImeAction.Done, hidden = true, ground = Ink.well) { add() } }
                 if (wide) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) { name(Modifier.weight(1f)); pass(Modifier.weight(1f)) } else { name(Modifier.fillMaxWidth()); pass(Modifier.fillMaxWidth()) }
             }
             Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {

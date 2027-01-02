@@ -96,8 +96,8 @@ fun DockedPanel(page: DockedPage) {
     Column(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures {} }) {
         // Clear of a Mac's window buttons, at its top left.
         Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 84.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(page.title, type.label, Modifier.weight(1f), 1)
-            Box(Modifier.size(40.dp).pressable(20.dp) { page.shut() }.semantics { contentDescription = tr("Close") }, Alignment.Center) { Icon(Icons.close, 18.dp) }
+            Txt(page.title, type.label.copy(color = Color.White), Modifier.weight(1f), 1)
+            Box(Modifier.size(40.dp).pressable(20.dp) { page.shut() }.semantics { contentDescription = tr("Close") }, Alignment.Center) { Icon(Icons.close, 18.dp, Color.White) }
         }
         Box(Modifier.fillMaxSize().testTag("docked page").onGloballyPositioned { c -> val at = c.positionInWindow(); page.place(at.x, at.y, c.size.width.toFloat(), c.size.height.toFloat()) }, Alignment.Center) { Busy() }
     }

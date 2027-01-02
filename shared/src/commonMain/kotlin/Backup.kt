@@ -38,7 +38,7 @@ data class Backup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_
  * full look and reading ahead made a TV slow.
  */
 internal fun Prefs.takenOn(here: Prefs, same: Boolean): Prefs = copy(downloadPlace = here.downloadPlace, lookAsked = here.lookAsked, turning = turning.copy(langAsked = here.turning.langAsked)).let { q ->
-    if (same) q else q.copy(graphics = here.graphics, moves = here.moves, solid = here.solid, glassy = here.glassy, textSize = here.textSize, posterSize = here.posterSize, compact = here.compact,
+    if (same) q else q.copy(turning = q.turning.copy(tvRows = here.turning.tvRows), graphics = here.graphics, moves = here.moves, solid = here.solid, glassy = here.glassy, textSize = here.textSize, posterSize = here.posterSize, compact = here.compact,
         quality = here.quality, upscale = here.upscale, upscaleAll = here.upscaleAll, upscaleHinted = here.upscaleHinted, buffer = here.buffer, keepBehind = here.keepBehind,
         software = here.software, secondPlayer = here.secondPlayer, surround = here.surround, player = here.player, livePlayer = here.livePlayer) }
 

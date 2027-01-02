@@ -157,9 +157,9 @@ private fun BoxScope.TokenPanel(x: Tracker, page: String, onClose: () -> Unit, o
                     Column(Modifier.weight(1f)) { Txt(tr("Sign in to {1}", x.label), type.title, maxLines = 2); Txt(x.note, settingNote(type), Modifier.padding(top = 3.dp), 2) }
                 }
                 Txt(tr("Sign in on its page, make a token there and paste it here. It lasts a year."), settingNote(type), maxLines = 6)
-                Field(token, tr("Token"), Modifier.focusRequester(first).fillMaxWidth(), ImeAction.Done, ground = Ink.base) { save() }
+                Field(token, tr("Token"), Modifier.focusRequester(first).fillMaxWidth(), ImeAction.Done, ground = Ink.well) { save() }
                 if (busy) Txt(tr("Checking"), settingNote(type), maxLines = 1) else wrong?.let { Said(bad(it)) }
-                if (!store.platform.isTv) Row(Modifier.fillMaxWidth().pressable(16.dp) { store.platform.openPage(page) }.background(Ink.base, RoundedCornerShape(16.dp)).border(1.dp, Ink.line, RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                if (!store.platform.isTv) Row(Modifier.fillMaxWidth().pressable(16.dp) { store.platform.openPage(page) }.background(Ink.well, RoundedCornerShape(16.dp)).border(1.dp, Ink.line, RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     Box(Modifier.size(32.dp).background(Ink.line, RoundedCornerShape(10.dp)), Alignment.Center) { Icon(Icons.key, 16.dp, Ink.pandan) }
                     Column(Modifier.weight(1f)) { Txt(tr("Make a token"), settingName(type), maxLines = 2); Txt(short, settingNote(type), maxLines = 2) }
                     Icon(Icons.forward, 16.dp, Ink.mute)

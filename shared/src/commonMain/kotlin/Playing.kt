@@ -7,7 +7,7 @@ import kotlinx.serialization.json.*
 /** A subtitle's line: shown from [fromMs] to [toMs] into the video. */
 data class Cue(val fromMs: Long, val toMs: Long, val text: String)
 
-@Immutable data class Track(val id: String, val label: String, val lang: String?, val on: Boolean, /** Announced inside the picture, often with nothing in it: never chosen for a person. */ val maybe: Boolean = false) {
+@Immutable data class Track(val id: String, val label: String, val lang: String?, val on: Boolean, /** Announced inside the picture, often with nothing in it: never chosen for a person. */ val maybe: Boolean = false, /** Marked in the video as only signs and lines in another language. */ val forced: Boolean = false) {
     /** The source doesn't say its language ([named]). */
     val unnamed get() = Regex("Other(?: \\d+)?").matches(label)
 }
@@ -77,6 +77,13 @@ const val LIVE_HERE = "here"
     /** How big posters are on each kind of device ([screenKind]: "tv", "computer", "phone"), in hundredths, the person's on every device of that kind:
      *  a small TV's 200% is too big on a phone. A kind not set yet has [Prefs.posterSize] ([posterSizeOn]). */
     val sizes: Map<String, Int> = emptyMap(),
+    /** On a TV, how big Keep watching's cards are, in hundredths; 0, as [sizes] says up to [WATCH_MOST] ([watchSizeOn]). The person's: synced with the rest of "posters". */
+    val watchSize: Int = 0,
+    /** On a TV, how big the posters of Search, Library and other pages are, in hundredths; 0, as [sizes] says up to [GRID_MOST] ([gridCard]). Synced with the rest of "posters". */
+    val gridSize: Int = 0,
+    /** Whether titles are laid out for landscape pictures, where that was chosen above what Search found: by the source's id, or a category's [everywhereIn]. The rest go by their pictures ([Shapes]).
+     *  A private space's are never here ([Store.choseAcross]). Synced with the rest of "posters". */
+    val across: Map<String, Boolean> = emptyMap(),
     /** A source's title keeps its own name on its page, in the player and in Keep watching, in words (issue 45: "Tantara Season 1 (P.1 & P.2) NetFlix : Dual-Audio…"),
      *  not the name its details give nor TMDB's logo. Off at first. The person's: synced with the profile's own ("posters"). */
     val siteNames: Boolean = false,
@@ -90,6 +97,8 @@ const val LIVE_HERE = "here"
     val noPoster: Boolean = false,
     /** How a title already watched looks among others ([SeenLook]; Discord, Zaidu Baidu). Synced with the rest of "posters". */
     val seen: SeenLook = SeenLook.Grey,
+    /** Ambient light on pages and in a video's black bars, and what liquid glass is made of ([Lights]; Discord, KnightX). Synced with the rest of "posters"; the pages' and the glass also in the look's code. */
+    val lights: Lights = Lights(),
 )
 
 /** A watched title's poster: without its colour and with a tick, with the tick only, or as any other (its ribbon, where it is on a list). */
@@ -120,10 +129,15 @@ enum class EpisodeLayout(val word: String) {
     val rowsSearch: Boolean = false,
     /** Streamlah TV's Home has the categories (Movies & Dramas, Shorts, Anime) in its top line; off, as at first, only Home's button does. Each profile's own. */
     val homeKinds: Boolean = false,
-    /** Streamlah TV's Search has a remote's keys on the page ([TvSearchKeys]); off, only its box, for a remote app's or the system's keyboard. Each profile's own. */
-    val tvKeys: Boolean = true,
+    /** Streamlah TV's Search has a remote's keys on the page ([TvSearchKeys]); off, as at first, only its box, for a remote app's or the system's keyboard. Each profile's own.
+     *  Kept as "searchKeys": "tvKeys" was on at first (1.5.2), and sync wrote that on for everyone, chosen or not. */
+    @kotlinx.serialization.SerialName("searchKeys") val tvKeys: Boolean = false,
     /** How many seconds a video is paused before its details come over it ([Prefs.pauseDetails], [PAUSE_WAITS]). Here as Prefs has no room for a field of its own. */
     val pauseAfter: Int = 5,
+    /** How the age rating and what is in a title look as it starts ([Prefs.startRating]). Each profile's own (here as Prefs has no room). */
+    val adviceLook: AdviceLook = AdviceLook.List,
+    /** The player says when what plays will be over, above the end of its line of time and on the pause's details ([endsAt]). Here as Prefs has no room for a field of its own. */
+    val endsAt: Boolean = true,
     /** The sources whose streams play first, in the person's order (Player → Streams, FirstSources.kt): add-ons, scrapers, extensions, servers. Each profile's own. */
     val first: List<FirstSource> = emptyList(),
     /** Of streams within the quality set, which file is first: as it suits (as before), the largest or the smallest. Each profile's own. */
@@ -141,9 +155,10 @@ enum class EpisodeLayout(val word: String) {
     val startPaused: Boolean = false,
     /** The phone's remote of a TV or computer: how its keys feel and what it opens with. Each profile's own (here as Prefs has no room). */
     val remote: RemoteFeel = RemoteFeel(),
-    /** A TV's remote goes through Live TV's channels as a television's does ([Surf]); off, as at first, its keys are the player's. Each profile's own. */
-    val surf: Boolean = false,
-    /** The same of a computer's keyboard: a choice of its own, as Up and Down are the sound there until it is made. */
+    /** A TV's remote goes through Live TV's channels as a television's does ([Surf]); off, its keys are the player's. Each profile's own. Kept as "surfTv":
+     *  "surf" was off at first (1.5.2), and sync wrote that off for everyone, chosen or not, which would have held them all there. */
+    @kotlinx.serialization.SerialName("surfTv") val surf: Boolean = true,
+    /** The same of a computer's keyboard: a choice of its own, as Up and Down are the sound there until it is made. Off at first. */
     val surfDesk: Boolean = false,
     /** The channels' numbers there are those their list or server gives; off, Favourites are 1, 2, 3… in their order ([numbered]). */
     val listNumbers: Boolean = false,
@@ -156,12 +171,20 @@ enum class EpisodeLayout(val word: String) {
     val askPlace: Boolean = false,
     /** With a Home for each kind, the Library holds them all together still, as with One Home for everything ([libraryOwn]). Each profile's own. */
     val oneLibrary: Boolean = false,
-    /** The Library's shelves that don't show ("media:Manga", Completed, "tracker:anilist"); a collection's is its own ([OwnList.away]). Each profile's own. */
+    /** The Library's shelves that don't show ("media:Manga", Completed, "tracker:anilist"; All, "own:Manga" for a kind's tab in its own Library: [mainOff]); a collection's is its own ([OwnList.away]). Each profile's own. */
     val shelvesOff: Set<String> = emptySet(),
     /** Where those shelves are among the Library's, from 1; a collection's is its own ([OwnList.place]). Each profile's own. */
     val shelfPlaces: Map<String, Int> = emptyMap(),
+    /** The Library's filters ([LibraryOnly], by name) that leave titles out, and those newer than [Prefs.libraryOnly] that show only theirs: words, here, as an
+     *  app from before them can't read a filter it doesn't know there, and would leave all the settings synced to it. Each profile's own. */
+    val leftOut: Set<String> = emptySet(), val onlyToo: Set<String> = emptySet(),
     /** Shows hidden from This week, the calendar and Home's new episodes, by [calendarMark]: a mark of the name, not the name. Each profile's own. */
     val offCalendar: Set<String> = emptySet(),
+    /** How many new chapters aren't read, on the Library's bell ([UpdatesAndBookmarks]); off, the bell alone (mckXsun, Discord). Each profile's own. */
+    val updatesCount: Boolean = true,
+    /** A video is among Android's media controls, with its name and picture; off, only music and audiobooks are, and earbuds' buttons still reach the video
+     *  ([Watching.shown]; Turan Parsha, Discord: a scrobbler took films for songs). Each profile's own (here as Prefs has no room). */
+    val videoCard: Boolean = true,
 )
 
 /** How strongly a key of the phone's remote is felt. */
@@ -176,6 +199,9 @@ enum class Buzz(val word: String) { Off("Off"), Gentle("Gentle"), Firm("Firm"); 
     /** Android: the phone's volume keys set the screen's volume while the remote is open. */
     val volumeKeys: Boolean = true,
 )
+
+/** The age rating and what is in it as a video starts ([Orders.adviceLook]): a line for each in words, or all on one pill with dots for how much. */
+@Serializable enum class AdviceLook(val word: String) { List("List"), Pill("Dots"); val label get() = tr(word) }
 
 /** The choices of [Orders.pauseAfter], in seconds. */
 val PAUSE_WAITS = listOf(5, 10, 30, 60, 120, 300)
@@ -257,6 +283,12 @@ fun prefsMoved(o: JsonObject, mine: JsonObject): JsonObject = speedMoved(explore
     val outline: Int = 100,
     /** How much of the screen's width a line may take, in hundredths, kept to the middle: a longer one goes on to the next line (Fallingsky, Discord). 100: the whole width, as before. */
     val width: Int = 100,
+    /** With the sound in the person's own language only signs and foreign lines, else whole subtitles ([ForcedSubtitles.kt]; Sandeep, Discord). Not a look: kept by [Prefs.plainText]. */
+    val forced: Boolean = false,
+    /** What is heard ("[door slams]") and who speaks ("JOHN:") left out of the lines ([withoutSounds]). Kept by [Prefs.plainText] too. */
+    val noSounds: Boolean = false,
+    /** The sound's languages as set in Settings, before one was picked in the player ([soundPicked]): that one is listened to, not therefore understood. Null: none picked since. */
+    val knows: List<String>? = null,
 )
 
 /** The speed videos start at, for each type apart (Du5ht, Discord: films at 1.5x, the rest as they are): 1 until one is chosen, in Settings or in the player. Audiobooks' is [Prefs.listenSpeed]. */
@@ -302,6 +334,8 @@ fun speedMoved(o: JsonObject): JsonObject {
     /** The languages of the sound a download keeps ([languagesOf]'s names; [ALL_SOUNDS] alone: every one; empty: the video's main one), as last chosen; null: those the
      *  person listens in ([downloadSounds]). Here as Prefs has no room for a field of its own. This device's, as its other downloads' settings are. */
     val downloadSounds: List<String>? = null,
+    /** What is on the TV's own home screen ([TvRow]). Here as Prefs has no room for a field of its own. This device's: each TV has its own room and people in it. */
+    val tvRows: Set<TvRow> = setOf(TvRow.Watching),
 )
 
 /** The choices of [Turning.scrapers]: 0 is the device's own. */
@@ -652,7 +686,7 @@ data class Prefs(
     /** The app a title plays in: null here, "ask", or another's package. Live TV's own choice where there is one. */
     fun playerFor(live: Boolean): String? = if (!live || livePlayer.isEmpty()) player else livePlayer.takeIf { it != LIVE_HERE }
     /** Subtitles as they first look. */
-    fun plainText() = Prefs().let { d -> copy(size = d.size, raise = d.raise, ground = d.ground, text = d.text, textSolid = d.textSolid, edge = d.edge, bold = d.bold, font = d.font, box = d.box, boxTint = d.boxTint, textRgb = d.textRgb, edgeRgb = d.edgeRgb, edgeSolid = d.edgeSolid, boxRgb = d.boxRgb, encoding = d.encoding, subtitles = d.subtitles) }
+    fun plainText() = Prefs().let { d -> copy(size = d.size, raise = d.raise, ground = d.ground, text = d.text, textSolid = d.textSolid, edge = d.edge, bold = d.bold, font = d.font, box = d.box, boxTint = d.boxTint, textRgb = d.textRgb, edgeRgb = d.edgeRgb, edgeSolid = d.edgeSolid, boxRgb = d.boxRgb, encoding = d.encoding, subtitles = d.subtitles.copy(forced = subtitles.forced, noSounds = subtitles.noSounds, knows = subtitles.knows)) }
 }
 
 /** What a novel's page looks like: its ground and its ink. */
@@ -701,9 +735,16 @@ data class ReaderLook(
     val clock: ReadClock = ReadClock(),
     /** Page by page: how one page goes over to the next. */
     val turn: PageTurn = PageTurn.Curl,
-    /** A long strip goes straight on into the next chapter, its pages after the last one's (Silent Monarch, Discord); off, as at first, it is pulled or pressed for. */
+    /** A long strip goes straight on into the next chapter, its pages after the last one's (Silent Monarch, Discord), and back into the one before, above its first (Lims); off, as at first, it is pulled or pressed for. */
     val flow: Boolean = false,
+    /** Page by page: read panel by panel ([PanelView]), a tap going on to the next, close up. */
+    val panels: Boolean = false,
+    /** What the panels not read look like meanwhile. */
+    val otherPanels: OtherPanels = OtherPanels.Dimmed,
 )
+
+/** Read panel by panel, the others: [Dimmed], or those to come [Hidden] until they are come to. */
+enum class OtherPanels(val word: String) { Dimmed("Dimmed"), Hidden("Hidden until you get to them"); val label get() = tr(word) }
 
 /**
  * How a manga's or a novel's page goes over to the next, page by page (genome, Discord): [Curl] as paper does ([paperTurn]),
@@ -753,7 +794,7 @@ fun readingFor(tags: List<String>, lang: String?): Reading {
     }
 }
 enum class Graphics(val word: String) { Auto("What suits this device"), Light("Lighter"), Full("Full"); val label get() = tr(word) }
-/** Classic: solid. The others are frosted glass: icons only; icons only and small while scrolling down; icons with their names. */
+/** Classic: solid, or glass where glass is on ([Ink.glass]), its open tab on the accent. The others are frosted glass: icons only; icons only and small while scrolling down; icons with their names. */
 /** A phone's tabs ([Prefs.dock]). [Islands]: on Home, the source, the tabs folded into one button and the profile, side by side at the bottom (Islands.kt); elsewhere as [Compact]. [Wheel]: the tabs on a wheel between two buttons of the tab's own, on every tab (Wheel.kt). */
 enum class Dock(val word: String) { Classic("Classic"), Compact("Compact"), Adaptive("Adaptive"), Expanded("Always expanded"), Islands("Islands"), Wheel("Wheel"); val label get() = tr(word) }
 /** Keep watching's cards as chosen, else posters on a phone or tablet and the episode's picture on a television or computer. */
@@ -1007,7 +1048,7 @@ private val otherLanguages: Set<String> = listOf(
 /** Codes that are also words in a track's name ("Español de España", "English UK", "No subtitles"): taken only as its language's code. */
 private val wordsToo = setOf("de", "it", "no", "nb", "nn", "he", "uk", "da", "el", "pb", "sl", "fi", "per", "mac", "tel", "mal", "ben", "fin", "dan", "pol", "hun", "bos", "scc", "scr", "slo", "rum", "iw", "por", "or", "as", "mar", "pan", "kan", "ori", "my", "bur")
 
-private fun speaks(t: Track, language: String): Boolean {
+internal fun speaks(t: Track, language: String): Boolean {
     val words = tongueWords[language] ?: return same(t.label, language) || same(t.lang, language)
     val code = t.lang?.lowercase()?.substringBefore('-')?.substringBefore('_')
     if (code != null && code in words) return true
@@ -1019,7 +1060,7 @@ private fun speaks(t: Track, language: String): Boolean {
 }
 
 /** Only signs, songs or foreign lines: not what a person who wants subtitles means. */
-private fun partly(t: Track) = Regex("forced|signs|songs|commentary", RegexOption.IGNORE_CASE).containsMatchIn(t.label)
+internal fun partly(t: Track) = t.forced || Regex("forced|signs|songs|commentary", RegexOption.IGNORE_CASE).containsMatchIn(t.label)
 
 /**
  * The track to begin with, or null for none. [wanted] is a track's name as it was picked, or a language; empty is none.
@@ -1052,7 +1093,7 @@ fun chooseSubtitle(tracks: List<Track>, wanted: String, language: String): Pair<
 }
 
 /** Whether it says a language, by its code or its name, one of [languagesOf] or not ("Cebuano"). */
-private fun Track.saysLanguage(): Boolean {
+internal fun Track.saysLanguage(): Boolean {
     val code = lang?.lowercase()?.substringBefore('-')?.substringBefore('_')
     if (code != null && code.length in 2..3 && code.all { it in 'a'..'z' } && code !in setOf("und", "mis", "mul", "zxx")) return true
     if (languagesOf.keys.any { speaks(this, it) }) return true

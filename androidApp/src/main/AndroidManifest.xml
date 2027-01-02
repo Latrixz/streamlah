@@ -12,6 +12,9 @@
     <!-- The look for new episodes (NewJob) stays set after the device restarts. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Streamlah's rows on a TV's own home screen (TvHome.kt): given as it is installed, and only its own rows are seen. -->
+    <uses-permission android:name="com.android.providers.tv.permission.READ_EPG_DATA" />
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
     <!-- Downloads kept in the Download folder: Android 11 and later let an app write there unasked. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <!-- Find my downloads: those kept before the app was installed again aren't its own to Android any more. Asked for only there. -->
@@ -70,6 +73,10 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="streamlah-assistant.airroom.workers.dev" android:pathPrefix="/title/" />
+                <data android:pathPrefix="/sound/" />
+                <data android:pathPrefix="/look/" />
+                <data android:pathPrefix="/playlist/" />
+                <data android:pathPrefix="/fill" />
             </intent-filter>
             <!-- Videos other apps hand over ("Open with"): a file manager's, a NAS app's, a browser's link. -->
             <intent-filter>
@@ -108,6 +115,39 @@
                 <data android:mimeType="application/x-bittorrent" />
             </intent-filter>
         </activity>
+        <!-- Music and the Browser, for what other apps open and the phone's own list of default apps (jeckson on Discord, 2027-01-01).
+             By themselves, so Streamlah TV's build, which has music but no Browser, doesn't say it has one ("whole" in build.gradle.kts). -->
+        <activity-alias android:name=".OpensMusic" android:targetActivity=".HomeActivity" android:exported="true">
+            <!-- Songs from a file manager, a browser or another app. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+                <data android:mimeType="application/x-ogg" />
+            </intent-filter>
+            <!-- "Open my music app": a keyboard's key, a car, an assistant. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.APP_MUSIC" />
+            </intent-filter>
+        </activity-alias>
+        <!-- Any link: what Android asks of an app to let it be the default browser. -->
+        <activity-alias android:name=".OpensPages" android:targetActivity=".HomeActivity" android:exported="true" android:enabled="${whole}">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+        </activity-alias>
         <!-- The launcher's entries, one for each icon (Settings › Appearance › App icon), one on at a time (AndroidPlatform.iconOnLeaving).
              Classic's has the name the screen had, so home screens' icons from before still open it; a TV only ever has Classic's. -->
         <activity-alias android:name=".AppActivity" android:targetActivity=".HomeActivity" android:exported="true">
@@ -155,6 +195,8 @@
             <intent-filter><action android:name="androidx.media3.session.MediaSessionService" /></intent-filter>
         </service>
             <receiver android:name="com.streamlah.UpdateResult" android:exported="false" />
+        <!-- The pictures of those rows, for the TV's home screen to read: nothing else is given (TvPictures). -->
+        <provider android:name="com.streamlah.TvPictures" android:authorities="${applicationId}.tvhome" android:exported="true" />
         <!-- The home screen's widgets (Widgets.kt): Continue watching / reading, with its choices, and Music. -->
         <receiver android:name=".ContinueWidget" android:exported="true" android:label="@string/widget_continue">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>

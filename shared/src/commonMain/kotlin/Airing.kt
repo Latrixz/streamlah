@@ -20,8 +20,32 @@ const val AIRING_FILE = "airing-months.json"
     fun out(now: Long) = if (timed) at <= now else day <= (now + zoneOffsetMs(now)).floorDiv(DAY_MS)
 }
 
-/** What was found of a title's episodes around the day it was asked ([checked]): none where nothing is known. */
-@Serializable data class AiringOf(val checked: Long, val eps: List<Aired> = emptyList())
+/**
+ * What was found of a title's episodes around the day it was asked ([checked]): none where nothing is known. [season] and
+ * [number], the last episode its source had then: what a show nobody dates is told by ([listedAiring]).
+ */
+@Serializable data class AiringOf(val checked: Long, val eps: List<Aired> = emptyList(), val season: Int? = null, val number: Int? = null)
+
+/** Of [titles], those not asked in 20 hours, the longest ago first: a big library is asked a few at a time, and its end must come too. */
+fun airingDue(titles: List<Title>, airing: Map<String, AiringOf>, now: Long): List<Title> =
+    titles.distinctBy { it.key }.filter { now - (airing[it.key]?.checked ?: 0) > 20 * 3_600_000L }.sortedBy { airing[it.key]?.checked ?: 0 }
+
+/** The last of [episodes], by season and number. */
+fun lastListed(episodes: List<Episode>): Pair<Int, Int>? = episodes.mapNotNull { e -> e.number?.let { (e.season ?: 1) to it } }.maxWithOrNull(compareBy({ it.first }, { it.second }))
+
+/**
+ * A show neither AniList nor TMDB has dates for, by its source's own [episodes]: one further than it had when last asked ([was])
+ * came out now, as far as anyone can tell. The first time only what it has is noted. What was known to be out stays known.
+ */
+fun listedAiring(was: AiringOf?, episodes: List<Episode>, now: Long): AiringOf {
+    val out = was?.eps.orEmpty().filter { it.episode != FILM_DAY && it.out(now) && now - it.at < AIR_BACK * DAY_MS }
+    val had = was?.number?.let { (was.season ?: 1) to it }
+    val last = lastListed(episodes) ?: return AiringOf(now, out, was?.season, was?.number)
+    val further = had != null && (last.first > had.first || last.first == had.first && last.second > had.second)
+    if (had != null && !further) return AiringOf(now, out, had.first, had.second)
+    val told = had == null || out.any { it.episode == last.second && (it.season ?: last.first) == last.first }
+    return AiringOf(now, if (told) out else out + Aired(last.second, last.first, now, timed = true), last.first, last.second)
+}
 
 /** How far back and ahead a title's days are asked for: last month whole and the two after this one, as the calendar goes (Calendar.kt). */
 const val AIR_BACK = 62L

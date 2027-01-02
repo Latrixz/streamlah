@@ -12,6 +12,7 @@ import org.jetbrains.skia.RuntimeEffect
 import org.jetbrains.skia.RuntimeShaderBuilder
 
 actual val glassBlurs = true
+actual val glassBends = true
 // Whole: Skia blurs in smaller steps by itself, and its filters are drawn at the scale they are shown at whatever is asked.
 actual val glassScale = 1f
 private val bends by lazy { RuntimeEffect.makeForShader(BENDS) }

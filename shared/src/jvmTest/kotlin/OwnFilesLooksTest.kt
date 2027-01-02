@@ -26,6 +26,7 @@ class OwnFilesLooksTest {
         override suspend fun fetch(url: String): String = throw java.io.IOException("offline")
         override suspend fun engine(request: String) = """{"id":1,"result":{}}"""
         override fun pickFiles(ends: Set<String>, onPicked: (List<PickedFile>) -> Unit): Boolean { picked++; onPicked(given); return true }
+        var says: Voice? = null; val heard = java.util.Collections.synchronizedList(ArrayList<Pair<String?, String?>>()); override val voice get() = says
         var asks = false; var there = SongsThere(emptyList(), emptyList())
         override val songFiles: SongFiles? = object : SongFiles {
             override val all get() = false; override val adds get() = true; override val asks get() = this@P.asks
@@ -73,6 +74,25 @@ class OwnFilesLooksTest {
         runOnIdle { nav.sheet!!.actions[1].second() }; waitUntil(timeoutMillis = 5000) { s.ownBooks.books.size == 2 }
         runOnIdle { nav.sheet = bookMenu(s, nav, s.ownBooks.books.last()) }
     } }
+    /** Read aloud in an own book, which has no source to say its language: who reads is chosen on the bar and in the settings, whether the book says its language or not. */
+    @Test fun bookVoice() { for ((where, says) in listOf("phone" to "en-GB", "phone" to "und", "phone" to null, "tv" to null)) show("own-book-voice-$says", "en", where, before = { s, p ->
+        p.says = object : Voice {
+            override suspend fun say(text: String, language: String?, rate: Float, voice: String?, onWord: (Int, Int) -> Unit) { p.heard += language to voice; delay(60_000) }
+            override fun stop() {}
+            override suspend fun voices() = listOf(VoiceChoice("ava", "Ava", "en-US", true, 2), VoiceChoice("evan", "Evan", "en-US", false, 1), VoiceChoice("mei", "Mei", "zh-CN", true, 2))
+        }
+        val f = File(p.dir, "v.epub").apply { writeBytes(smallBook("Salt", says)) }; s.ownBooks.add(listOf(PickedFile(f.name, f.path, false))); s.notice = null
+        assertEquals(says, s.ownBooks.books.single().lang)
+    }, page = { s, n -> val b = s.ownBooks.books.single(); NovelReaderScreen(remember { Screen.Novel(s.ownBooks.title(b), b.chapters.mapIndexed { i, c -> Episode(c.name, null, i + 1, c.data, null, null, null) }, 0) }, n) }) { s, nav, p ->
+        fun rest() = repeat(8) { Thread.sleep(50); waitForIdle() }
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithText("For my mother.", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        onAllNodesWithContentDescription("Read aloud").onFirst().performClick(); waitUntil(timeoutMillis = 5000) { p.heard.isNotEmpty() }; rest()
+        assertEquals("en", p.heard.last().first); onNodeWithText("Ava").performClick(); rest()
+        onNodeWithText("Mei", substring = true).assertDoesNotExist(); onNodeWithText("Evan", substring = true).performClick(); runOnIdle { nav.sheet = null }; rest()
+        assertEquals("evan", s.prefs.bookVoices["en"]); assertEquals("en" to "evan", p.heard.last()); onNodeWithText("Evan").assertExists()
+        onNodeWithContentDescription("Reader settings").performClick(); rest(); onAllNodesWithText("Read aloud").onFirst().performClick(); rest()
+        onNodeWithText("Voice  ·  ", substring = true).assertExists(); onAllNodesWithText("Evan", substring = true).assertCountEquals(2)
+    } }
     /** A book whose file isn't here: said on its page, with choosing it; no Download. */
     @Test fun fileElsewhere() = show("own-book-away", before = ::books, page = { s, n -> val sc = remember { Screen.DetailsOf(s.ownBooks.title(s.ownBooks.books[0])) }; DetailsScreen(sc, n) }) { _, _, p ->
         waitUntil(timeoutMillis = 5000) { onAllNodesWithText("Choose its file").fetchSemanticsNodes().isNotEmpty() }
@@ -88,6 +108,35 @@ class OwnFilesLooksTest {
         onNodeWithText(tr("Not music")).performClick(); assertEquals(SongSkip.NotMusic.name, (nav.stack.last() as Screen.FoundMusic).show)
         onNodeWithText("Music").performClick(); waitUntil(timeoutMillis = 3000) { "/Music" in s.ownSongs.kept.out }; onNodeWithText("Music").performClick(); waitUntil(timeoutMillis = 3000) { s.ownSongs.songs.size == 11 } } }
     private suspend fun songs2(s: Store, p: P) = songs(s, p)
+    private suspend fun deep(s: Store, p: P) { val at = "/storage/emulated/0"; val dirs = listOf("Music/Jay Chou/Fantasy", "Music/Jay Chou/Live", "Music/Nadia Rahman", "BCR/2026-12-30", "BCR/2026-12-31", "Download", "")
+        p.there = SongsThere(dirs.map { d -> "$at/$d".trimEnd('/').let { VideoFolder(it, it.substringAfterLast('/')) } }, (0 until 28).map { n -> found(n).let { f -> val d = "$at/${dirs[n % 7]}".trimEnd('/'); SongFound("$d/$n.mp3", "$d/$n.mp3", d, f.size, f.at, AudioTags("Song $n", "Artist", "Album", 200_000)) } })
+        s.ownSongs.look(); withTimeout(10_000) { while (s.ownSongs.looking != null || !s.ownSongs.kept.used) delay(10) } }
+    /** The folders as they lie in each other: opened, turned off with all in them, looked for by name; a recorder's calls off at first. By a remote: OK is the switch, Right and Left open and close. */
+    @Test fun folders() { for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "phone" to "zh", "phone" to "ar", "tv" to "en", "wide" to "en")) show("own-music-folders", lang, where, before = ::deep, page = { _, n -> CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides if (lang == "ar") androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) { FoundMusicScreen(remember { Screen.FoundMusic() }, n) } }) { s, _, _ ->
+        fun rest() = repeat(6) { Thread.sleep(50); waitForIdle() }
+        fun to(name: String) { onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText(name)); rest() }
+        assertEquals(20, s.ownSongs.songs.size); to("Music"); val at = "/storage/emulated/0"
+        if (where == "tv") {
+            fun key(k: androidx.compose.ui.input.key.Key) { onAllNodes(isFocused()).onFirst().performKeyInput { pressKey(k) }; rest() }
+            // The page's own button has the focus first.
+            waitUntil(timeoutMillis = 3000) { onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }; rest(); to("Music"); onNodeWithText("Music").requestFocus(); rest(); onNodeWithText("Music").assertIsFocused()
+            key(androidx.compose.ui.input.key.Key.DirectionRight); to("Jay Chou"); key(androidx.compose.ui.input.key.Key.DirectionLeft); onNodeWithText("Jay Chou").assertDoesNotExist()
+            key(androidx.compose.ui.input.key.Key.DirectionCenter); assertEquals(setOf("$at/Music"), s.ownSongs.kept.out); key(androidx.compose.ui.input.key.Key.DirectionCenter); assertEquals(emptySet(), s.ownSongs.kept.out)
+            key(androidx.compose.ui.input.key.Key.DirectionRight)
+        } else {
+            onNodeWithText("Music").performClick(); rest(); to("Jay Chou"); onNodeWithText("Jay Chou").performClick(); rest()
+            runOnIdle { s.ownSongs.lookIn("$at/Music/Jay Chou", false) }; waitUntil(timeoutMillis = 3000) { s.ownSongs.songs.size == 12 }
+            // Past it, for the line to be clear of the buttons along the foot.
+            to(tr("From now on")); onNodeWithText("Live").performClick(); waitUntil(timeoutMillis = 3000) { s.ownSongs.songs.size == 16 }
+            // The switch of a folder with others in it is a press of its own: it stays open.
+            to("Download"); val row = onNodeWithText("BCR"); row.performTouchInput { click(if (lang == "ar") centerLeft + androidx.compose.ui.geometry.Offset(38.dp.toPx(), 0f) else centerRight - androidx.compose.ui.geometry.Offset(38.dp.toPx(), 0f)) }
+            waitUntil(timeoutMillis = 3000) { s.ownSongs.songs.size == 24 }; onNodeWithText("2026-12-30").assertDoesNotExist(); assertEquals(setOf("$at/Music/Jay Chou/Live", "$at/BCR"), s.ownSongs.kept.on)
+        }
+    } }
+    @Test fun folderSought() = show("own-music-sought", before = ::deep, page = { _, n -> FoundMusicScreen(remember { Screen.FoundMusic() }, n) }) { s, _, _ ->
+        onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasSetTextAction()); onNode(hasSetTextAction()).performTextInput("jay"); repeat(6) { Thread.sleep(50); waitForIdle() }
+        onNodeWithText("Jay Chou").assertExists(); onNodeWithText("Nadia Rahman").assertDoesNotExist(); onNodeWithText("Jay Chou").performClick(); waitUntil(timeoutMillis = 3000) { s.ownSongs.songs.size == 12 }
+    }
     @Test fun notAllowed() = show("own-music-ask", asks = true, page = { _, n -> FoundMusicScreen(remember { Screen.FoundMusic() }, n) }) { _, _, _ -> onNodeWithText("Allow").assertExists() }
     @Test fun reasons() = show("own-music-why", before = ::songs2, page = { _, n -> FoundMusicScreen(remember { Screen.FoundMusic(SongSkip.NotMusic.name) }, n) }) { s, _, _ ->
         onNodeWithText("Add anyway").performClick(); waitUntil(timeoutMillis = 3000) { s.ownSongs.songs.size == 12 }; onNodeWithText("Nothing is left here").assertExists() }

@@ -8,6 +8,7 @@
  * The channel: STREAMLAH_DISCORD_PARTY (a var) when set, else the bot's first text channel called "watch party"
  * (watch-party, 🍿│watch-party…), found once and kept in KV "partyChannel". The bot posts it
  * (STREAMLAH_DISCORD_BOT_TOKEN): it needs to see that channel, send messages and embed links there.
+ * With music: true it is a room for listening together, and goes to its own: STREAMLAH_DISCORD_LISTEN, or "listen together".
  */
 import { REPO, SHORT, GUIDE, esc } from "./telegram.js";
 
@@ -36,12 +37,12 @@ export const pretty = (code) => code.slice(0, 3) + " " + code.slice(3);
 export const link = (code) => `https://${SHORT}/party/${code}`;
 export const deep = (code) => `streamlah://party?code=${code}`;
 
-/** GET /party/<code>: the code, a button that opens the app in the party, and where to get it; with a preview for chat apps. */
-export function page(raw) {
+/** GET /party/<code> (?listen: friends' music, not a film): the code, a button that opens the app in the party, and where to get it; with a preview for chat apps. */
+export function page(raw, listens = false) {
   const code = String(raw || "").toUpperCase().replace(/[\s-]/g, "");
   if (!CODE.test(code)) return null;
-  const title = "Join my watch party on Streamlah";
-  const says = `Code ${pretty(code)}. Each of you plays it from your own sources, in step, with chat.`;
+  const title = listens ? "Listen to music with me on Streamlah" : "Join my watch party on Streamlah";
+  const says = `Code ${pretty(code)}. ${listens ? "One queue for all of you, each hearing it from your own sources at the same moment." : "Each of you plays it from your own sources, in step, with chat."}`;
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(says)}"><meta property="og:site_name" content="Streamlah">
@@ -50,24 +51,36 @@ export function page(raw) {
 main{padding:24px;max-width:28em}h1{font-size:1.5rem;margin:0 0 .4em}.c{font-size:2.6rem;font-weight:700;letter-spacing:.25em;margin:.4em 0 .6em}
 a.b{display:inline-block;background:#c6f04e;color:#0b0c0f;font-weight:600;text-decoration:none;padding:14px 26px;border-radius:26px}
 p{color:#a7a9b0;line-height:1.5}p a{color:#c6f04e}</style>
-<main><h1>🍿 Watch party</h1><div class="c">${pretty(code)}</div>
+<main><h1>${listens ? "🎧 Listen together" : "🍿 Watch party"}</h1><div class="c">${pretty(code)}</div>
 <a class="b" href="${deep(code)}">Open in Streamlah</a>
-<p>No Streamlah yet? <a href="${GUIDE}">Get it here</a>, then open this page again.<br>In Streamlah you can also enter the code under Settings → Watch party.</p></main></html>`;
+<p>No Streamlah yet? <a href="${GUIDE}">Get it here</a>, then open this page again.<br>In Streamlah you can also enter the code under ${listens ? "Music → Listen together" : "Settings → Watch party"}.</p></main></html>`;
 }
 
 /** What the app sent, held to what may be posted; or the reason it can't be. */
 export function asked(o) {
   const code = String(o?.code ?? "").toUpperCase().replace(/[\s-]/g, "");
   if (!CODE.test(code)) return { error: "code" };
+  const music = o.music === true;
   const name = plain(o.name, 32) || "Someone";
   const title = plain(o.title, 100);
   const episode = plain(o.episode, 60);
   const poster = typeof o.poster === "string" && POSTERS.test(o.poster) && o.poster.length < 400 ? o.poster : null;
-  return { code, name, title, episode, poster };
+  return music ? { code, name, title, artist: plain(o.artist, 80), music } : { code, name, title, episode, poster };
 }
 
 /** The card: who, what, the code, and a button to its page. */
 export function card(a) {
+  if (a.music) return {
+    embeds: [{
+      color: 0xc6f04e,
+      title: a.title ? `🎧 ${a.name} is listening to ${a.title}${a.artist ? ` · ${a.artist}` : ""}` : `🎧 ${a.name} is listening to music`,
+      description: `Code **${pretty(a.code)}**\nPress Listen along, or in Streamlah: Music → Listen together, enter the code. One queue for everyone in it, each from their own sources.`,
+      footer: { text: "Streamlah listen together" },
+      timestamp: new Date().toISOString(),
+    }],
+    components: [{ type: 1, components: [{ type: 2, style: 5, label: "Listen along", url: link(a.code) + "?listen" }] }],
+    allowed_mentions: { parse: [] },
+  };
   const what = a.title ? (a.episode ? `${a.title} · ${a.episode}` : a.title) : null;
   const embed = {
     color: 0xc6f04e,
@@ -90,23 +103,29 @@ const bot = (env, path, init = {}) => fetch(API + path, {
   headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}`, "content-type": "application/json", "user-agent": `DiscordBot (https://github.com/${REPO}, 1)`, ...(init.headers || {}) },
 });
 
-/** The watch party channel: set, kept, or found among the bot's servers' text channels. */
-export async function channel(env) {
-  if (env.STREAMLAH_DISCORD_PARTY) return env.STREAMLAH_DISCORD_PARTY;
-  const kept = await env.STATE.get("partyChannel");
+const keptAs = (music) => (music ? "listenChannel" : "partyChannel");
+/** The watch party channel, or the one for listening together: set, kept, or found among the bot's servers' text channels. */
+export async function channel(env, music = false) {
+  const set = music ? env.STREAMLAH_DISCORD_LISTEN : env.STREAMLAH_DISCORD_PARTY, called = music ? /listen[\s_-]*together/i : /watch[\s_-]*part/i;
+  if (set) return set;
+  const kept = await env.STATE.get(keptAs(music));
   if (kept) return kept;
   const guilds = await bot(env, "/users/@me/guilds").then((r) => (r.ok ? r.json() : []));
   for (const g of guilds) {
     const all = await bot(env, `/guilds/${g.id}/channels`).then((r) => (r.ok ? r.json() : []));
-    const c = all.filter((c) => c.type === 0 || c.type === 5).sort((a, b) => (a.position ?? 0) - (b.position ?? 0)).find((c) => /watch[\s_-]*part/i.test(c.name || ""));
-    if (c) { await env.STATE.put("partyChannel", c.id); return c.id; }
+    const c = all.filter((c) => c.type === 0 || c.type === 5).sort((a, b) => (a.position ?? 0) - (b.position ?? 0)).find((c) => called.test(c.name || ""));
+    if (c) { await env.STATE.put(keptAs(music), c.id); return c.id; }
   }
   return null;
 }
 
-/** POST /party: { code, name, title?, episode?, poster? } → { ok } or { error: code | gone | soon | many | discord }. */
+/** POST /party: { code, name, title?, episode?, poster? }, or { code, name, title?, artist?, music: true } → { ok } or { error: code | gone | soon | many | discord }. */
 /** Whether the room is open: asked through the binding to the party worker (PARTY), as one worker can't fetch another's workers.dev address on the same account (Cloudflare's error 1042, a 404). */
-const roomOpen = (env) => (code) => { const u = `${PARTY_SERVER}/v1/rooms/${code}`; return (env.PARTY ? env.PARTY.fetch(u) : fetch(u)).then((r) => r.status); };
+const roomOpen = (env) => async (code, music) => {
+  const u = `${PARTY_SERVER}/v1/rooms/${code}${music ? "?kinds=1" : ""}`, r = await (env.PARTY ? env.PARTY.fetch(u) : fetch(u));
+  // A film's party isn't one for music (and the other way round the server says there is none).
+  return music && r.status === 200 && (await r.json().catch(() => null))?.kind !== "music" ? 404 : r.status;
+};
 
 export async function party(env, req, roomThere = roomOpen(env)) {
   const a = asked(await req.json().catch(() => null));
@@ -116,16 +135,16 @@ export async function party(env, req, roomThere = roomOpen(env)) {
   if (await env.STATE.get(roomKey)) return { status: 429, body: { error: "soon" } };
   const times = Number(await env.STATE.get(ipKey)) || 0;
   if (times >= ADDRESS_MOST) return { status: 429, body: { error: "many" } };
-  const there = await roomThere(a.code).catch(() => 0);
+  const there = await roomThere(a.code, a.music).catch(() => 0);
   if (there === 404) return { status: 404, body: { error: "gone" } };
   if (there !== 200) return { status: 502, body: { error: "discord" } };
-  const ch = env.STREAMLAH_DISCORD_BOT_TOKEN && await channel(env).catch(() => null);
+  const ch = env.STREAMLAH_DISCORD_BOT_TOKEN && await channel(env, a.music).catch(() => null);
   if (!ch) return { status: 502, body: { error: "discord" } };
   const r = await bot(env, `/channels/${ch}/messages`, { method: "POST", body: JSON.stringify(card(a)) });
   if (!r.ok) {
     console.log("party", r.status, (await r.text()).slice(0, 300));
     // A channel taken away or closed to the bot: found again next time.
-    if (r.status === 403 || r.status === 404) await env.STATE.delete("partyChannel");
+    if (r.status === 403 || r.status === 404) await env.STATE.delete(keptAs(a.music));
     return { status: 502, body: { error: "discord" } };
   }
   await env.STATE.put(roomKey, "1", { expirationTtl: ROOM_EVERY });

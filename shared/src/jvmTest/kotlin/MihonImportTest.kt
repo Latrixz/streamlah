@@ -157,6 +157,48 @@ class MihonImportTest {
     }
 
     /**
+     * Discord: bookmarks didn't come. Each chapter bookmarked in Mihon is one here, at its chapter's start, opened without its title's page;
+     * once that is seen it is the source's own chapter, so the reader's key takes it away. None twice, and one of two groups' chapter 2 is that one.
+     */
+    @Test fun bringsBookmarks() = runBlocking {
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope))
+        fake.chapters = listOf("/c/2.5" to 2.5, "/other/2" to 2.0, "/c/2" to 2.0, "/c/1" to 1.0)
+        val store = Store(fake, scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        fun one(src: Long, url: String, name: String) = Msg().num(1, src).str(2, url).str(3, name).num(13, 2000).bool(100, true)
+            .msg(16, chapter("/c/1", 1f, true)).msg(16, chapter("/c/2", 2f, true).str(3, "Group").bool(5, true)).msg(16, chapter("/c/2.5", 2.5f, false, 4).bool(5, true))
+            .msg(104, Msg().str(1, "/c/2").num(2, 9000))
+        val b = gzip(Msg().msg(1, one(9, "/series/damn", "Damn Reincarnation")).msg(1, one(77, "/m/solo", "Solo Leveling"))
+            .msg(101, Msg().str(1, "Asura Scans").num(2, 9)).msg(101, Msg().str(1, "MangaDex").num(2, 77)).out.toByteArray())
+        val read = parseMihonBackup(b)!!
+        assertEquals(4, read.bookmarks)
+        // As it comes, its title's page not seen: put in by what the backup says.
+        fake.chapters = emptyList()
+        val counts = MihonCounts(); store.importMihon(Store.MihonPlan(read, emptyList(), 0), counts)
+        assertEquals(4, counts.bookmarks); assertEquals(4, store.saved.bookmarks.size)
+        val t = store.saved.withSource.single()
+        fun own() = store.bookmarks(t).map { it.second }
+        assertEquals(listOf("/c/2" to 2, "/c/2.5" to null), own().map { chapterAddress(it.data) to it.number })
+        assertEquals(listOf(9000L, 2000L), own().map { it.at }); assertTrue(own().all { it.page == 0 })
+        assertEquals("Group", Json.parseToJsonElement(own()[0].data).jsonObject["scanlator"]!!.jsonPrimitive.content)
+        assertTrue(openBookmark(own()[0]) is Screen.Read)
+        // Again: none twice.
+        val again = MihonCounts(); store.importMihon(Store.MihonPlan(read, emptyList(), 0), again); assertEquals(0, again.bookmarks); assertEquals(4, store.saved.bookmarks.size)
+        // Its page seen: the source's own chapters, each by its address.
+        fake.chapters = listOf("/c/2.5" to 2.5, "/c/2" to 2.0, "/other/2" to 2.0, "/c/1" to 1.0)
+        store.forgetKnown(t.key); val d = store.details(t)
+        assertEquals(listOf("/c/2", "/c/2.5"), own().map { chapterAddress(it.data) })
+        assertTrue(own().all { x -> d.episodes.any { it.data == x.data } }); assertEquals(4, store.saved.bookmarks.size)
+        store.importMihon(Store.MihonPlan(read, emptyList(), 0)); assertEquals(4, store.saved.bookmarks.size)
+        // The reader's key at that page takes it away.
+        val e = d.episodes.single { chapterAddress(it.data) == "/c/2" }
+        assertEquals(false, store.toggleBookmark(Bookmark(t, e.data, e.name, e.season, e.number, page = 0))); assertEquals(1, own().size)
+        // One of a source not here is kept for when it is.
+        assertEquals(2, store.saved.bookmarks.values.count { it.title.name == "Solo Leveling" })
+    }
+
+    /**
      * Discord (Great_love_immortal): 17 titles in Keep reading of a Mihon history of 1,300. All of it is kept, whatever its sources
      * answer: more than were opened (20) or kept (200) before, one whose source is gone, and each by its own chapter once opened.
      */
@@ -398,6 +440,27 @@ class MihonImportTest {
         store.updateLibrary(byHand = true, only = store.saved.library); assertEquals("No new chapters", store.notice)
     }
 
+    /** Updated from Manga's Library, or a shelf by itself, it says so (a user: "I update just now, but timing is wrong", still 3 h ago). */
+    @Test fun updatedWhen() = runBlocking {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        val src = store.sources.single { it.manga == "9" }
+        store.toggleSaved(Title("Damn Reincarnation", "/series/damn", src.id, type = MangaParts.KIND))
+        store.updateLibrary(byHand = true)
+        val old = store.platform.now() - 3 * 3_600_000L
+        fun aged() { store.chapterLog = store.chapterLog.copy(at = old, kinds = emptyMap(), asked = store.chapterLog.asked.mapValues { old }) }
+        aged(); assertEquals(old, store.updatedAt(null, Media.Manga))
+        store.updateLibrary(byHand = true, kind = Media.Manga)
+        assertTrue(store.updatedAt(null, Media.Manga) > old)
+        // Novels weren't, nor the whole library, which is still due by its own time.
+        assertEquals(old, store.updatedAt(null, Media.Novels)); assertEquals(old, store.updatedAt(null))
+        aged(); store.updateLibrary(byHand = true, only = store.saved.library)
+        assertTrue(store.updatedAt(store.saved.library) > old); assertEquals(old, store.updatedAt(null, Media.Manga))
+        // A title added since, never asked: the shelf isn't said to be updated by it.
+        assertEquals(old, store.updatedAt(store.saved.library + Title("Another", "/series/another", src.id, type = MangaParts.KIND)))
+    }
+
     /** A title for adults by its genres, of a source that has both, is apart in the plan too. */
     @Test fun nsfwByItsGenres() = runBlocking {
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope)
@@ -505,7 +568,7 @@ class MihonImportTest {
         val files = java.util.concurrent.ConcurrentHashMap<String, String>()
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), s1), files = files), s1)
         store.start().join()
-        fun one(url: String, name: String, genre: String) = Msg().num(1, 9).str(2, url).str(3, name).str(7, genre).num(17, 1).bool(100, true)
+        fun one(url: String, name: String, genre: String) = Msg().num(1, 9).str(2, url).str(3, name).str(7, genre).num(17, 1).bool(100, true).msg(16, chapter("$url/1", 1f, true).bool(5, true))
         val b = gzip(Msg().msg(1, one("/x", "Not for all", "Hentai")).msg(1, one("/y", "For all", "Romance")).msg(1, one("/z", "There before", "Romance")).msg(2, Msg().str(1, "Later").num(2, 1)).out.toByteArray())
         assertTrue(store.openSpace("hunter22", again = true))
         store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
@@ -517,6 +580,28 @@ class MihonImportTest {
         store.lockSpace()
         assertEquals(listOf("For all"), store.saved.library.map { it.name }); assertTrue(store.saved.collections.any { c -> c.name == "Later" && c.items.map { it.name } == listOf("For all") })
         assertTrue(store.sources.any { it.id == store.saved.library.single().source })
+        // Its bookmark went out with it; the NSFW title's is the space's, and isn't told of outside.
+        assertEquals(listOf("For all"), store.bookmarks().map { it.second.title.name }); assertEquals(1, store.saved.bookmarks.size)
+    }
+
+    /** A backup's NSFW titles kept for the space bring their bookmarks with them (the owner): sealed with it, nothing of them outside, none twice. */
+    @Test fun nsfwBookmarksForTheSpace() = onOne { one ->
+        val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val (store, fake) = spaced(files, one); fake.chapters = emptyList()
+        val b = gzip(Msg().msg(1, Msg().num(1, 9).str(2, "/series/damn").str(3, "Damn Reincarnation").str(7, "Hentai").num(17, 1).bool(100, true)
+            .msg(16, chapter("/c/1", 1f, true)).msg(16, chapter("/c/2", 2f, true).bool(5, true))).msg(101, Msg().str(1, "Asura Scans").num(2, 9)).out.toByteArray())
+        repeat(2) {
+            store.runMihon(MihonImport(store.planMihon(b)!!, true), install = false)
+            assertTrue(store.saved.bookmarks.isEmpty()); assertTrue(files.values.none { "Damn" in it })
+            assertTrue(store.openSpace("hunter22")); until { store.bookmarks().isNotEmpty() && store.space!!.file.drops.isEmpty() }
+            assertEquals(listOf("/c/2"), store.bookmarks().map { chapterAddress(it.second.data) })
+            store.lockSpace(); assertTrue(store.bookmarks().isEmpty())
+        }
+        // Its page seen in the space: the source's own chapter.
+        assertTrue(store.openSpace("hunter22")); fake.chapters = listOf("/c/2" to 2.0, "/c/1" to 1.0)
+        val t = store.bookmarks().single().second.title; store.forgetKnown(t.key); val d = store.details(t)
+        assertEquals(d.episodes.single { chapterAddress(it.data) == "/c/2" }.data, store.bookmarks(t).single().second.data)
+        store.lockSpace(); assertTrue(files.values.none { "Damn" in it })
     }
 
     /** Inside a space with no list of its own, the profile's says which source is NSFW; and what the profile has already isn't there twice. */

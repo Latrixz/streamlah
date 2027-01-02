@@ -28,6 +28,12 @@ internal class IosKeep(dir: Path, scope: CoroutineScope) : VideoKeep {
     // At most this much asked for at a time: what comes while mpv takes no more is held in memory by iOS.
     private val relay = VideoRelay(shelf, now(), { rules.on }, IosHost(dir), ::fetch, atOnce = 16L * 1024 * 1024)
     override val others get() = relay.others
+    override val stale get() = relay.lists.stale
+    override suspend fun list(url: String, owner: String, headers: Map<String, String>, called: String, most: Int) = relay.lists.had(url, owner, headers, called, most)
+    override fun told(owner: String) = relay.lists.told(owner)
+    override fun sound(owner: String, of: String) = relay.lists.sound(owner, of)
+    override fun sound(owner: String, of: String, id: String) { relay.lists.sound(owner, of, id) }
+    override fun forget(owner: String) { relay.lists.forget(owner) }
     private val word = NSUUID().UUIDString.replace("-", "")
     private val guard = Guard()
     private var server = -1
@@ -95,6 +101,6 @@ internal class IosKeep(dir: Path, scope: CoroutineScope) : VideoKeep {
         b.usePinned { p -> while (at < count) { val n = send(c, p.addressOf(at), (count - at).convert(), 0).toInt(); if (n < 0 && errno == EINTR) continue; if (n <= 0) return false; at += n } }
         return true
     }
-    override fun through(url: String, owner: String, list: Boolean, called: String, looked: Boolean): String? =
-        if (!rules.on || !url.startsWith("http", true)) null else home()?.let { it + relay.path(url, owner, VideoRelay.kind(list, looked), called) }
+    override fun through(url: String, owner: String, list: Boolean, called: String, looked: Boolean, dash: Boolean): String? =
+        if (!rules.on || !url.startsWith("http", true)) null else home()?.let { it + relay.path(url, owner, VideoRelay.kind(list, looked, dash), called) }
 }

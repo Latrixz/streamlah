@@ -122,7 +122,7 @@ fun SeriesScreen(s: Screen.SeriesOf, nav: Nav) {
     fun open(f: Title) { s.opened = f.key; nav.push(Screen.DetailsOf(f)) }
     Box(Modifier.fillMaxSize().ground().ambient(picture)) {
         BoxWithConstraints(Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
-            val (cols, w) = filling(maxWidth - edge * 2, cardWidth(), 14.dp, if (wide) 1 else 3)
+            val (cols, w) = filling(maxWidth - edge * 2, gridCard(), false, if (wide) 1 else 3)
             Margins(14.dp, 70.dp) { LazyVerticalGrid(
                 GridCells.Fixed(cols), Modifier.fillMaxSize().scrollBar(grid), grid, PaddingValues(edge, 0.dp, edge, 60.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp),

@@ -193,7 +193,7 @@ internal fun ColumnScope.WidePlanner(nav: Nav, id: String, next: NextOf, week: L
                 }
             }
             if (reading) item(key = " chapters") {
-                WideHeading(tr("New chapters"), { nav.shelf = UPDATES_SHELF }) { if (!shown) goal?.invoke(); UpdatedWhen(); UpdateChip(read) }
+                WideHeading(tr("New chapters"), { nav.shelf = UPDATES_SHELF }) { if (!shown) goal?.invoke(); UpdatedWhen(read); UpdateChip(read) }
                 ChapterCards(nav, read)
             }
             if (shown) item(key = " week") {

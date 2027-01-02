@@ -86,7 +86,7 @@ internal fun linesOf(marks: List<Pair<WordSpan, Pen>>, all: List<Passage>): Map<
 
 /** Highlighted, in the place of those [over] it covers; said over the page, a press on it adding a note. */
 internal fun highlightHere(store: Store, nav: Nav, b: Bookmark, over: List<String>) {
-    val key = store.highlight(b, over) ?: return
+    val key = store.highlight(b, over)
     store.tell(tr("Highlighted. Press here to add a note"), Icons.bookmark) { nav.noting = key }
 }
 

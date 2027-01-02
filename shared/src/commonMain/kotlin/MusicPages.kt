@@ -14,7 +14,7 @@ import kotlinx.serialization.json.Json
  * The oldest go beyond [most]; nothing is kept of what is looked at in a private space ([may]).
  */
 class MusicPages(private val platform: Platform, private val may: () -> Boolean, most: Int = if (platform.lowMemory) 60 else 200, /** What else of music Clear cache takes: the words found. */ private val also: suspend () -> Unit = {}) {
-    @Serializable private class Kept(val key: String, val rows: List<MusicShelf>? = null, val page: MusicPage? = null)
+    @Serializable private class Kept(val key: String, val rows: List<MusicShelf>? = null, val page: MusicPage? = null, val more: ArtistMore? = null)
     private val json = Json { ignoreUnknownKeys = true }
     private val files = KeptFiles(platform, "$CACHE/music-pages.txt", most)
 
@@ -27,6 +27,10 @@ class MusicPages(private val platform: Platform, private val may: () -> Boolean,
     suspend fun keep(source: String, rows: List<MusicShelf>) { if (rows.isNotEmpty()) write(Kept(homeKey(source), rows = rows)) }
     suspend fun page(i: MusicItem): MusicPage? = read(pageKey(i))?.page
     suspend fun keep(i: MusicItem, p: MusicPage) { if (p.tracks.isNotEmpty() || p.albums.isNotEmpty() || p.playlists.isNotEmpty()) write(Kept(pageKey(i), page = p)) }
+
+    private fun moreKey(i: MusicItem) = "more|${i.key}"
+    suspend fun more(i: MusicItem): ArtistMore? = read(moreKey(i))?.more
+    suspend fun keep(i: MusicItem, m: ArtistMore) { if (m.songs.isNotEmpty() || m.alike.isNotEmpty()) write(Kept(moreKey(i), more = m)) }
 
     private suspend fun read(key: String): Kept? {
         if (!may()) return null

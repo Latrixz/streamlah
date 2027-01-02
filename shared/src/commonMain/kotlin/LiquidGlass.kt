@@ -28,7 +28,7 @@ import kotlin.math.ceil
 
 /*
  * Liquid glass (Discord: genome; the owner chose "Frosted" of liquid-glass-bars.html): what lies behind a bar is really blurred, and bent
- * along the bar's edges. Only with the Glass theme or Glass effect. The page is kept as it is drawn ([keptBehind]), and glass laid over it
+ * along the bar's edges. Only with the Glass theme or Liquid glass on (Settings, Appearance, Liquid glass), as [Ink.glassAs] has it. The page is kept as it is drawn ([keptBehind]), and glass laid over it
  * draws the part beneath itself again, through [glassEffect]. Glass that is part of the page itself has nothing kept to draw: it stays the
  * tint it was ([glassy]), as does all of it where graphics are light, on a TV and on Android before 12. Android 12 blurs without bending.
  */
@@ -43,7 +43,7 @@ private const val VIVID = 1.6f
 
 /** The page that glass is laid over, as it was last drawn. */
 @Stable
-class Behind(internal val page: GraphicsLayer) {
+class Behind(internal val page: GraphicsLayer, /** The glass is beside this page, not over it (a computer's rail): the page goes on beneath it, mirrored at its edge. What both lie on is this one's ground. */ internal val beside: Behind? = null) {
     /** What the page itself lies on, where that isn't part of it. */
     internal var ground: DrawScope.() -> Unit by mutableStateOf(PLAIN)
     /** How many pieces of glass are in sight over it: with none, nothing is kept. */
@@ -55,18 +55,29 @@ class Behind(internal val page: GraphicsLayer) {
 /** What the glass here lies over. Given only to what is drawn over the page, never to the page: glass can't draw a page it is itself in. */
 val LocalBehind = staticCompositionLocalOf<Behind?> { null }
 
-/** What a piece of glass is made of: how blurred, bent at its edges or not, its tint and how bright its rim. */
+/** What a piece of glass is made of: how blurred, bent at its edges or not (how far in, and by how much), its tint, how bright its rim, and how rich the colours behind it. */
 @Immutable
-data class GlassKind(val blur: Dp, val bends: Boolean, val tint: Color, val rim: Float)
+data class GlassKind(val blur: Dp, val bends: Boolean, val tint: Color, val rim: Float, val vivid: Float = VIVID, val bend: Dp = BEND, val by: Dp = BENT_BY)
 
-/** A bar's or a button's: clear enough to see what goes by beneath. [of]: its tint's colour (a cover's), else the theme's. Thicker on a light theme: its dark icons were lost over a dark poster. */
-fun barGlass(of: Color? = null): GlassKind = Ink.light.let { l -> GlassKind(BLUR, true, (of ?: Ink.panel).copy(alpha = if (l) (if (of == null) .72f else .75f) else if (of == null) .5f else .55f), if (l) .95f else .5f) }
-/** A menu's or a sheet's: frosted, for there is much to read on it. */
-fun sheetGlass(): GlassKind = Ink.light.let { l -> GlassKind(FROST, false, Ink.panel.copy(alpha = if (l) .9f else .76f), if (l) .7f else .4f) }
+/** The theme's colour under a glass's words, with some of the glass's own colour where it has one. */
+private fun glassTint(d: GlassDials): Color = lit(Ink.panel).let { own -> d.colour(Ink.pandan)?.let { mixed(own, it, if (Ink.light) .25f else .3f) } ?: own }
+/** A dark theme's colour with light in it: as it was, glass over a dark page looked black (Discord, KnightX). */
+private fun lit(c: Color): Color = if (Ink.light) c else mixed(c, Color.White, .1f)
 
-/** What a menu or a dialog lies on: [Ink.panel], or frosted where the page behind it is kept ([LocalBehind]). */
+/**
+ * A bar's or a button's: clear enough to see what goes by beneath. [of]: its tint's colour (a cover's), else the theme's. Thicker on a light theme: its dark icons were lost over a dark poster.
+ * As the person has it ([Ink.glassAs]); each dial at its middle is the glass there was before there were any.
+ */
+fun barGlass(of: Color? = null, d: GlassDials = Ink.glassAs.dials): GlassKind = Ink.light.let { l ->
+    val half = if (l) (if (of == null) .72f else .75f) else if (of == null) .42f else .55f
+    GlassKind(BLUR * (d.blur / 50f), true, (of ?: glassTint(d)).copy(alpha = d.veil(half)), ((if (l) .95f else .5f) * d.rim / 50f).coerceAtMost(1f), VIVID * d.rich / 100f, BEND * (d.bend / 50f).coerceIn(.5f, 1.5f), BENT_BY * (d.bend / 50f)) }
+/** A menu's or a sheet's: frosted, for there is much to read on it; how clear the glass is set changes it only a little. */
+fun sheetGlass(): GlassKind = Ink.light.let { l -> val d = Ink.glassAs.dials; val half = if (l) .9f else .7f
+    GlassKind(FROST * (.5f + d.blur / 100f), false, glassTint(d).copy(alpha = (half - (d.clear - 50) / 50f * (if (l) .08f else .14f)).coerceAtMost(.97f)), ((if (l) .7f else .4f) * d.rim / 50f).coerceAtMost(1f), VIVID * d.rich / 100f) }
+
+/** What a menu or a dialog lies on: [Ink.panel]; with glass on frosted where the page behind it is kept ([LocalBehind]), else a thick pane. */
 @Composable
-fun Modifier.panelled(shape: Shape): Modifier = LocalBehind.current?.let { then(LiquidGlass(it, shape, sheetGlass())) } ?: background(Ink.panel, shape)
+fun Modifier.panelled(shape: Shape): Modifier = LocalBehind.current?.let { then(LiquidGlass(it, shape, sheetGlass())) } ?: thickPane(shape)
 
 /** What the pages here lie on, where it isn't the plain light of glass: Home's and Explore's picture of light ([ambient]). */
 val LocalPageGround = compositionLocalOf<(DrawScope.() -> Unit)?> { null }
@@ -75,18 +86,20 @@ val LocalPageGround = compositionLocalOf<(DrawScope.() -> Unit)?> { null }
 expect fun glassEffect(blur: Float, vivid: Float, size: Size, corner: Float, pad: Float, bend: Float, by: Float): RenderEffect?
 /** Whether [glassEffect] gives anything here. */
 expect val glassBlurs: Boolean
+/** Whether it bends it at the edges too (Android from 13). */
+expect val glassBends: Boolean
 /** How large the page is drawn again to be blurred, of its size: smaller costs a phone far less, and the blur hides it. */
 expect val glassScale: Float
 
 /** For a page with glass over it; none where the glass is only a tint. */
 @Composable
-fun rememberBehind(): Behind? {
+fun rememberBehind(/** [Behind.beside]. */ beside: Behind? = null): Behind? {
     val store = LocalStore.current
     if (!glassBlurs || !Ink.glass || store.light || store.platform.isTv) return null
     val page = rememberGraphicsLayer()
     val ground = LocalPageGround.current
     // One and the same for as long as the page is there: another ground (another tab) is only told to it.
-    return remember(page) { Behind(page) }.also { SideEffect { it.ground = ground ?: PLAIN } }
+    return remember(page, beside) { Behind(page, beside) }.also { SideEffect { it.ground = ground ?: PLAIN } }
 }
 
 /** The page is drawn as ever, and kept for the glass over it; only while glass is in sight over it (not while a dock hides, or no sheet is open), as it costs each frame. */
@@ -137,14 +150,18 @@ internal class LiquidGlassNode(private var behind: Behind, var shape: Shape, var
         val made = Triple(if (kind.bends) size else null, density, kind)
         if (madeFor != made) {
             val corner = ((shape as? RoundedCornerShape)?.topStart?.toPx(size, this) ?: 0f).coerceAtMost(size.minDimension / 2)
-            layer.renderEffect = glassEffect(blur * k, VIVID, size * k, corner * k, pad * k, if (kind.bends) BEND.toPx() * k else 0f, if (kind.bends) BENT_BY.toPx() * k else 0f); madeFor = made
+            layer.renderEffect = glassEffect(blur * k, kind.vivid, size * k, corner * k, pad * k, if (kind.bends) kind.bend.toPx() * k else 0f, if (kind.bends) kind.by.toPx() * k else 0f); madeFor = made
         }
         layer.record(size = IntSize(ceil((size.width + pad * 2) * k).toInt(), ceil((size.height + pad * 2) * k).toInt())) {
             drawRect(Ink.base)
             scale(k, k, Offset.Zero) { translate(pad - off.x, pad - off.y) {
                 // The page has no ground of its own: what it lies on, as large as it is.
-                val was = drawContext.size; drawContext.size = ground; behind.ground(this); drawContext.size = was
+                val was = drawContext.size; val all = behind.beside
+                if (all == null) { drawContext.size = ground; behind.ground(this) }
+                else translate(all.at.x - behind.at.x, all.at.y - behind.at.y) { drawContext.size = all.size.toSize(); behind.ground(this) }
+                drawContext.size = was
                 drawLayer(page)
+                if (all != null) scale(-1f, 1f, Offset(if (off.x < ground.width / 2) 0f else ground.width, 0f)) { drawLayer(page) }
             } }
         }
         clipPath(whole) {

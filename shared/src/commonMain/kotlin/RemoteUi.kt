@@ -434,7 +434,7 @@ private fun BoxScope.RemotePage(nav: Nav, slide: Modifier) {
         }
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).widthIn(max = 520.dp).align(Alignment.TopCenter).padding(horizontal = 18.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Box(Modifier.pressable(21.dp, onClick = ::close).semantics { contentDescription = tr("Close") }.size(42.dp).background(Ink.panel.copy(alpha = .8f), CircleShape), Alignment.Center) { Icon(Icons.forward, 18.dp, Ink.ivory, Modifier.rotate(90f)) }
+                Box(Modifier.pressable(21.dp, onClick = ::close).semantics { contentDescription = tr("Close") }.size(42.dp).then(if (Ink.glass) Modifier.glassy(CircleShape) else Modifier.background(Ink.panel.copy(alpha = .8f), CircleShape)), Alignment.Center) { Icon(Icons.forward, 18.dp, Ink.ivory, Modifier.rotate(90f)) }
                 Column(Modifier.weight(1f).pressable(14.dp) { nav.remote = RemoteView.Pick(null) }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(8.dp).background(if (l != null) Hue.green else Ink.mute, CircleShape)); Txt(name.ifEmpty { tr("Phone remote") }, type.label.copy(fontSize = 15.sp)) }
                     Txt(if (l == null) tr("Not connected") else if (l.near) tr("On the same Wi-Fi") else tr("You are away from it"), type.small.copy(color = if (art != null) Ink.ivory else Ink.mute), Modifier.padding(top = 1.dp))

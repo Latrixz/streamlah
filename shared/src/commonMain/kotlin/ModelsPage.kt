@@ -16,7 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-private val Amber = Color(0xFFFFB14A)
+private val Amber get() = Ink.warn
 
 /**
  * Settings › Services › On this device: the models that translate here, offline (the board on-device-translator.html). Each says

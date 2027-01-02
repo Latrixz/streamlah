@@ -7,7 +7,7 @@ val appCode = appVersion.split('-', limit = 2).let { parts -> parts[0].split('.'
 val keys = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
 android {
     namespace = "com.streamlah.app"; compileSdk = 37
-    defaultConfig { applicationId = "com.streamlah.app"; minSdk = 23; targetSdk = 36; versionCode = appCode; versionName = appVersion; manifestPlaceholders["appLabel"] = "Streamlah"; manifestPlaceholders["lite"] = "false" }
+    defaultConfig { applicationId = "com.streamlah.app"; minSdk = 23; targetSdk = 36; versionCode = appCode; versionName = appVersion; manifestPlaceholders["appLabel"] = "Streamlah"; manifestPlaceholders["lite"] = "false"; manifestPlaceholders["whole"] = "true" }
     // Android 6 (API 23) lacks some of Java 8's library: desugaring brings it in, for the whole app.
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17; isCoreLibraryDesugaringEnabled = true }
     lint { checkDependencies = true; abortOnError = false; checkOnly += "NewApi" }
@@ -20,7 +20,7 @@ android {
     // A build to try a change on a phone beside the person's StreamLah, never over it: its own app, "StreamLah Test", with data of its own.
     create("trial") { initWith(getByName("release")); applicationIdSuffix = ".test"; versionNameSuffix = "-test"; manifestPlaceholders["appLabel"] = "Streamlah Test"; matchingFallbacks += "release" }
     // Streamlah TV: the televisions' own app (Platform.lite), over the same app and its data (the same id and key), its own APKs.
-    create("tv") { initWith(getByName("release")); manifestPlaceholders["appLabel"] = "Streamlah TV"; manifestPlaceholders["lite"] = "true"; matchingFallbacks += "release"; proguardFiles("proguard-tv.pro")
+    create("tv") { initWith(getByName("release")); manifestPlaceholders["appLabel"] = "Streamlah TV"; manifestPlaceholders["lite"] = "true"; manifestPlaceholders["whole"] = "false"; matchingFallbacks += "release"; proguardFiles("proguard-tv.pro")
         // Compiled as it is installed, on a slow chip, the app not opening until then: only what it was seen to use (tools/tv-profile.py), not the libraries' own lists.
         optimization { baselineProfile { ignoreFromAllExternalDependencies = true } } }
     // Streamlah TV to try beside the person's own, as trial is the whole app's.

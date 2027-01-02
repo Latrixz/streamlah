@@ -117,7 +117,7 @@ internal fun ReaderSheet(onClose: () -> Unit, list: androidx.compose.foundation.
         }
         Column((if (side) Modifier.align(Alignment.CenterEnd).slid().padding(12.dp).clearOfTop().navigationBarsPadding().width(420.dp).fillMaxHeight()
                 else Modifier.align(Alignment.BottomCenter).slid().fillMaxWidth().height(maxHeight * .74f).nestedScroll(byList))
-            .background(Ink.base, shape).border(1.dp, Ink.line, shape).pointerInput(Unit) { detectTapGestures { } }.keepsFocus()) {
+            .thickPane(shape, Ink.base).border(1.dp, Ink.line, shape).pointerInput(Unit) { detectTapGestures { } }.keepsFocus()) {
             Column(Modifier.fillMaxWidth().then(if (side) Modifier else Modifier.draggable(byTop, androidx.compose.foundation.gestures.Orientation.Vertical, onDragStopped = { letGo(it) })).padding(top = 16.dp)) {
                 if (!side) Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp).size(40.dp, 5.dp).background(Ink.line, RoundedCornerShape(3.dp)))
                 Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -270,6 +270,10 @@ internal fun LazyListScope.mangaLook(store: Store, nav: Nav, paged: Boolean?, tw
     if (pages) item("fit", SettingRow) { PictureTiles(tr("Page fit"), PageFit.entries, look.fit, { it.label }, note = tr("Automatic shows a book's page whole in a wide window, and as wide as a phone's screen, scrolling down"), focus = first,
         picture = { x, on -> FitPicture(x, on) }) { x -> set { it.copy(fit = x) } } }
     if (pages) pageTurn(store, look.turn, PageTurn.Slide) { x -> set { it.copy(turn = x) } }
+    // Panel by panel: there in a long strip too, saying why nothing comes of it.
+    switch(tr("Panel by panel"), look.panels, if (pages) tr("A tap glides to the next panel, close up. A double tap shows the whole page") else tr("Only page by page or right to left, not in a long strip"), Icons.full, Hue.amber) { it.copy(panels = !it.panels) }
+    if (pages && look.panels) item("other panels", SettingRow) { PictureTiles(tr("The other panels"), OtherPanels.entries, look.otherPanels, { it.label }, note = tr("A page whose panels can't be told apart is shown whole"),
+        lead = tile(Icons.picture, Hue.amber), height = 56.dp, picture = { x, on -> OtherPanelsPicture(x, on) }) { x -> set { it.copy(otherPanels = x) } } }
     // In a wide window, page by page: one page or two side by side. This screen's.
     if (pages && twoHere) item("two", SettingRow) { Pick(tr("Two pages side by side"), p.twoPages, value = if (p.twoPages) tr("On") else tr("Off"), note = tr("In a wide window, as a book lies open"), lead = tile(Icons.book, Hue.violet)) { store.setPrefs { it.copy(twoPages = !it.twoPages) } } }
     if (pages) switch(tr("Crop borders"), look.crop, tr("The plain white or black margins around a scanned page"), Icons.fit, Hue.green) { it.copy(crop = !it.crop) }
@@ -304,7 +308,7 @@ internal fun LazyListScope.mangaLook(store: Store, nav: Nav, paged: Boolean?, tw
     switch(tr("Time and battery"), look.clock.on, tr("At the bottom while the bars are hidden"), Icons.clock, Hue.slate) { it.copy(clock = it.clock.copy(on = !it.clock.on)) }
     if (look.clock.on) switch(tr("See-through background"), look.clock.clear, tr("The time and battery lie over the page, outlined, rather than in a strip under it"), Icons.fill, Hue.slate) { it.copy(clock = it.clock.copy(clear = !it.clock.clear)) }
     switch(tr("Load the whole chapter at once"), look.loadAll, tr("Every page is fetched as the chapter opens, so none waits as you scroll"), Icons.download, Hue.green) { it.copy(loadAll = !it.loadAll) }
-    switch(tr("Go straight on to the next chapter"), look.flow, tr("In a long strip, the next chapter's pages follow the last one's"), Icons.next, Hue.blue) { it.copy(flow = !it.flow) }
+    switch(tr("Go straight on to the next chapter"), look.flow, tr("In a long strip, the next chapter follows the last page, and the one before is above the first"), Icons.next, Hue.blue) { it.copy(flow = !it.flow) }
     switch(tr("Pull to change chapter"), look.pull, tr("Pulled on past the last page, the next chapter opens; before the first, the one before"), Icons.down, Hue.blue) { it.copy(pull = !it.pull) }
     auto?.let { a -> item("auto", SettingRow) { Pick(tr("Scroll by itself"), a.on, value = if (a.on) tr("On") else tr("Off"), note = tr("Until the end of the chapter, or until you turn it off"), lead = tile(Icons.play, Hue.red)) { a.turn(!a.on) } } }
     item("speed", SettingRow) { NumberDial(if (auto == null) tr("Speed of scrolling by itself") else tr("Speed"), look.speed, 1..10, 1, { "$it" }, lead = tile(Icons.speed, Hue.red)) { v -> set { it.copy(speed = v) } } }

@@ -12,6 +12,10 @@ const val TEXT_FILE_MOST = 200_000_000
 /** What each system provides. Everything else is shared. */
 interface Platform {
     val isTv: Boolean
+    /** An app swiped away among those open can go on playing here, so whether its music does is the person's (Android's phones and tablets). */
+    val swipedAway: Boolean get() = false
+    /** Swiped away, the music stops ([MusicHere.stops]). */
+    fun musicStops(on: Boolean) {}
     /** Moved about in with keys, so something always has the focus; and whether it shows, as keys were used last. */
     val keys: Boolean get() = isTv || hasWindow
     val keyed: Boolean get() = isTv
@@ -82,6 +86,7 @@ interface Platform {
     suspend fun extensionPrefs(): Map<String, Map<String, String>>? = null
     /** Sets them in [store] (a null value takes the key away): true when the engine has them now, false when it takes them at its next start. */
     suspend fun setExtensionPrefs(store: String, values: Map<String, String?>): Boolean = false
+    /** What is at [url]. Given up on as soon as any page's would be, unless the one asking allows more ([Patience]). */
     suspend fun fetch(url: String): String
     /** How far this device's clock is from the server's, in milliseconds; null where it can't be told. */
     suspend fun clockOff(url: String): Long? = null
@@ -97,6 +102,8 @@ interface Platform {
     val language: String
     /** The device's clock is a 12-hour one, with AM and PM. */
     val hour12: Boolean get() = false
+    /** The device's time zone read again, where the system's own is kept from the app's start: a computer taken abroad with the app open. */
+    fun freshZone() {}
     /** Of the day here, 0 to 23. */
     val hour: Int
     /** The system's own click, as a remote's press is heard. */
@@ -126,6 +133,8 @@ interface Platform {
     val voice: Voice? get() = null
     /** Plays music: sound alone, going on out of sight, with the system's controls; null where it can't. Made once. */
     fun audio(): AudioOut? = null
+    /** One more of it, for a song that fades in while another ends ([BlendedOut]). */
+    fun audioBeside(): AudioOut? = null
     /** [sound] (an .m4a, [name]d for its file) played over and over, silent until it is given a volume; null where it can't be. */
     suspend fun loop(name: String, sound: ByteArray): SoundLoop? = null
     /** Told to Discord where it runs beside the app; null clears it. */
@@ -140,6 +149,10 @@ interface Platform {
     fun notify(id: Int, heading: String, text: String, open: String?): Boolean = false
     /** The home screen's widgets ([WidgetShelf]): kept, with their pictures, for them to show while the app is closed. Where there are none, nothing. */
     fun showWidgets(shelf: WidgetShelf) {}
+    /** A television whose own home screen takes rows from apps (Android TV's, from Android 8; not Fire TV's). */
+    val hasHomeRows: Boolean get() = false
+    /** The TV's home screen ([TvShelf]): its Keep watching and Streamlah's own rows made as [shelf] has them, those not in it taken away. */
+    fun showHomeRows(shelf: TvShelf) {}
     /** Asks the person to let the app show notifications, where the system asks (Android 13 and on, an iPhone); true if it may. */
     suspend fun allowNotifications(): Boolean = true
     /** The device shows notifications of what is new (not a TV's). */
@@ -601,6 +614,10 @@ interface Player {
     fun changeSpeed(to: Float)
     /** Later is positive. */
     fun delaySubtitles(ms: Long)
+    /** The sound moved against the picture ([SoundTiming]); later is positive. Nothing where this player can't ([delaysSound]). */
+    fun delaySound(ms: Long) {}
+    val soundDelayMs: Long get() = 0
+    val delaysSound: Boolean get() = false
     fun look(prefs: Prefs)
     /** The font file for subtitles where [Prefs.font] is one ([Store.subFont]); null for the three every device has. Before [look]. */
     fun subFont(f: SubFont?) {}
@@ -627,6 +644,12 @@ interface Player {
     fun seekTo(ms: Long)
     /** To this very place, where [seekTo] may go to the nearest one that shows at once. */
     fun seekExactly(ms: Long) = seekTo(ms)
+    /** The picture shown now, read as small as a glow needs ([GLANCE_W] by [GLANCE_H] colours, 0xRRGGBB), without the player's black bars; null where it can't be read (protected, or none yet). */
+    suspend fun glance(): IntArray? = null
+    /** What its start was spent on, for the log ([Store.tellStart]); said once. */
+    fun startNote(): String? = null
+    /** It draws its own black bars on a surface nothing beneath shows through: made the video's own shape, it has none. */
+    val ownBars: Boolean get() = false
     /** Without sound, or with it again. */
     fun mute(on: Boolean) {}
     /**
@@ -693,3 +716,9 @@ class SaveError(message: String, val stale: Boolean = false, /** There is no roo
 
 /** [Platform.openDoor]'s: where it is (host:port), until it is closed. */
 interface Door { val address: String; /** Still open: iOS closes a sleeping app's. */ val alive: Boolean get() = true; fun close() }
+
+/**
+ * How long [Platform.fetch] waits for a server that says nothing yet: `withContext(Patience(ms)) { platform.fetch(url) }`. Without
+ * it a server silent for 10 s is given up on (OkHttp's own limit, on Android and computers; 30 s on iPhone).
+ */
+class Patience(val ms: Long) : kotlin.coroutines.AbstractCoroutineContextElement(Patience) { companion object Key : kotlin.coroutines.CoroutineContext.Key<Patience> }

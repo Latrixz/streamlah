@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 
 /** One of the person's own playlists. */
 @Serializable @Immutable
-data class OwnPlaylist(val id: String, val name: String, val songs: List<Song> = emptyList(), val at: Long = 0)
+data class OwnPlaylist(val id: String, val name: String, val songs: List<Song> = emptyList(), val at: Long = 0, /** Filled with friends ([SharedLists]): its songs come from its own server, not from the person's sync. */ val shared: Boolean = false)
 
 /** A profile's music: liked songs, its own playlists, artists followed, albums and playlists saved, and what was played lately. */
 @Serializable @Immutable
@@ -27,6 +27,16 @@ data class MusicSaved(
     val sources: SourceOrder = SourceOrder(),
     /** What Music showed last ([MusicStore.shown]): this device's own, never synced. */
     val shown: String? = null,
+    /** Sounds the person saved ([SongSound]): which is on is each device's own. */
+    val sounds: List<SongSound> = emptyList(),
+    /** Looks of the player they made, and the one chosen: one of these by its id, or a [PlayerLook]'s name; empty for the first. */
+    val looks: List<OwnLook> = emptyList(), val look: String = "",
+    /** How songs follow each other, and whether they are as loud as each other. */
+    val flow: MusicFlow = MusicFlow(),
+    /** What is shown under the lines of songs. */
+    val under: LyricsShown = LyricsShown(),
+    /** Of playlists shared with friends ([SharedLists]), by id: when they were last looked at, and those left for good. */
+    val sharedSeen: Map<String, Long> = emptyMap(), val sharedLeft: List<String> = emptyList(),
 ) {
     /** The playlists as they are shown: the pinned first. */
     val listsShown by lazy(LazyThreadSafetyMode.PUBLICATION) { if (pinned.isEmpty()) lists else lists.sortedBy { it.id !in pinned } }
@@ -41,7 +51,8 @@ data class MusicSaved(
     /** What is here, with what [b] has that isn't (restoring a backup): nothing here is lost. */
     fun merged(b: MusicSaved) = MusicSaved(
         liked + b.liked.filter { x -> liked.none { it.key == x.key } },
-        lists.map { l -> b.lists.firstOrNull { it.id == l.id }?.let { o -> l.copy(songs = l.songs + o.songs.filter { x -> l.songs.none { it.key == x.key } }) } ?: l } + b.lists.filter { o -> lists.none { it.id == o.id } },
+        // One shared now is as its people have it; one that was, when the backup was made, is the person's own (until the server says they are in it).
+        lists.map { l -> if (l.shared) l else b.lists.firstOrNull { it.id == l.id }?.let { o -> l.copy(songs = l.songs + o.songs.filter { x -> l.songs.none { it.key == x.key } }) } ?: l } + b.lists.filter { o -> lists.none { it.id == o.id } }.map { it.copy(shared = false) },
         following + b.following.filter { x -> following.none { it.key == x.key } },
         kept + b.kept.filter { x -> kept.none { it.key == x.key } },
         (recent + b.recent.filter { x -> recent.none { it.key == x.key } }).take(RECENT),
@@ -49,6 +60,8 @@ data class MusicSaved(
         words + b.words.filter { x -> words.none { it.key == x.key } },
         details + b.details.filter { x -> details.none { it.key == x.key } },
         (pinned + b.pinned).distinct(), sources.takeIf { it != SourceOrder() } ?: b.sources, shown ?: b.shown,
+        sounds + b.sounds.filter { x -> sounds.none { it.id == x.id } }, looks + b.looks.filter { x -> looks.none { it.id == x.id } }, look.ifEmpty { b.look }, flow.takeIf { it != MusicFlow() } ?: b.flow, under.takeIf { it != LyricsShown() } ?: b.under,
+        b.sharedSeen + sharedSeen, sharedLeft,
     ).detailed()
     companion object { const val RECENT = 50 }
 }

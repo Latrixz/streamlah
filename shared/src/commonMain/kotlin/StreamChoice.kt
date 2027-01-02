@@ -135,6 +135,17 @@ fun cutShort(durationMs: Long, minutes: Int?, episode: Boolean, shortForm: Boole
 fun brokeAtEnd(player: Player, played: Boolean): Boolean =
     played && player.showing && !player.live && !player.ended && player.durationMs > 120_000 && player.durationMs - player.positionMs <= 20_000
 
+/** A video's closing stretch, a film's credits: its last twentieth, [CLOSING_MS] at most. */
+const val CLOSING_MS = 180_000L
+/** How near the place a fresh link was asked for at a second stop is, to be the same one. */
+const val SAME_BREAK_MS = 60_000L
+/**
+ * A stream that stopped at [at] in the closing stretch of [durationMs], where a fresh link was had for it already ([renewedAt]) and it
+ * came back: what the file or its server has ends there. Over, rather than one fresh link after another under a film's credits.
+ */
+fun brokeAgainNearEnd(at: Long, durationMs: Long, renewedAt: Long?): Boolean =
+    renewedAt != null && durationMs > 120_000 && durationMs - at <= minOf(CLOSING_MS, durationMs / 20) && kotlin.math.abs(at - renewedAt) <= SAME_BREAK_MS
+
 /**
  * A film's length as the player says it: its source's ([minutes]), but the video's own where it runs far longer than that
  * (a film of 3:22 its source said was 3 minutes). A video shorter than the source says may be a cut one: the source's stays.

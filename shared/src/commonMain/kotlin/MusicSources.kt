@@ -35,6 +35,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun SourceButton(sources: List<MusicSource>, nav: Nav, modifier: Modifier = Modifier) {
     val m = LocalStore.current.music; val type = LocalType.current; val shape = RoundedCornerShape(21.dp)
+    if (m.search.answers != null) return SearchWhere(nav, modifier)
     val own = m.shown == MusicStore.LIBRARY; val ink = if (own) Ink.ivory else Ink.pandan
     Row(modifier.pressable(21.dp) { openSources(nav) }.background(Ink.raised, shape).border(1.dp, if (own) Ink.ivory.copy(alpha = .16f) else Ink.pandan.copy(alpha = .55f), shape).heightIn(min = 42.dp).padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Icon(if (own) MusicIcons.home else signOf(m.shown), 17.dp, ink)
@@ -96,7 +97,7 @@ private fun ColumnScope.PlayFrom(all: List<MusicSource>, nav: Nav, first: FocusR
 private fun ColumnScope.EditSources(all: List<MusicSource>, first: FocusRequester) {
     val store = LocalStore.current; val m = store.music; val type = LocalType.current; val hidden = m.saved.sources.hidden
     val by = remember(all) { all.associateBy { it.id } }; val order = all.map { it.id }
-    Txt(tr("Drag to put them in order. A hidden source is left out of the list and of search."), type.body.copy(color = Ink.mute), Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp), 4)
+    Txt(tr("The first ones come first in search, and songs play from them where they can. Drag to put them in order; a hidden source isn't searched."), type.body.copy(color = Ink.mute), Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp), 6)
     if (store.platform.isTv) Txt(tr("Press OK on a handle, move it with Up and Down, and press OK again"), type.small.copy(color = Ink.mute), Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp), 3)
     val grid = rememberLazyGridState()
     BoxWithConstraints(Modifier.weight(1f, fill = false).padding(horizontal = 16.dp)) {
@@ -111,8 +112,14 @@ private fun ColumnScope.EditSources(all: List<MusicSource>, first: FocusRequeste
                         Box(Modifier.then(if (i == 0) Modifier.focusRequester(first) else Modifier).pressable(14.dp) { if (me) a.done() else { a.done(); a.hold(k) } }.semantics { contentDescription = tr("Move {1}", s.name) }.pointerInput(k) {
                             detectDragGestures({ a.hold(k); a.dragStart(k) }, { a.dragEnd() }, { a.dragEnd() }) { ch, d -> ch.consume(); a.dragAt += d; a.follow(); if (!a.pushing && a.edge() != 0f) a.pushing = true }
                         }.size(46.dp), Alignment.Center) { Icon(MusicIcons.grip, 19.dp, if (me) Ink.pandan else Ink.mute) }
+                        // Its place among those shown.
+                        val place = a.shown(order) { it }.filter { it !in hidden }.indexOf(k) + 1
+                        Txt(if (on) "$place" else "", type.label.copy(color = Ink.pandan, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.width(24.dp), 1)
                         Row(Modifier.weight(1f).pressable(14.dp) { m.arrangeSources(hidden = if (on) hidden + k else hidden - k) }.semantics { stateDescription = if (on) tr("On") else tr("Off") }.heightIn(min = 50.dp).padding(horizontal = 8.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                            Txt(s.name, type.label.copy(color = if (on) Ink.ivory else Ink.mute, fontWeight = FontWeight.SemiBold), Modifier.weight(1f), 2)
+                            Column(Modifier.weight(1f)) {
+                                Txt(s.name, type.label.copy(color = if (on) Ink.ivory else Ink.mute, fontWeight = FontWeight.SemiBold), maxLines = 2)
+                                if (s.catalogue) Txt(tr("Its songs play from your other sources"), type.small.copy(color = Ink.mute), maxLines = 2)
+                            }
                             Toggle(on)
                         }
                     }

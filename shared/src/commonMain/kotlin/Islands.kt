@@ -311,7 +311,7 @@ fun BoxScope.IslandsTourOver(islands: Islands) {
     // Said once, for those who hear the screen.
     Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = tr("Your source, tabs and profile are at the bottom. Hold your profile for Watch party.") })
     Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 12.dp, end = 16.dp).pressable(16.dp) { islands.endTour() }
-        .background(Color.White.copy(alpha = .12f), RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 7.dp)) { Txt(tr("Skip"), type.label) }
+        .background(Color.White.copy(alpha = .12f), RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 7.dp)) { Txt(tr("Skip"), type.label.copy(color = Color.White)) }
     val src = store.current?.name
     if ((t == TOUR_SOURCE || t == TOUR_STILL) && src != null) Tip(islands.left, if (t == TOUR_STILL) 2 else 0, src, tr("Your source: tap to change it"))
     if (t == TOUR_TABS || t == TOUR_STILL) Tip(islands.middle, if (t == TOUR_STILL) 1 else 0, tr("Your tabs are in here"), tr("Tap to open them"))
@@ -338,7 +338,7 @@ private fun Tip(over: Rect, high: Int, title: String, note: String, icon: androi
         }.background(Ink.raised, shape).border(1.dp, Ink.line, shape).padding(horizontal = 12.dp, vertical = 8.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
-        if (icon != null) Box(Modifier.size(30.dp).background(Color.White.copy(alpha = .08f), CircleShape), Alignment.Center) { Icon(icon, 16.dp, Ink.ivory) }
+        if (icon != null) Box(Modifier.size(30.dp).background(Ink.ivory.copy(alpha = .08f), CircleShape), Alignment.Center) { Icon(icon, 16.dp, Ink.ivory) }
         Column {
             Txt(title, type.label)
             Txt(note, type.small)

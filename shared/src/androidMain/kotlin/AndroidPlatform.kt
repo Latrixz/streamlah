@@ -94,6 +94,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         (context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION || box(context)
     // A remote's arrows used, or a keyboard's: the focus is shown, as on a TV, until the screen is touched (AppActivity).
     private var arrows by mutableStateOf(false)
+    override val swipedAway get() = !isTv
+    override fun musicStops(on: Boolean) { MusicService.stops = on }
     override val keyed get() = isTv || arrows
     fun arrowsUsed(on: Boolean) { if (arrows != on) arrows = on }
     // A mouse on a television: plugged in, paired, or an air mouse that says it isn't one but moves a pointer (mouseSeen).
@@ -355,9 +357,17 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override val androidHost = true
     // A television's own stand-in for a browser only says that there is none.
     override fun openPage(url: String) = runCatching {
-        val view = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
-        if (context.packageManager.queryIntentActivities(view, 0).none { it.activityInfo.packageName != "com.android.tv.frameworkpackagestubs" && it.activityInfo.exported }) return@runCatching false
-         context.startActivity(view.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
+        val view = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)); val m = context.packageManager
+        fun takers(i: android.content.Intent, flags: Int) = m.queryIntentActivities(i, flags).map { it.activityInfo }.filter { it.packageName != "com.android.tv.frameworkpackagestubs" && it.exported }
+        // Streamlah can be the phone's browser itself: a page it sends out goes to another one, as it always did (Google's and others'
+        // sign-ins turn an app's own pages away, and "open elsewhere" mustn't come back here). Its own links stay its own.
+        if (view.scheme?.lowercase() in setOf("http", "https") && parseLink(url) == null) {
+            val others = takers(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("https://example.com/")).addCategory(android.content.Intent.CATEGORY_BROWSABLE), PackageManager.MATCH_ALL).filter { it.packageName != context.packageName }
+                .sortedByDescending { it.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0 }
+            if (others.isEmpty() && takers(view, 0).none { it.packageName != context.packageName }) return@runCatching false
+            if (m.resolveActivity(view, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName == context.packageName) view.setPackage((others.firstOrNull() ?: return@runCatching false).packageName)
+        } else if (takers(view, 0).isEmpty()) return@runCatching false
+        context.startActivity(view.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
     override suspend fun logs() = withContext(Dispatchers.IO) { AndroidCrashes.endings(context, false) + AndroidCrashes.lately() + AndroidCrashes.kept() + logcat() }
     override fun note(text: String) = AndroidCrashes.note(text)
     override suspend fun logText() = withContext(Dispatchers.IO) {
@@ -538,6 +548,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         val bytes = context.contentResolver.openInputStream(uri)?.use { s -> s.readBytes().takeIf { it.size < 20_000_000 } } ?: return null
         (nameOf(uri) ?: "") to bytes
     }.getOrNull()
+    /** A song another app handed over, read where it is ([openedSong]). */
+    fun songAt(uri: android.net.Uri): HandedSong = openedSong(context, uri)
     /** A file's name, as the app that has it says; without what it ends in. */
     fun nameOf(uri: android.net.Uri): String? = runCatching { context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull()?.let { n -> n.substringBeforeLast('.').ifBlank { n } }
     override suspend fun findServers() = withContext(Dispatchers.IO) { discoverServers() }
@@ -622,6 +634,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
     private val music by lazy { AndroidAudio(context, http) }
     override fun audio(): AudioOut? = music
+    override fun audioBeside(): AudioOut? = AndroidAudio(context, http, false)
     override suspend fun loop(name: String, sound: ByteArray): SoundLoop? = AndroidLoop.of(context, name, sound)
     override val buffers: List<Int> = (Runtime.getRuntime().maxMemory() / 1_048_576).let { heap -> listOf(16, 32, 64, 128, 256, 512).filter { it <= heap / 2 } }
     // As long as the check waits in all (REACH_MS), not OkHttp's 10 s between bytes: a resolver's answer comes after 6 to 14 s.
@@ -1028,6 +1041,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override val checksClosed get() = !isTv
     override fun notify(id: Int, heading: String, text: String, open: String?) = !isTv && AndroidNotes.show(context, id, heading, text, open)
     override fun showWidgets(shelf: WidgetShelf) { if (!isTv) HomeWidgets.keep(context, shelf) }
+    override val hasHomeRows by lazy { isTv && TvHome.there(context) }
+    override fun showHomeRows(shelf: TvShelf) { if (hasHomeRows) TvHome.keep(context, shelf) { activity?.get() } }
     override fun checkClosed(hours: Int) { if (!isTv) NewJob.every(context, hours) }
     /** Android 13 and on asks; the answer is waited for a while (no word comes back from its question but the permission itself). */
     override suspend fun allowNotifications(): Boolean {
@@ -1087,7 +1102,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         runCatching { orMirror(url, mirror) { u -> http.newBuilder().cache(null).callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build().newCall(Request.Builder().url(u).head().build()).execute().use { r -> r.headers.getDate("Date")?.let { now() - it.time } } } }.getOrNull()
     }
     override suspend fun fetch(url: String) = withContext(Dispatchers.IO) {
-        orMirror(url, mirror) { u -> http.newCall(Request.Builder().url(u).build()).execute().use { if (!it.isSuccessful) throw IOException("HTTP ${it.code}"); it.body.string() } }
+        val patience = currentCoroutineContext()[Patience]
+        orMirror(url, mirror) { u -> if (patience != null) fetchPatiently(http, u, patience.ms) else http.newCall(Request.Builder().url(u).build()).execute().use { if (!it.isSuccessful) throw IOException("HTTP ${it.code}"); it.body.string() } }
     }
     override suspend fun follow(url: String) = withContext(Dispatchers.IO) {
         val client = http.newBuilder().callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).followRedirects(false).build()
@@ -1233,7 +1249,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     @Composable override fun goBack(): (() -> Unit)? { val d = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher ?: return null; return { d.onBackPressed() } }
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player {
         val c = LocalContext.current; val second = LocalStore.current.prefs.secondPlayer; val behind = LocalStore.current.prefs.keepBehind
-        return remember { TwoPlayers(c, { ExoVideo(c, http, if (bufferMb > 0) bufferMb.coerceAtMost(buffers.lastOrNull() ?: 16) else if (lowMemory) 24 else 96, bufferMb > 0, software, host::videoInterceptor, behind, cache = videoCache, tv = isTv) }, { mpvVideo(bufferMb, software)?.apply { behindSecs = behind } }, second) }
+        return remember { TwoPlayers(c, { ExoVideo(c, http, if (bufferMb > 0) bufferMb.coerceAtMost(buffers.lastOrNull() ?: 16) else usualAhead(lowMemory, Runtime.getRuntime().maxMemory() / 1_048_576, behind), bufferMb > 0, software, host::videoInterceptor, behind, cache = videoCache, tv = isTv, small = lowMemory && bufferMb <= 0) }, { mpvVideo(bufferMb, software)?.apply { behindSecs = behind } }, second) }
     }
     /**
      * mpv, where its pack is here: every stream it plays (and its subtitles) fetched by the app itself and handed on from this device
@@ -1245,7 +1261,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         val core = AndroidMpv.make(context) ?: return null
         val cache = File(context.cacheDir, "mpv")
         return MpvVideo(AndroidMpvHost({ saver.clientFor(it) }, cache, AGENT), core, if (bufferMb > 0) bufferMb else if (lowMemory) 32 else 0, software,
-            relay = { url, headers, _, _ -> if (url.startsWith("http")) handOn.video(url, headers) else null }).also { it.keeps = mpvKeep }
+            relay = { url, headers, _, _ -> if (url.startsWith("http")) handOn.video(url, headers) else null }, ownFiles = OwnMpvNow.ready).also { it.keeps = mpvKeep }
     }
     override val videoCache: VideoCache by lazy { VideoCache(KeptVideo.of(context), scope, Dispatchers.IO.limitedParallelism(1), System::currentTimeMillis) }
     /** The same cache as mpv is given it, asking servers as [handOn] does. */
@@ -1294,10 +1310,11 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         // A font file's letters, read off the main thread; plain ones until then. Bold from its own file where it has one, else made bold.
         val file = player.font?.let { if (p.bold) it.bold else it.regular }
         val own by androidx.compose.runtime.produceState<android.graphics.Typeface?>(null, file) { value = file?.let { withContext(Dispatchers.IO) { runCatching { android.graphics.Typeface.createFromFile(it) }.getOrNull() } } }
-        AndroidView({ c -> PlayerView(c).apply { useController = false; isFocusable = false; keepScreenOn = true
+        // A surface the processor drew on is no chip's any more: a new one then ([ExoVideo.canvas]).
+        key(player.canvas) { AndroidView({ c -> PlayerView(c).apply { useController = false; isFocusable = false; keepScreenOn = true
             addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.post { surfaceShape(v as PlayerView, player) } }
             subtitlesOnScreen(this)
-        } }, modifier, onRelease = { it.player = null; player.view = null }) { v ->
+        } }, modifier, onRelease = { it.player = null; if (player.view === it.videoSurfaceView) player.view = null }) { v ->
             v.player = exo
             player.view = v.videoSurfaceView
             surfaceShape(v, player)
@@ -1323,8 +1340,19 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
                 outlineWidth(this, 2f * resources.displayMetrics.density * p.outline / 100)
                 subtitleSides(this, p.subtitles.width)
             }
-        }
+        } }
     }
+}
+
+/** What is on a video's surface of [w] by [h], copied small by the graphics chip ([copy], PixelCopy: Android 7 and later) and read ([Player.glance]). */
+internal suspend fun glanceAt(w: Int, h: Int, copy: (android.graphics.Bitmap, android.view.PixelCopy.OnPixelCopyFinishedListener, android.os.Handler) -> Unit): IntArray? {
+    if (android.os.Build.VERSION.SDK_INT < 24 || w <= 0 || h <= 0) return null
+    val b = android.graphics.Bitmap.createBitmap(GLANCE_W * 4, GLANCE_H * 4, android.graphics.Bitmap.Config.ARGB_8888)
+    // Not recycled where it wasn't waited for: the copy may still be writing it.
+    val ok = withTimeoutOrNull(1000) { kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { c ->
+        runCatching { copy(b, { r -> if (c.isActive) c.resumeWith(Result.success(r == android.view.PixelCopy.SUCCESS)) }, android.os.Handler(android.os.Looper.getMainLooper())) }.onFailure { if (c.isActive) c.resumeWith(Result.success(false)) }
+    } } == true
+    return if (!ok) null else withContext(Dispatchers.Default) { glanceOf(b.asImageBitmap()).also { b.recycle() } }
 }
 
 /** Each SubtitleView's [SidesKept], so it is given one only. */
@@ -1398,9 +1426,12 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     /** [Prefs.keepBehind]: seconds kept of what was played; 0 what suits the device, -1 none. */ behind: Int = 0,
     /** A page's quiet one ([Platform.rememberPreview]): without sound, and so without taking it from other apps, until it is given some. */ val preview: Boolean = false,
     /** Where what it streams is kept on the disk. */ private val cache: VideoCache? = null,
-    /** A television: its video chip is the video's alone. */ private val tv: Boolean = false) : Player, TakesFrames, Previews {
+    /** A television: its video chip is the video's alone. */ private val tv: Boolean = false,
+    /** Memory is short, and the person chose no size: most of [usualAhead] is for what is to come. */ small: Boolean = false) : Player, TakesFrames, Previews {
     /** Where its pictures are drawn, while they are: a bookmark's picture is copied from it ([frame]). */
     var view: android.view.View? = null
+    /** From the surface, which the video's chip and the effects draw on alike; a protected video's can't be copied. */
+    override suspend fun glance(): IntArray? = withContext(Dispatchers.Main) { (view as? android.view.SurfaceView)?.let { v -> glanceAt(v.width, v.height) { b, done, h -> if (v.holder.surface?.isValid == true) android.view.PixelCopy.request(v, b, done, h) else done.onPixelCopyFinished(-1) } } }
     override suspend fun frame(path: String): Boolean = withContext(Dispatchers.Main) {
         val v = view ?: return@withContext false
         if (v.width <= 0 || v.height <= 0) return@withContext false
@@ -1419,8 +1450,8 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
         withContext(Dispatchers.IO) { try { java.io.File(path).apply { parentFile?.mkdirs() }.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) } } catch (_: Throwable) { false } finally { bmp.recycle() } }
     }
     /** Seconds kept behind: by the memory Android gives the app (a megabyte a second at most, added to what may be read ahead), 2 minutes where it is
-     *  most phones' 512 MB, 1 minute at 256 MB, else half a minute, or 10 s where little is read ahead (a small TV); none for a page's preview. */
-    private val behindSecs = if (preview || behind < 0) 0 else if (behind > 0) behind else if (bufferMb <= 24) 10 else
+     *  most phones' 512 MB, 1 minute at 256 MB, else half a minute, or 10 s where memory is short (a small TV); none for a page's preview. */
+    private val behindSecs = if (preview || behind < 0) 0 else if (behind > 0) behind else if (small || bufferMb <= 24) SMALL_BEHIND else
         (Runtime.getRuntime().maxMemory() / 1_048_576).let { heap -> if (heap >= 500) 120 else if (heap >= 250) 60 else 30 }
     private var muted = preview
     private val heard = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
@@ -1522,20 +1553,23 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     /** As the player's own (build), for what is put together here. */
     private val sources by lazy { AllSounds(playsFrom, Extractors(), ReadingFactory) }
     /** Another stream opens in this player ([to] its owner), or none: the one before is done with here, and deleted where it was finished. */
-    private fun ownedBy(to: String?) {
+    private fun ownedBy(to: String?, url: String? = null) {
         val was = owner; owner = to
-        if (to != null) cache?.open(to)
+        if (to != null) cache?.open(to, url)
+        if (to == null || to != was) dry.anew()
         // A live one counts as finished: nothing of it is gone back to.
         if (was != null) cache?.letGo(was, live || finished(positionMs, durationMs))
     }
     /** A chip's decoder can also trip mid-film; the same stream is opened once more there before anything else. */
     private var mayRepeat = true
+    /** Before [exo]: its build uses this. */
+    private val dry = RunsDry()
     var exo by mutableStateOf(build(software)); private set
     private fun build(soft: Boolean): ExoPlayer {
         val renderers = object : NextRenderersFactory(context) {
             // Its sound heard on its way out, where subtitles are timed by speech.
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink =
-                HearingSink(super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams) ?: androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context).build(), { ear })
+                LaterSink(HearingSink(super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams) ?: androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context).build(), { ear })) { soundDelayMs * 1000 }
             // Subtitles see a clock of their own, shifted by what the person set.
             override fun buildTextRenderers(context: Context, output: TextOutput, outputLooper: android.os.Looper, extensionRendererMode: Int, out: java.util.ArrayList<Renderer>) {
                 // Media3's own and no other: the add-on's second drawer cleared what this one showed.
@@ -1555,9 +1589,10 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             // A size the person set is there to be filled; otherwise under a minute is plenty.
             // What was just watched is kept a while (Media3 keeps none), so a jump back plays at once instead of loading
             // again; it counts in the target, so the target grows by about what it holds, a megabyte a second (a small TV keeps less).
-            .setLoadControl(DefaultLoadControl.Builder().setTargetBufferBytes((bufferMb + behindSecs.coerceAtLeast(0)) * 1024 * 1024).setPrioritizeTimeOverSizeThresholds(false)
+            // One that ran out loads more than Media3's 2 seconds before it goes on ([PatientLoad]).
+            .setLoadControl(PatientLoad(DefaultLoadControl.Builder().setTargetBufferBytes((bufferMb + behindSecs.coerceAtLeast(0)) * 1024 * 1024).setPrioritizeTimeOverSizeThresholds(false)
                 .setBackBuffer(behindSecs.coerceAtLeast(0) * 1000, true)
-                .apply { if (long) setBufferDurationsMs(50_000, 600_000, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS) }.build())
+                .apply { if (long) setBufferDurationsMs(50_000, 600_000, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS) }.build(), dry, (bufferMb + behindSecs.coerceAtLeast(0)) * 1024 * 1024) { live })
             .setAudioAttributes(heard, !muted)
             .setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC).build().also { made ->
                 made.addListener(Listener(made)); if (muted) made.volume = 0f
@@ -1567,7 +1602,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
                         // A piece of a playlist's video: its bits over the time it lasts are the stream's rate.
                         if (made === exo && m.dataType == C.DATA_TYPE_MEDIA && m.trackType != C.TRACK_TYPE_AUDIO && m.mediaStartTimeMs != C.TIME_UNSET && m.mediaEndTimeMs > m.mediaStartTimeMs) pieceRate = l.bytesLoaded * 8000 / (m.mediaEndTimeMs - m.mediaStartTimeMs)
                     }
-                    override fun onVideoDecoderInitialized(t: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, name: String, at: Long, took: Long) { if (made === exo) { videoDecoder = name; step("decoder") } }
+                    override fun onVideoDecoderInitialized(t: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, name: String, at: Long, took: Long) { if (made === exo) { videoDecoder = name; if (name.contains("ffmpeg", true)) painted = true; step("decoder") } }
                     override fun onAudioDecoderInitialized(t: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, name: String, at: Long, took: Long) { if (made === exo) audioDecoder = name }
                     override fun onLoadError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, load: androidx.media3.exoplayer.source.LoadEventInfo, media: androidx.media3.exoplayer.source.MediaLoadData, error: java.io.IOException, wasCanceled: Boolean) {
                         if (made !== exo || wasCanceled || media.trackType != C.TRACK_TYPE_TEXT && media.trackFormat?.sampleMimeType != MimeTypes.APPLICATION_MEDIA3_CUES) return
@@ -1606,7 +1641,9 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             // What was kept is of another file than the server has now, and is gone: opened anew where it was.
             if (generateSequence<Throwable>(e) { it.cause }.any { it is OtherFile } && quiet < 5) { quiet++; buffering = true; of.prepare(); return }
             val decode = e.errorCode in 4000..4999
-            if (decode && mayRepeat && startedAt > 0 && System.currentTimeMillis() - startedAt > 15_000) { mayRepeat = false; of.prepare(); return }
+            // Again where it had played on for minutes since: a long film's second trip gave it to the processor, too slow for it on a television.
+            val since = if (startedAt > 0) System.currentTimeMillis() - startedAt else 0
+            if (decode && (mayRepeat && since > 15_000 || since > 180_000)) { mayRepeat = false; of.prepare(); return }
             // Live, fallen behind what the playlist still has (paused, or slow to fetch): back to its edge, as a TV channel does.
             if (e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && quiet < 5) { quiet++; buffering = true; of.seekToDefaultPosition(); of.prepare(); return }
             // A live playlist names a piece its server hasn't got yet, or no longer has (403, 404, 5xx): asked again, a little later.
@@ -1702,9 +1739,9 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             val given = near.mapNotNull { name(it.second) }.toSet()
             val real = near + inside.filter { name(it.second)?.let { n -> n !in given } ?: true } + far
             val labels = named(real.map { name(it.second) }, what); val ccLabels = named(captions.map { "Closed captions" }, what)
-            return real.mapIndexed { n, (id, f, on) -> Track(id, labels[n], f.language, on) } + captions.mapIndexed { n, (id, f, on) -> Track(id, ccLabels[n], f.language, on, true) }
+            return real.mapIndexed { n, (id, f, on) -> Track(id, labels[n], f.language, on, forced = type == C.TRACK_TYPE_TEXT && f.selectionFlags and C.SELECTION_FLAG_FORCED != 0) } + captions.mapIndexed { n, (id, f, on) -> Track(id, ccLabels[n], f.language, on, true) }
         }
-        subtitleTracks = list(C.TRACK_TYPE_TEXT, tr("Other")) { f -> f.label ?: language(f.language) }
+        subtitleTracks = list(C.TRACK_TYPE_TEXT, tr("Other")) { f -> forcedName(f.label ?: language(f.language), f.selectionFlags and C.SELECTION_FLAG_FORCED != 0) }
         // One in a file of its own is what its source, or its download, says it is: such a file seldom says so itself. They are played after the picture, numbered so in their ids.
         fun apart(f: Format) = openedSound.takeIf { it.isNotEmpty() }?.getOrNull((Regex("^([0-9]+):").find(f.id.orEmpty())?.groupValues?.get(1)?.toIntOrNull() ?: 0) - 1)?.lang?.ifBlank { null }
         audioTracks = list(C.TRACK_TYPE_AUDIO, tr("Audio")) { f -> (apart(f) ?: soundName(f.label, language(f.language)))?.let { l -> l + when (f.channelCount) { 6 -> "  5.1"; 8 -> "  7.1"; else -> "" } } }
@@ -1732,6 +1769,11 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     }
     override fun changeSpeed(to: Float) { speed = to; exo.setPlaybackSpeed(to) }
     override fun delaySubtitles(ms: Long) { delayUs = ms * 1000 }
+    @Volatile override var soundDelayMs = 0L; private set
+    override fun delaySound(ms: Long) { soundDelayMs = ms }
+    override val delaysSound get() = true
+    /** Where to go for the picture to be at [ms]: its clock goes on by the sound's delay as the sound begins ([LaterSink]). */
+    private fun placeFor(ms: Long) = if (ms <= 0) ms else (ms - soundDelayMs.coerceAtLeast(0)).coerceAtLeast(0)
     /** The subtitles' lines kept out of sight a while ([hideSubtitles]). */
     var linesHidden by mutableStateOf(false); private set
     override fun hideSubtitles(hidden: Boolean) { linesHidden = hidden }
@@ -1764,7 +1806,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     /** The font file subtitles are lettered in ([Player.subFont]), as [Video] draws them. */
     var font by mutableStateOf<SubFont?>(null); private set
     override fun subFont(f: SubFont?) { font = f }
-    override fun look(prefs: Prefs) { encoding = prefs.encoding; val sound = prefs.volume != looks.volume || prefs.boost != looks.boost; looks = prefs; if (sound) applyBoost(); applyEffects() }
+    override fun look(prefs: Prefs) { encoding = prefs.encoding; soundsHidden = prefs.subtitles.noSounds; val sound = prefs.volume != looks.volume || prefs.boost != looks.boost; looks = prefs; if (sound) applyBoost(); applyEffects() }
     /** The video effects' dials, read by the effect at every frame. */
     @Volatile private var dials = VideoEffects().dials
     @Volatile private var lookStrength = 1f
@@ -1891,10 +1933,11 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
         openedAt = System.currentTimeMillis(); steps = ""; firstFrameMs = 0; rebuffers = 0; pieceRate = 0; videoDecoder = null; audioDecoder = null; android.util.Log.w("StreamLah", "Opening ${stream.type} ${stream.quality}")
         thumbs?.forget()
         // Before its place is forgotten: whether the one before was finished.
-        ownedBy(cache?.ownerOf(stream.url))
+        ownedBy(cache?.ownerOf(stream.url), stream.url)
         quiet = 0; stuckSince = 0; playedSince = 0; failure = null; ended = false; showing = false; positionMs = startMs; durationMs = 0; bufferedMs = 0; startedAt = 0; mayRepeat = true; height = 0; asList = false; asDash = false
         // A player that went the effects' way, the effects since taken off (or failed): a new one, so that the video goes straight to the screen again.
         if (software != this.software || graphed && (!drawsOver || effectsBroke)) { val old = exo; this.software = software; exo = build(software); old.release(); exo.setPlaybackSpeed(speed); applyBoost(); graphed = false; drawnLook = null; drawnUpscale = emptyList(); applyEffects() }
+        if (painted && !software) { painted = false; exo.clearVideoSurface(); canvas++ }
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
         sourceHook = lazy { hook(stream.url) }
         opened = stream.url.toHttpUrlOrNull(); cookies.clear()
@@ -1920,11 +1963,13 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
         // Its sound in files of their own (Aniyomi's audio tracks): played together with the picture, each a track to choose.
         // From the start, a stream's own beginning: for a live one its edge, not the oldest piece its playlist still has, which falls behind at once.
         put = { m, from ->
-            if (stream.audio.isEmpty() && keyed == null) { if (from > 0) exo.setMediaItem(m, from) else exo.setMediaItem(m) }
+            if (stream.audio.isEmpty() && keyed == null && behindSecs <= 0) { if (from > 0) exo.setMediaItem(m, from) else exo.setMediaItem(m) }
             else {
-                val whole = if (stream.audio.isEmpty()) keyed!!.createMediaSource(m) else androidx.media3.exoplayer.source.MergingMediaSource(true, true, (keyed ?: sources).createMediaSource(m),
+                val whole = if (stream.audio.isEmpty()) (keyed ?: sources).createMediaSource(m) else androidx.media3.exoplayer.source.MergingMediaSource(true, true, (keyed ?: sources).createMediaSource(m),
                     *stream.audio.map { a -> (keyed ?: sources).createMediaSource(MediaItem.Builder().setUri(a.url).build()) }.toTypedArray())
-                if (from > 0) exo.setMediaSource(whole, from) else exo.setMediaSource(whole)
+                // What was played never takes the room of what is to come.
+                val kept = if (behindSecs > 0) SharedRoom(whole, behindSecs, bufferMb) else whole
+                if (from > 0) exo.setMediaSource(kept, from) else exo.setMediaSource(kept)
             }
         }
         put(item, startMs)
@@ -1933,8 +1978,8 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     override fun toggle() { if (exo.playWhenReady) exo.pause() else exo.play() }
     override fun play() { exo.play() }
     override fun pause() = exo.pause()
-    override fun seekTo(ms: Long) { exo.seekTo(ms); positionMs = ms }
-    override fun seekExactly(ms: Long) { val usual = exo.seekParameters; exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT); exo.seekTo(ms); exo.setSeekParameters(usual); positionMs = ms }
+    override fun seekTo(ms: Long) { exo.seekTo(placeFor(ms)); positionMs = ms }
+    override fun seekExactly(ms: Long) { val usual = exo.seekParameters; exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT); exo.seekTo(placeFor(ms)); exo.setSeekParameters(usual); positionMs = ms }
     override fun release() { ownedBy(null); scope.cancel(); thumbs?.end(); thumbs = null; dropEffects(); exo.release() }
 
     private var thumbs: ExoThumbs? = null
@@ -1976,6 +2021,10 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     private var rebuffers = 0
     @Volatile private var pieceRate = 0L
     private var videoDecoder by mutableStateOf<String?>(null)
+    /** The processor drew on the surface there is ([canvas]): Android gives such a one to no chip, whose decoder failed on it (Software decoding turned off as a video played, or the next video the chip's). */
+    private var painted = false
+    /** The surface videos are drawn on, counted: another number is a new one. */
+    var canvas by mutableIntStateOf(0); private set
     private var audioDecoder: String? = null
     override suspend fun facts(): Facts {
         val v = exo.videoFormat; val a = exo.audioFormat

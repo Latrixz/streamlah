@@ -28,9 +28,9 @@ import kotlinx.coroutines.*
 
 /*
  * Live TV's channels changed as a television's are (asked for as TiviMate does it): with a remote, Up and Down go to the next channel and the
- * one before, a number typed goes to that channel, Left opens the list over the picture, OK the controls. On a computer by its keyboard, and
+ * one before, a number typed goes to that channel, Left opens the list over the picture, OK the controls; held on a channel of the list, it puts it in Favourites. On a computer by its keyboard, and
  * the list by the mouse too; Enter and the space bar play and pause there as ever, and the sound's arrows are Shift's. A choice of a TV's and
- * a computer's (Settings, Live TV; [Orders.surf], [Orders.surfDesk]), off at first: without it the player's keys are as they always were.
+ * a computer's (Settings, Live TV; [Orders.surf], [Orders.surfDesk]): on at first on a TV (the owner, 31 December 2026), off on a computer. Without it the player's keys are as they always were.
  */
 
 /** The number the channels no one numbered begin at: Favourites are below it, so one more of them moves no other's number. */
@@ -41,6 +41,12 @@ internal const val CHANNEL_SETTLE_MS = 400L
 internal const val TYPED_MS = 1_500L
 /** How long OK is held for the number keys to come up, for a remote without any. */
 private const val HELD_MS = 550L
+/** [keys] with [k]: after those it came after in [before], where it was there; else at the end. */
+internal fun backIn(keys: List<String>, k: String, before: List<String>): List<String> {
+    val at = before.indexOf(k); if (at < 0) return keys + k
+    val ahead = before.take(at).toSet(); val i = keys.indexOfLast { it in ahead } + 1
+    return keys.take(i) + k + keys.drop(i)
+}
 private const val BANNER_MS = 4_000L
 /** The longest number there is room for: a list of 30,000 channels goes to 31,000. */
 private const val DIGITS = 5
@@ -120,6 +126,8 @@ internal class Surf(private val store: Store, private val nav: Nav, private val 
     private var going: Job? = null; private var typing: Job? = null; private var hiding: Job? = null; private var holding: Job? = null
     /** OK is down, and what it does is still to come (or done, by being held). */
     private var ok = false; private var heldDone = false
+    /** What OK let go does, where it was pressed on a channel of the list: played. */
+    private var pressed: (() -> Unit)? = null
 
     fun numberOf(c: Channel?) = c?.let { numbers?.of?.get(it.title.key) }
     /** The channel [s] plays. */
@@ -150,7 +158,7 @@ internal class Surf(private val store: Store, private val nav: Nav, private val 
     /** The banner, for [ms]; null: until told again. */
     fun show(ms: Long? = BANNER_MS) { hiding?.cancel(); banner = true; if (ms != null) hiding = scope.launch { delay(ms); banner = false } }
     fun close() { list = false; pad = false; typing?.cancel(); typed = ""; none = null }
-    fun stop() { close(); going?.cancel(); hiding?.cancel(); holding?.cancel(); dial = null; banner = false; ok = false; heldDone = false }
+    fun stop() { close(); going?.cancel(); hiding?.cancel(); holding?.cancel(); dial = null; banner = false; ok = false; heldDone = false; pressed = null }
 
     fun digit(s: Screen.Play, d: Int) {
         if (typed.length >= DIGITS) return
@@ -174,10 +182,15 @@ internal class Surf(private val store: Store, private val nav: Nav, private val 
         }
     }
     private fun press(s: Screen.Play) { when (padAt) { 9 -> rub(); 10 -> digit(s, 0); 11 -> if (typed.isEmpty()) pad = false else enter(s); else -> digit(s, padAt + 1) } }
-    fun openList() { live.start(); close(); banner = false; inGroups = false; rows = emptyList(); list = true }
+    fun openList() { live.start(); before = live.favourites().keys; close(); banner = false; inGroups = false; rows = emptyList(); list = true }
 
     /** The [i]th channel of the list chosen: by OK, or the mouse. */
-    fun pick(s: Screen.Play, i: Int) { rows.getOrNull(i)?.let { c -> among = rows; list = false; come(s, c) } }
+    fun pick(s: Screen.Play, i: Int) { rows.getOrNull(i)?.let { pick(s, it, rows) } }
+    private fun pick(s: Screen.Play, c: Channel, of: List<Channel>) { among = of; list = false; come(s, c) }
+    /** [c] of the list put in Favourites, or taken out: by OK held, or the mouse. The list stays, on it. */
+    fun favour(c: Channel) { val k = c.title.key; live.setGroup(FAVOURITES, c) { g -> g.copy(keys = if (k in g.keys) g.keys - k else backIn(g.keys, k, before)) } }
+    /** Favourites as they were when the list opened: one taken out by a slip goes back to its place, and its number. */
+    private var before = emptyList<String>()
 
     /** A remote's key, before the player has it: true where it is taken. */
     fun key(e: KeyEvent, s: Screen.Play, gate: SurfGate): Boolean {
@@ -186,7 +199,7 @@ internal class Surf(private val store: Store, private val nav: Nav, private val 
         val over = list || pad || typed.isNotEmpty()
         // OK that was pressed here is let go here, whatever came up meanwhile.
         if (center && ok) {
-            if (!down) { ok = false; holding?.cancel(); if (!heldDone) { if (gate.showing) { banner = false; hiding?.cancel(); gate.toBar() } else show() }; heldDone = false }
+            if (!down) { ok = false; holding?.cancel(); val does = pressed; pressed = null; if (does != null) { if (!heldDone && list) does() } else if (!heldDone) { if (gate.showing) { banner = false; hiding?.cancel(); gate.toBar() } else show() }; heldDone = false }
             return true
         }
         if (over && (e.key == Key.Back || e.key == Key.Escape)) { if (!down) close(); return true }
@@ -215,7 +228,10 @@ internal class Surf(private val store: Store, private val nav: Nav, private val 
                 e.key == Key.DirectionDown -> if (inGroups) { if (groupAt < groupCount - 1) groupAt++ } else if (rowAt < rows.lastIndex) rowAt++
                 e.key == Key.DirectionLeft -> inGroups = true
                 e.key == Key.DirectionRight -> if (inGroups) { if (rows.isNotEmpty()) inGroups = false } else list = false
-                center -> { ok = true; heldDone = true; if (inGroups) { if (rows.isNotEmpty()) inGroups = false } else pick(s, rowAt) }
+                center && inGroups -> { ok = true; heldDone = true; if (rows.isNotEmpty()) inGroups = false }
+                // Let go, it plays; held, it is a favourite, or no longer. The one it was pressed on, whatever the list does meanwhile.
+                center -> { ok = true; heldDone = true; val of = rows
+                    of.getOrNull(rowAt)?.let { c -> heldDone = false; pressed = { pick(s, c, of) }; holding = scope.launch { delay(HELD_MS); heldDone = true; if (list) favour(c) } } }
                 else -> return false
             }
             return center || e.key.arrow
@@ -239,7 +255,7 @@ private val digitKeys = listOf(Key.Zero, Key.One, Key.Two, Key.Three, Key.Four, 
     listOf(Key.NumPad0, Key.NumPad1, Key.NumPad2, Key.NumPad3, Key.NumPad4, Key.NumPad5, Key.NumPad6, Key.NumPad7, Key.NumPad8, Key.NumPad9).withIndex().associate { it.value to it.index }
 private val Key.digit get() = digitKeys[this]
 
-/** Whether the person chose it for this kind of device: a TV or a computer. */
+/** Whether it is on for this kind of device: a TV or a computer. */
 internal val Store.surfs get() = if (platform.isTv) prefs.orders.surf else platform.hasWindow && prefs.orders.surfDesk
 
 /** Whether [s] is a channel a remote goes on from: where the person chose it, in this app's own player and not a watch party's. */
@@ -256,7 +272,7 @@ internal fun Surfing(s: Screen.Play, nav: Nav, whole: Boolean, content: @Composa
     // Opened from a page: what it is, as when come to from another.
     LaunchedEffect(on) { if (on) surf.show() }
     val keys by rememberUpdatedState<(KeyEvent) -> Boolean> { e -> on && nav.gate?.let { surf.key(e, s, it) } == true }
-    DisposableEffect(on) { val mine: (KeyEvent) -> Boolean = { keys(it) }; if (on) nav.surfKeys = mine; onDispose { surf.stop(); if (nav.surfKeys === mine) nav.surfKeys = null } }
+    DisposableEffect(on) { val mine: (KeyEvent) -> Boolean = { keys(it) }; val over = { surf.over }; if (on) { nav.surfKeys = mine; nav.surfOver = over }; onDispose { surf.stop(); if (nav.surfKeys === mine) nav.surfKeys = null; if (nav.surfOver === over) nav.surfOver = { false } } }
     // The same place whether on or not: turned on or off, or made small, the player goes on.
     // As wide as a computer's window is.
     var wide by remember { mutableStateOf(960.dp) }; val density = LocalDensity.current
@@ -357,10 +373,12 @@ private fun BoxScope.SurfLayer(surf: Surf, s: Screen.Play, wide: Dp) {
 
 /** Pressed with a computer's mouse, the focus staying with the player, whose keys go on. */
 @Composable
-private fun Modifier.clicked(mouse: Boolean, does: () -> Unit): Modifier {
+private fun Modifier.clicked(mouse: Boolean, held: (() -> Unit)? = null, does: () -> Unit): Modifier {
     if (!mouse) return this
-    val now by rememberUpdatedState(does)
-    return pointerHoverIcon(PointerIcon.Hand).pointerInput(Unit) { detectTapGestures { now() } }
+    val now by rememberUpdatedState(does); val long by rememberUpdatedState(held)
+    return pointerHoverIcon(PointerIcon.Hand).pointerInput(held != null) { detectTapGestures(onLongPress = if (held == null) null else { _ -> long?.invoke() }) { now() } }
+        // Its other button does at once what holding does.
+        .then(if (held == null) Modifier else Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); if (e.type == PointerEventType.Press && e.buttons.isSecondaryPressed) { e.changes.forEach { it.consume() }; long?.invoke() } } } })
 }
 
 /** To [at], with those before it in sight; with a [mouse], what is in sight stays where it is, under it. */
@@ -376,9 +394,13 @@ private fun BoxScope.SurfList(surf: Surf, s: Screen.Play, minute: Long, wide: Dp
     val store = LocalStore.current; val type = LocalType.current; val live = store.live; val p = store.prefs
     val here = surf.channelOf(s)?.title?.key ?: s.title.key
     // First what is gone through now, as it was opened; then the person's groups, all of them, and the lists' own.
-    val groups by produceState<List<SurfGroup>?>(null, live.channels, p.livePinned, p.liveGroups, p.liveOff, Lang.code) {
+    val hearts = remember(p.livePinned) { p.livePinned.toHashSet() }
+    // Favourites is there once it has had one, till the list is closed. Its channels are read as it is come to: one taken out there stays in sight, to be put back.
+    val had = remember { mutableStateOf(false) }; if (hearts.isNotEmpty() && !had.value) had.value = true
+    val groups by produceState<List<SurfGroup>?>(null, live.channels, had.value, p.liveGroups, p.liveOff, Lang.code) {
+        val favourites = had.value
         value = withContext(Dispatchers.Default) {
-            live.allGroups().filter { it.keys.isNotEmpty() }.map { SurfGroup(it.name, it) } + SurfGroup(tr("All channels"), all = true) + live.page(null, null, "").groups.map { SurfGroup(it) }
+            live.allGroups().filter { it.keys.isNotEmpty() || favourites && it.id == FAVOURITES }.map { SurfGroup(it.name, it) } + SurfGroup(tr("All channels"), all = true) + live.page(null, null, "").groups.map { SurfGroup(it) }
         }
     }
     val first = remember { surf.among }
@@ -388,19 +410,22 @@ private fun BoxScope.SurfList(surf: Surf, s: Screen.Play, minute: Long, wide: Dp
         val g = groups?.getOrNull(surf.groupAt)
         if (!moved || g == null) return@produceState
         delay(150)
-        value = withContext(Dispatchers.Default) { if (g.own != null) live.page(null, null, "", g.own).shown else if (g.all) live.shown().distinctBy { it.title.key } else live.page(null, g.name, "").shown }
+        value = withContext(Dispatchers.Default) { if (g.own != null) live.page(null, null, "", if (g.own.id == FAVOURITES) live.favourites() else g.own).shown else if (g.all) live.shown().distinctBy { it.title.key } else live.page(null, g.name, "").shown }
     }
     val places = rememberLazyListState(); val lines = rememberLazyListState()
     // On the group that is gone through: the one of the same channels, else the channel's own.
+    val name = remember { arrayOfNulls<SurfGroup>(1) }
     LaunchedEffect(groups) {
         val all = groups ?: return@LaunchedEffect
-        if (moved) return@LaunchedEffect
+        // Moved along the groups already: on the same one still, where another came before it (Favourites, with its first).
+        if (moved) { name[0]?.let { was -> all.indexOfFirst { it.name == was.name && it.own?.id == was.own?.id && it.all == was.all }.takeIf { it >= 0 }?.let { surf.groupAt = it } }; return@LaunchedEffect }
         val keys = first.map { it.title.key }; val c = first.firstOrNull { it.title.key == here }
         surf.groupAt = withContext(Dispatchers.Default) { all.indexOfFirst { g -> g.own != null && here in g.own.keys && g.own.keys.containsAll(keys) }.takeIf { it >= 0 }
             ?: all.indexOfFirst { it.own == null && !it.all && it.name == c?.group && first.all { x -> x.group == c.group } }.takeIf { it >= 0 } ?: all.indexOfFirst { it.all }.coerceAtLeast(0) }
     }
     LaunchedEffect(surf.inGroups) { if (surf.inGroups) moved = true }
     SideEffect { surf.rows = rows; surf.groupCount = groups?.size ?: 0 }
+    LaunchedEffect(surf.groupAt) { name[0] = groups?.getOrNull(surf.groupAt) }
     LaunchedEffect(rows) { surf.rowAt = rows.indexOfFirst { it.title.key == here }.coerceAtLeast(0) }
     // The one lit about the middle, with those before it in sight.
     LaunchedEffect(surf.rowAt, rows) { if (rows.isNotEmpty()) lines.onto(surf.rowAt, mouse) }
@@ -418,10 +443,11 @@ private fun BoxScope.SurfList(surf: Surf, s: Screen.Play, minute: Long, wide: Dp
             }
         }
         Box(Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = .1f)))
-        LazyColumn(Modifier.weight(1f).fillMaxHeight(), lines, PaddingValues(12.dp, 24.dp), userScrollEnabled = mouse, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), lines, PaddingValues(12.dp, 24.dp), userScrollEnabled = mouse, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             items(rows.size) { i ->
                 val c = rows[i]; val lit = i == surf.rowAt && !surf.inGroups
-                Row(Modifier.fillMaxWidth().height(60.dp).clicked(mouse) { surf.pick(s, i) }.then(if (lit) Modifier.border(3.dp, Color.White, round) else Modifier).background(if (lit) Color.White.copy(alpha = .14f) else Color.Transparent, round).padding(horizontal = 10.dp),
+                Row(Modifier.fillMaxWidth().height(60.dp).clicked(mouse, { surf.inGroups = false; surf.rowAt = i; surf.favour(c) }) { surf.pick(s, i) }.then(if (lit) Modifier.border(3.dp, Color.White, round) else Modifier).background(if (lit) Color.White.copy(alpha = .14f) else Color.Transparent, round).padding(horizontal = 10.dp),
                     Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     Txt(surf.numberOf(c)?.toString().orEmpty(), type.body.copy(color = if (lit) Color.White else soft, fontWeight = FontWeight.Bold, textAlign = TextAlign.End), Modifier.width(52.dp))
                     ChannelLogo(c, 40.dp)
@@ -430,9 +456,20 @@ private fun BoxScope.SurfList(surf: Surf, s: Screen.Play, minute: Long, wide: Dp
                         val now = if (live.guide.any) live.guide.now(c.title.key, minute)?.name else null
                         if (now != null) Txt(now, type.small.copy(color = soft, fontWeight = FontWeight.Normal), maxLines = 1)
                     }
+                    if (c.title.key in hearts) Icon(Icons.heart, if (lit) 20.dp else 16.dp, Ink.chili, Modifier.testTag("channel heart"))
                     if (c.title.key == here) Icon(Icons.play, 16.dp, Ink.pandan)
                 }
             }
+        }
+        // What OK held does with the channel lit.
+        val lit = if (surf.inGroups) null else rows.getOrNull(surf.rowAt)
+        if (lit != null) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = .1f)))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).testTag("channel hint"), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Box(Modifier.border(1.5.dp, Color.White.copy(alpha = .6f), RoundedCornerShape(50)).padding(horizontal = 9.dp, vertical = 4.dp)) { Txt(if (mouse) tr("Right-click") else tr("Hold OK"), type.small.copy(color = Color.White, fontWeight = FontWeight.Bold), maxLines = 1) }
+                Txt(if (lit.title.key in hearts) tr("Remove from Favourites") else tr("Add to Favourites"), type.small.copy(color = soft, fontWeight = FontWeight.Normal), Modifier.weight(1f), maxLines = 2)
+            }
+        }
         }
     }
 }

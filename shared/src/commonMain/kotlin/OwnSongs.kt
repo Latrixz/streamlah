@@ -31,10 +31,14 @@ private const val SLSONG = "SLSong|"
 )
 fun OwnSong.song() = Song(id, title, OWN_SONGS, artist = artist, album = album, art = if (art) SONG_ART + id else null, ms = ms)
 
+/** A song another app opened with Streamlah. [path]: what plays; [place]: its file's, where it is known; [name]: the file's. */
+class HandedSong(val path: String, val place: String?, val name: String, val size: Long, val tags: AudioTags, val art: ByteArray?)
+
 /** Kept on this device alone: what was found, and what the person chose of it. */
 @Serializable data class SongsKept(
     val files: List<OwnSong> = emptyList(), /** Looked for once: what is new is looked for from then on. */ val used: Boolean = false,
-    /** New songs are added by themselves. */ val auto: Boolean = true, /** Folders not to look in. */ val out: Set<String> = emptySet(),
+    /** New songs are added by themselves. */ val auto: Boolean = true, /** Folders not to look in, with all in them ([FolderRules]). */ val out: Set<String> = emptySet(),
+    /** Folders to look in though one around them is turned off. */ val on: Set<String> = emptySet(), /** [out] speaks for the folders in each: before, for each alone. */ val deep: Boolean = false,
     /** Taken out of Streamlah by the person: they don't come back. */ val removed: Map<String, String> = emptyMap(),
     /** Added all the same (Add anyway), whatever they are like. */ val anyway: Set<String> = emptySet(),
     val lookedAt: Long = 0,
@@ -119,16 +123,19 @@ object SongSort {
      * [files] sorted out against [lists] (the songs in the person's playlists and liked) and [own] (the files Streamlah downloaded, by path).
      * One song in another cut (live, a remix: another length) is another song. [anyway]: added whatever they are like.
      */
-    fun sorted(files: List<OwnSong>, lists: List<Song>, own: Set<String>, removed: Set<String>, anyway: Set<String>, out: Set<String>): SongsSorted {
+    fun sorted(files: List<OwnSong>, lists: List<Song>, own: Set<String>, removed: Set<String>, anyway: Set<String>, out: Set<String>, on: Set<String> = emptySet()): SongsSorted {
+        val rules = FolderRules(out, on)
         val index = HashMap<String, ArrayList<Pair<Like, Song>>>()
         for (s in lists) if (s.source != OWN_SONGS && !s.live) index.getOrPut(plain(s.title)) { ArrayList(1) } += like(s.title, s.artist, s.ms) to s
         val seen = HashMap<String, ArrayList<Pair<Like, Int>>>()
         val added = ArrayList<OwnSong>(); val skipped = ArrayList<Skipped>(); val joined = HashMap<String, OwnSong>()
         // The best copy of each first, so it is the one kept.
         for (f in files.sortedByDescending(::worth)) {
-            if (f.id in removed || !f.copy && f.dir in out) continue
+            val at = if (f.copy) null else f.folder
+            if (f.id in removed || at != null && rules.putOut(at)) continue
             if (f.id in anyway) { added += f; continue }
-            if (f.noise) { skipped += Skipped(f, SongSkip.NotMusic); continue }
+            if (at != null && !rules.looksIn(at)) continue
+            if (f.noise && !(f.ms !in 1 until 30_000 && at != null && rules.wanted(at))) { skipped += Skipped(f, SongSkip.NotMusic); continue }
             if (f.place in own) { skipped += Skipped(f, SongSkip.Downloaded); continue }
             val name = plain(f.title); val l = like(f.title, f.artist, f.ms)
             val had = index[name]?.filter { same(it.first, l) }
@@ -182,6 +189,9 @@ class OwnSongs(private val store: Store, private val platform: Platform, private
     private var plain by mutableStateOf<List<Song>>(emptyList())
     val songs: List<Song> by derivedStateOf { store.music.asSaid(plain).let { if (it === plain) it else it.sortedWith(compareBy({ s -> s.title.lowercase() }, { s -> s.artist?.lowercase().orEmpty() })) } }
     var folders by mutableStateOf<List<VideoFolder>>(emptyList()); private set
+    /** [folders] and those in them, as Find my music lists them. */
+    var tree by mutableStateOf<List<FolderNode>>(emptyList()); private set
+    val rules by derivedStateOf { FolderRules(kept.out, kept.on) }
     /** Looking: how many songs it has come to; null when it isn't. */
     var looking by mutableStateOf<Int?>(null); private set
     private var plainElsewhere by mutableStateOf<List<SongsElsewhere>>(emptyList())
@@ -199,7 +209,8 @@ class OwnSongs(private val store: Store, private val platform: Platform, private
     suspend fun ready() = reading.withLock {
         if (read) return@withLock
         val k = withContext(Dispatchers.Default) { runCatching { platform.read(SONGS_FILE)?.let { json.decodeFromString<SongsKept>(it) } }.getOrNull() }
-        if (k != null) kept = k
+        if (k != null) kept = if (k.deep) k else { val (out, on) = withContext(Dispatchers.Default) { FolderRules.from(k.out, k.files.map { it.folder }) }; k.copy(out = out, on = on, deep = true) }
+        else kept = kept.copy(deep = true)
         read = true; readOnce = true
         settle(); heard()
     }
@@ -218,14 +229,16 @@ class OwnSongs(private val store: Store, private val platform: Platform, private
         if (store.space != null) return@withLock
         val k = kept; val m = store.saved.music; val own = store.downloads.all.mapNotNullTo(HashSet()) { d -> d.path?.takeIf { d.song != null } }
         val (s, l, ids) = withContext(Dispatchers.Default) {
-            val s = SongSort.sorted(k.files, (m.liked + m.lists.flatMap { it.songs }).let { l -> if (m.details.isEmpty()) l else l.map { m.detailsFor(it)?.back(it) ?: it } }, own, k.removed.keys, k.anyway, k.out)
+            val s = SongSort.sorted(k.files, (m.liked + m.lists.flatMap { it.songs }).let { l -> if (m.details.isEmpty()) l else l.map { m.detailsFor(it)?.back(it) ?: it } }, own, k.removed.keys, k.anyway, k.out, k.on)
             // Every file by its id, those listed before others like them: a playlist may name either.
             val ids = HashMap<String, OwnSong>(k.files.size * 2); for (f in k.files) ids[f.id] = f; for (f in s.added) ids[f.id] = f
             Triple(s, s.added.map { it.song() }, ids)
         }
         sorted = s; plain = l; byId = ids
+        plant()
         tell(s.added)
     }
+    private suspend fun plant() { val f = folders; val k = kept.files; tree = withContext(Dispatchers.Default) { folderTree(f, k) } }
     private var listsJob: Job? = null
     /** The person's playlists or liked songs changed: a moment later, once they have stopped changing. */
     fun listsChanged() { if (!read || kept.files.isEmpty()) return; listsJob?.cancel(); listsJob = scope.launch { delay(1500); settle() } }
@@ -302,7 +315,8 @@ class OwnSongs(private val store: Store, private val platform: Platform, private
 
     private fun changeAndSettle(f: (SongsKept) -> SongsKept) { change(f); scope.launch { settle() } }
     fun auto(on: Boolean) = change { it.copy(auto = on) }
-    fun lookIn(dir: String, on: Boolean) = changeAndSettle { it.copy(out = if (on) it.out - dir else it.out + dir) }
+    /** A folder and all in it, by its [folderKey]. */
+    fun lookIn(key: String, on: Boolean) = changeAndSettle { val (o, i) = FolderRules.turned(it.out, it.on, key, on); it.copy(out = o, on = i) }
     fun addAnyway(ids: Collection<String>) = changeAndSettle { it.copy(anyway = it.anyway + ids, removed = it.removed - ids.toSet()) }
     /** Out of Streamlah, its file left alone; a copy fetched from another device is deleted, being only Streamlah's. */
     fun remove(ids: Collection<String>) {
@@ -313,25 +327,40 @@ class OwnSongs(private val store: Store, private val platform: Platform, private
     fun putBack(id: String) = changeAndSettle { it.copy(removed = it.removed - id) }
     fun addFolder() { val f = files ?: return; f.addFolder { if (it != null) look() } }
     fun dropped(paths: List<String>) { val f = files ?: return; scope.launch { f.addPaths(paths); job?.join(); look() } }
-    fun forgetFolder(id: String) { val f = files ?: return; scope.launch { f.forgetFolder(id); folders = folders.filter { it.id != id }; change { k -> k.copy(files = k.files.filter { it.copy || it.dir != id }, out = k.out - id) }; settle() } }
+    fun forgetFolder(id: String) { val f = files ?: return; scope.launch { f.forgetFolder(id); folders = folders.filter { it.id != id }; change { k -> k.copy(files = k.files.filter { it.copy || it.dir != id }, out = FolderRules.turned(k.out, k.on, folderKey(id), true).first, on = k.on - folderKey(id)) }; settle() } }
 
     // Playing
+
+    /** Songs other apps opened with Streamlah, the last few, while the app runs: played as this device's own, in no list unless the person puts them in one. */
+    private var opened by mutableStateOf<Map<String, Pair<OwnSong, HandedSong>>>(emptyMap())
+    /** [f] as a song: the library's own where it is that file, else one for now. */
+    suspend fun open(f: HandedSong): Song {
+        ready()
+        (kept.files.firstOrNull { f.place != null && it.place == f.place && platform.fileThere(f.place) })?.let { return store.music.asSaid(listOf(it.song())).first() }
+        val (name, by) = if (f.tags.title == null) SongSort.named(f.name) else f.tags.title to null
+        val artist = f.tags.artist ?: by
+        val o = OwnSong(SongSort.idOf(name, artist, if (f.size > 0) f.size else f.path.hashCode().toLong()), f.path, "", f.size, 0, name, artist, f.tags.album, f.tags.ms, f.art != null)
+        opened = (opened.entries.map { it.toPair() }.filter { it.first != o.id }.takeLast(7) + (o.id to (o to f))).toMap()
+        return o.song()
+    }
+    /** Only opened with Streamlah, not one of the person's songs: it isn't kept among those heard lately. */
+    fun passing(s: Song) = s.source == OWN_SONGS && s.id in opened && s.id !in byId
 
     private fun pathIn(s: OwnSong): String? = if (s.copy) platform.dataPath(SONGS_DIR)?.let { "$it/${s.place}" } else paths[s.place] ?: s.place
     fun pathOf(id: String): String? = byId[id]?.let(::pathIn)
     /** The file here of [s], a song of anyone's list that was found on this device; null where there is none. */
-    fun fileFor(s: Song): String? = (if (s.source == OWN_SONGS) byId[s.id] else sorted.joined[s.key])?.let(::pathIn)?.takeIf { platform.fileThere(it) }
+    fun fileFor(s: Song): String? = opened[s.id]?.takeIf { s.source == OWN_SONGS }?.second?.path ?: (if (s.source == OWN_SONGS) byId[s.id] else sorted.joined[s.key])?.let(::pathIn)?.takeIf { platform.fileThere(it) }
     /** Read with [sorted], so what shows it is drawn anew as songs come. */
     /** Whether its file is here, asked for each line of a list: not looked for on the disk, as [fileFor] does. */
-    fun holds(s: Song) = sorted.let { if (s.source == OWN_SONGS) s.id in byId else s.key in it.joined }
-    fun isHere(s: Song) = sorted.let { s.source != OWN_SONGS || s.id in byId }
+    fun holds(s: Song) = sorted.let { if (s.source == OWN_SONGS) s.id in byId || s.id in opened else s.key in it.joined }
+    fun isHere(s: Song) = sorted.let { s.source != OWN_SONGS || s.id in byId || s.id in opened }
     /** A song's own words are known: its file is here, and it isn't a copy. */
     /** Its file here, where there is one. */
     fun ofFile(s: Song): OwnSong? = sorted.let { if (s.source == OWN_SONGS) byId[s.id] else null }
     fun isFound(s: Song) = sorted.let { s.source == OWN_SONGS && s.id in byId }
     /** The folders as they are now, nothing looked for in them (Find my music opened again after a start). */
-    suspend fun seeFolders() { val f = files?.takeIf { !it.asks } ?: return; val l = withContext(Dispatchers.Default) { runCatching { f.quietly() }.getOrNull() } ?: return; folders = l.folders }
-    suspend fun artHere(id: String): ByteArray? = pathOf(id)?.let { p -> withContext(Dispatchers.Default) { runCatching { platform.readingAt(p) { TagReader.art(it) } }.getOrNull() } }
+    suspend fun seeFolders() { val f = files?.takeIf { !it.asks } ?: return; val l = withContext(Dispatchers.Default) { runCatching { f.quietly() }.getOrNull() } ?: return; folders = l.folders; plant() }
+    suspend fun artHere(id: String): ByteArray? = opened[id]?.second?.art ?: pathOf(id)?.let { p -> withContext(Dispatchers.Default) { runCatching { platform.readingAt(p) { TagReader.art(it) } }.getOrNull() } }
     private val noArt = HashSet<String>()
     /** The picture in a song on another device; one that can't be reached isn't asked again for each song, only once the app is opened anew. */
     suspend fun artThere(id: String): ByteArray? {

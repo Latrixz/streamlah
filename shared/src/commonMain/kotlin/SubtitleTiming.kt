@@ -573,7 +573,8 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
             }
         }
     }
-    private suspend fun timed(said: List<Said>, fromMs: Long, toMs: Long, nearMs: Long = toMs) = withContext(Dispatchers.Default) { Timer.time(heard, said, fromMs, toMs, nearMs = nearMs) }
+    /** By the sound as it is heard: moved against the picture ([Player.delaySound]), the lines go with it. */
+    private suspend fun timed(said: List<Said>, fromMs: Long, toMs: Long, nearMs: Long = toMs) = withContext(Dispatchers.Default) { Timer.time(heard, said, fromMs, toMs, nearMs = nearMs)?.let { t -> player.soundDelayMs.let { if (it == 0L) t else t.copy(delayMs = t.delayMs + it) } } }
     private fun set(t: Timing, byItself: Boolean) {
         val (before, beforeSpeed) = origin ?: (delay() to speed).also { origin = it }
         if (!byItself) { chosen = true; byHand = false }

@@ -335,7 +335,7 @@ fun DoneNote(nav: Nav, modifier: Modifier) {
     }
     val go = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(done) { go.take() }
-    Row(modifier.widthIn(max = 720.dp).fillMaxWidth().background(Ink.panel, RoundedCornerShape(18.dp)).background(Ink.pandan.copy(alpha = .1f), RoundedCornerShape(18.dp)).padding(14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+    Row(modifier.widthIn(max = 720.dp).fillMaxWidth().background(Ink.card, RoundedCornerShape(18.dp)).background(Ink.pandan.copy(alpha = .1f), RoundedCornerShape(18.dp)).padding(14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
         OfferLogo(o, 44.dp)
         Column(Modifier.weight(1f)) { Txt("✓ " + title, type.label); Txt(note, type.small, Modifier.padding(top = 2.dp), 2) }
         Button(if (source != null) tr("Open it") else tr("Find a film"), look = Look.Primary, modifier = Modifier.focusRequester(go)) {
@@ -420,7 +420,7 @@ private fun DirectoryPanel(f: Finding) {
         Txt(tr("Directory"), type.label)
         Txt(tr("Discover shows the extensions of a directory: enter its code or its address. Nothing is installed until you choose it."), type.small, maxLines = 4)
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Field(text, tr("Code or address of a directory"), Modifier.weight(1f), ImeAction.Done, ground = Ink.base) { use() }
+            Field(text, tr("Code or address of a directory"), Modifier.weight(1f), ImeAction.Done, ground = Ink.well) { use() }
             if (trying) Busy() else Button(tr("Use it"), look = Look.Primary) { use() }
         }
         if (store.prefs.directory.isNotBlank()) Button(tr("Remove the directory"), look = Look.Quiet) { store.setPrefs { it.copy(directory = "") }; d.reset(); text.setTextAndPlaceCursorAtEnd(""); f.changing = false }
@@ -459,7 +459,7 @@ private fun Reading(empty: Boolean, f: Finding, addList: (Kind) -> Unit) {
 /** A small word on a card: what it's for, which app's, whether it works. */
 @Composable
 private fun Tag(text: String, color: androidx.compose.ui.graphics.Color = Ink.mute) =
-    Box(Modifier.background(Ink.base, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) { Txt(text, LocalType.current.small.copy(color = color, fontSize = TextUnit(11.5f, TextUnitType.Sp))) }
+    Box(Modifier.background(Ink.well, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) { Txt(text, LocalType.current.small.copy(color = color, fontSize = TextUnit(11.5f, TextUnitType.Sp))) }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

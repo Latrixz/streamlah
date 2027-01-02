@@ -102,7 +102,7 @@ class PanelActions(
      */
     val seconds: List<Subtitle> = emptyList(), val secondTracks: List<Track> = emptyList(), val second: String? = null, val secondUrl: String? = null, val secondTrack: String? = null,
     val onSecond: (Subtitle?) -> Unit = {}, val onSecondTrack: (Track) -> Unit = {}, val onSecondOnline: (Subtitle) -> Unit = {},
-    val onSecondTranslate: (String) -> Unit = {}, val secondProgress: Float? = null, val secondDelayMs: Long = 0, val onSecondDelay: (Long) -> Unit = {},
+    val onSecondTranslate: (String) -> Unit = {}, val secondProgress: Float? = null, val secondDelayMs: Long = 0, val onSecondDelay: (Long) -> Unit = {}, /** The sound against the picture. */ val soundTiming: SoundTiming? = null,
     /** The player's buttons the person put on no bar (Settings → Player → Controls): here instead, so each is still a press away. */ val hidden: List<PKey> = emptyList(),
 )
 
@@ -195,7 +195,7 @@ fun PlayerPanel(
     } }
     Column(
         // Wide, it fills the window's right from its top to its bottom, as the owner asked, rounded on its left only.
-        modifier.then(if (wide) Modifier else Modifier.offset { IntOffset(0, pulled.roundToInt()) }.onSizeChanged { tallPx = it.height }.nestedScroll(pullsList)).background(Ink.base, shape)
+        modifier.then(if (wide) Modifier else Modifier.offset { IntOffset(0, pulled.roundToInt()) }.onSizeChanged { tallPx = it.height }.stretches(true, upOnly = true, drags = false).nestedScroll(pullsList)).videoPane(shape).fingerLit(shape, false)
             .pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop().padding(top = 20.dp) else Modifier).onFocusChanged { holds = it.hasFocus }.keepsFocus(),
     ) {
         if (wide) Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; onTab(t) }
@@ -204,7 +204,7 @@ fun PlayerPanel(
             Box(Modifier.fillMaxWidth().height(18.dp), Alignment.Center) { Box(Modifier.size(36.dp, 4.dp).background(Ink.line, RoundedCornerShape(2.dp))) }
             Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; onTab(t) }
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        CompositionLocalProvider(LocalLit provides Ink.springs) { BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             // Tall enough for what plays now whole above the sources; where it isn't (a phone on its side), only its bar.
             val tall = maxHeight >= 360.dp
             when (tab) {
@@ -220,13 +220,7 @@ fun PlayerPanel(
                         null -> Subtitles(player, delayMs, timing, act, { subPage = it }, ::find, ::translate)
                     }
                 }
-                Panel.Audio -> Rows {
-                    if (player.audioTracks.isEmpty()) note(tr("This stream has no separate sound tracks."))
-                    lines(player.audioTracks, { it.id }) { t -> Pick(t.label, t.on, lead = { ChoiceDot(t.on) }, trail = {}) { act.onAudio(t) } }
-                    heading(tr("For every video"))
-                    line { NumberDial(tr("Volume"), prefs.volume, 100..200, 10, { if (it == 100) tr("Normal") else "$it%" }, lead = tile(Icons.sound, Hue.blue)) { v -> store.setPrefs { it.copy(volume = v) } } }
-                    line { Pick(tr("Volume levelling"), prefs.boost, value = if (prefs.boost) tr("On") else tr("Off"), note = tr("Quiet speech louder, loud scenes softer"), lead = tile(Icons.pulse, Hue.amber)) { store.setPrefs { it.copy(boost = !it.boost) } } }
-                }
+                Panel.Audio -> Sounds(player, act, prefs, store)
                 Panel.Quality -> Rows {
                     // Sub or Dub first, where the title has both: what follows is for that one.
                     if (dubs.isNotEmpty()) item(key = "dubs") {
@@ -292,7 +286,13 @@ fun PlayerPanel(
                         }
                     }
                     // Torrents it gave that can't play here: said, so that they aren't thought missing.
-                    val off = store.leftOutOf(s.episodes[s.index].data)
+                    val asks = s.episodes[s.index].data
+                    // And the add-ons that gave nothing, each with why: one that failed isn't thought not to have been asked.
+                    store.addonsSaid[asks].orEmpty().forEachIndexed { n, a ->
+                        item(key = "gap said$n") { Spacer(Modifier.height(0.dp)) }
+                        line { Pick(a.name, false, note = if (a.torrents > 0) a.why + "\n" + store.leftOutWhy() else a.why, noteLines = 5, opens = false, lead = { Letter(a.name, Hue.slate) }) {} }
+                    }
+                    val off = store.leftOutBeside(asks)
                     if (off > 0) { item(key = "gap torrents") { Spacer(Modifier.height(0.dp)) }; line { Pick(tr("Torrents not shown ({1})", off), false, note = store.leftOutWhy(), opens = false, lead = tile(Icons.close, Hue.slate)) {} } }
                     if (looking) { item(key = "gap looking") { Spacer(Modifier.height(0.dp)) }; line { Pick(store.asking ?: tr("Looking in other sources"), false, note = if (store.askingSome) tr("Only those most likely to have it are asked. The ones you put in “{1}” go first", tr("Which plays first")) else null, noteLines = 4, lead = { Busy(Modifier.width(30.dp)) }) {} } }
                     // Its sources still asked: said while it waits on them, not once it plays (what they find joins the list quietly), as a person
@@ -327,6 +327,11 @@ fun PlayerPanel(
                     line { Few(tr("Zoom"), (Zoom.steps + kotlin.math.round(zoomed.scale * 20) / 20f).distinct().sorted(), kotlin.math.round(zoomed.scale * 20) / 20f, { "${kotlin.math.round(it * 100).toInt()}%" }, lead = tile(Icons.search, Hue.slate)) { act.onZoom(Zoom(it)) } }
                     val upscaling = store.platform.upscales && prefs.upscale.drawn
                     line { Pick(tr("Video effects"), !prefs.effects.none || upscaling, value = prefs.effects.let { e -> if (e.none) (if (upscaling) tr("Anime upscaling") else tr("None")) else if (e.look != VideoLook.None) e.look.label else tr("Adjusted") }, icon = Icons.forward, lead = tile(Icons.palette, Hue.pink)) { onTab(Panel.Effects) } }
+                    // Its brightness here too, seen as it is moved; the rest on its page in Settings.
+                    prefs.lights.bars.let { b -> fun bars(f: (BarLight) -> BarLight) = store.setPrefs { it.withLights { l -> l.copy(bars = f(l.bars).kept()) } }
+                        line { Pick(tr("Ambient light"), b.on, value = if (b.on) tr("On") else tr("Off"), note = tr("A glow of the picture in a video's black bars"), lead = tile(Icons.rainbow, Hue.violet)) { bars { it.copy(on = !it.on) } } }
+                        if (b.on) line { NumberDial(tr("Brightness"), b.bright, 10..100, 5, lead = tile(Icons.sparkle, Hue.violet), track = true) { v -> bars { it.copy(bright = v) } } }
+                        if (b.on && !store.glowStill) line { Few(tr("How closely it follows the video"), Follows.entries, b.follow, { it.label }, lead = tile(Icons.forward, Hue.violet)) { x -> bars { it.copy(follow = x) } } } }
                     line { Pick(tr("Software decoding"), software, value = if (software) tr("On") else tr("Off"), lead = tile(Icons.sparkle, Hue.teal), onClick = act.onSoftware) }
                     // Android's two (ExoPlayer, mpv): what plays goes on in the other from where it is. Not while it plays on a TV.
                     val two = store.platform.secondPlayer; val here = (player as? CastAware)?.takeIf { it.remote == null }?.local ?: player.takeIf { it !is CastAware }
@@ -341,7 +346,7 @@ fun PlayerPanel(
                     // Skipping, and what comes next.
                     item(key = "gap skips") { Spacer(Modifier.height(0.dp)) }
                     line { Pick(tr("Offer to skip intro and credits"), prefs.skips, value = if (prefs.skips) tr("On") else tr("Off"), lead = tile(Icons.next, Hue.green)) { store.setPrefs { it.copy(skips = !it.skips) } } }
-                    line { Pick(tr("Play the next episode by itself"), prefs.autoNext, value = if (prefs.autoNext) tr("On") else tr("Off"), lead = tile(Icons.play, Hue.violet)) { store.setPrefs { it.copy(autoNext = !it.autoNext) } } }
+                    line { Pick(tr("Play the next episode by itself"), prefs.autoNext, value = if (prefs.autoNext) tr("On") else tr("Off"), note = if (store.playsShort(s.title)) tr("Shorts always go on to the next episode") else null, lead = tile(Icons.play, Hue.violet)) { store.setPrefs { it.copy(autoNext = !it.autoNext) } } }
                     if (prefs.sendSkips && player.durationMs > 0 && !player.live) line { Pick(tr("Send skip times"), false, note = tr("Mark an intro, recap or credits for everyone"), icon = Icons.forward, lead = tile(Icons.tag, Hue.pink)) { marking = true } }
                     // Elsewhere: to a friend, in a small window, in another app.
                     val friend = store.friends.book().friends.isNotEmpty() && s.title.type != "Live"
@@ -357,7 +362,7 @@ fun PlayerPanel(
                     line { Pick(tr("Stream info"), false, note = tr("What plays and how, and a report to copy"), icon = Icons.forward, lead = tile(Icons.info, Hue.blue)) { info = true } }
                 }
             }
-        }
+        } }
     }
 }
 
@@ -398,6 +403,27 @@ enum class SubPage { One, Two, Translate, Languages }
 
 /** The one shown as Subtitle 1: its name, the one inside translated as it plays, or null for none. */
 private fun firstOn(player: Player, act: PanelActions) = act.translatedInside ?: player.subtitleTracks.firstOrNull { it.on && it.id !in player.deadSubtitles }?.label
+
+/** The Audio panel: the stream's sounds, its timing against the picture, and how loud every video is. */
+@Composable
+private fun Sounds(player: Player, act: PanelActions, prefs: Prefs, store: Store) {
+    val dial = remember { FocusRequester() }; val scope = rememberCoroutineScope()
+    Rows {
+        if (player.audioTracks.isEmpty()) note(tr("This stream has no separate sound tracks."))
+        lines(player.audioTracks, { it.id }) { t -> Pick(t.label, t.on, lead = { ChoiceDot(t.on) }, trail = {}) { act.onAudio(t) } }
+        act.soundTiming?.takeIf { player.delaysSound }?.let { t ->
+            heading(tr("This stream"))
+            line { Dial(tr("Sound timing"), soundDelayLabel(t.ms), modifier = Modifier.focusRequester(dial), lead = tile(Icons.clock, Hue.teal), less = { t.move(player, t.ms - SOUND_STEP_MS) },
+                typed = DialTyping("${t.ms}") { w -> soundDelayTyped(w)?.let { t.move(player, it) } }) { t.move(player, t.ms + SOUND_STEP_MS) } }
+            // Its line goes once pressed: a remote is on the timing then, as on subtitles'.
+            if (t.ms != 0L) line { Pick(tr("Reset"), false, note = tr("As made"), opens = false, lead = tile(Icons.refresh, Hue.slate)) { t.move(player, 0); scope.launch { dial.take() } } }
+            note(tr("If the sound doesn't match the picture: + plays it later, − earlier."))
+        }
+        heading(tr("For every video"))
+        line { NumberDial(tr("Volume"), prefs.volume, 100..200, 10, { if (it == 100) tr("Normal") else "$it%" }, lead = tile(Icons.sound, Hue.blue)) { v -> store.setPrefs { it.copy(volume = v) } } }
+        line { Pick(tr("Volume levelling"), prefs.boost, value = if (prefs.boost) tr("On") else tr("Off"), note = tr("Quiet speech louder, loud scenes softer"), lead = tile(Icons.pulse, Hue.amber)) { store.setPrefs { it.copy(boost = !it.boost) } } }
+    }
+}
 
 /** Subtitles: two boxes, Subtitle 1 on top and Subtitle 2 under it, each saying what it shows and opening its own page; then their timing and look. */
 @Composable
@@ -865,7 +891,7 @@ private fun StreamInfo(s: Screen.Play, player: Player, stream: Stream?, software
             }
         }
         // Kept in view at the foot, wherever the facts are scrolled to.
-        Column(Modifier.fillMaxWidth().background(Ink.base).padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().background(if (Ink.glass) Color.Transparent else Ink.base).padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Button(tr("Copy report"), Icons.copy, Look.Primary, Modifier.fillMaxWidth()) {
                 copied = store.platform.copy(sections.joinToString("\n\n", "Streamlah ${store.platform.version}\n\n") { (name, lines) -> name + "\n" + lines.joinToString("\n") { (k, v) -> "$k: $v" } })
             }
@@ -952,7 +978,9 @@ private fun Episodes(s: Screen.Play, act: PanelActions) {
                 if (!told) Pick(e.full(), i == index) { act.onEpisode(i) }
                 else { val end = LocalEnd.current; Row(Modifier.fillMaxWidth().pressable(14.dp, inside = end?.ring) { act.onEpisode(i) }.background(if (i == index) Ink.line else Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                     val look = looks?.of(e)
-                    if (looks != null) EpisodePicture(s.title, look, 112.dp, stand)
+                    // Still to come: its day, and no play sign.
+                    val ahead = i != index && store.ahead(s.title, e, look)
+                    if (looks != null) EpisodePicture(s.title, look, 112.dp, stand, out = !ahead)
                     val score = store.episodeScore(s.title, e)
                     // Not seen yet, where spoilers are hidden: what it is about blurred.
                     val hidden = store.prefs.spoilers && i != index && (marks[e.id] ?: 0f) < 1f
@@ -968,7 +996,7 @@ private fun Episodes(s: Screen.Play, act: PanelActions) {
                             Txt(lookName(s.title, e, look), LocalType.current.label.copy(color = if (i == index) Ink.pandan else Ink.ivory), Modifier.weight(1f, fill = false), maxLines = 2)
                             if (!named) { score?.let { EpisodeScoreTag(it) }; episodeKind(s.title, e)?.let { EpisodeKindPill(it) } }
                         }
-                        store.episodePlot(s.title, e)?.let { EpisodePlot(it, hidden, 2) }
+                        EpisodeLines(if (ahead) store.outLine(s.title, e, look) else null, store.episodePlot(s.title, e), hidden, 2)
                     }
                     if (i == index) Icon(Icons.check, 18.dp, Ink.pandan)
                 } }

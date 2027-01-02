@@ -145,7 +145,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform, LineFiles {
         val o = Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", "manga"); putJsonObject("params") { put("request", request) } }.toString())).jsonObject
         return (o["result"] ?: o["error"]?.let { e -> buildJsonObject { put("error", (e as? JsonObject)?.get("message") ?: e) } })?.toString()
     }
-    override suspend fun fetch(url: String): String { val g = orMirror(url, mirror) { u -> Net.ask(Net.request(u)).also { if (it.code !in 200..299) throw NetError("HTTP ${it.code}") } }; return withContext(Dispatchers.Default) { g.text } }
+    override suspend fun fetch(url: String): String { val patience = currentCoroutineContext()[Patience]; val g = orMirror(url, mirror) { u -> Net.ask(Net.request(u, seconds = (patience?.ms ?: 30_000L) / 1000.0)).also { if (it.code !in 200..299) throw NetError("HTTP ${it.code}") } }; return withContext(Dispatchers.Default) { g.text } }
     override suspend fun clockOff(url: String): Long? = runCatching {
         val g = orMirror(url, mirror) { u -> Net.ask(Net.request(u, method = "HEAD", seconds = 10.0)) }
         val f = NSDateFormatter().apply { locale = NSLocale("en_US_POSIX"); dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz" }
@@ -223,6 +223,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform, LineFiles {
     override suspend fun takeBehindBiometric(name: String, title: String, back: String) = IosBiometric.take(name, title, back)
 
     override fun now() = (NSDate().timeIntervalSince1970 * 1000).toLong()
+    override fun freshZone() { NSTimeZone.resetSystemTimeZone() }
     override val hour12 get() = platform.Foundation.NSDateFormatter.dateFormatFromTemplate("j", 0u, NSLocale.currentLocale)?.contains("a") == true
     override val language get() = (NSLocale.preferredLanguages.firstOrNull() as? String) ?: "en"
     override val voice: Voice by lazy { IosVoice() }
@@ -259,8 +260,9 @@ class IosPlatform(private val scope: CoroutineScope) : Platform, LineFiles {
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = androidx.compose.ui.backhandler.BackHandler(enabled, onBack)
 
-    private val music by lazy { MpvAudio({ IosMpv.make(shown = false) }, "StreamLah/$APP_VERSION", IosControls()) }
+    private val music by lazy { MpvAudio({ IosMpv.make(shown = false) }, "StreamLah/$APP_VERSION", IosControls(), host = IosHost(root / "subtitles")) }
     override fun audio(): AudioOut? = music
+    override fun audioBeside(): AudioOut? = music.beside()
     override suspend fun loop(name: String, sound: ByteArray): SoundLoop? = iosLoop(sound, besideMusic = music.playing)
     override val buffers = listOf(50, 100, 200)
     override val metered = false
@@ -327,6 +329,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform, LineFiles {
     override suspend fun tubePlayer(url: String, headers: Map<String, String>): TubePlayer? = withContext(Dispatchers.Main) { runCatching { IosTube(url, headers) }.getOrNull() }
     override suspend fun siteView(url: String, popups: Boolean): SiteView? = withContext(Dispatchers.Main) { runCatching { IosSiteView(url, popups) }.getOrNull() }
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
+    override suspend fun pageJpeg(path: String, top: Int, bottom: Int, most: Int) = pageJpegSkia(path, top, bottom, most)
     override suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer { val g = Net.ask(Net.request(url, headers, "POST", body.encodeToByteArray(), 120.0)); return Answer(g.code, g.data.toBytes()) }
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray())); return Answer(g.code, g.data.toBytes(), g.header("Retry-After"), g.url, g.header("Content-Type")) }
     override suspend fun leadsTo(url: String, headers: Map<String, String>, body: String?, method: String?): String? {
@@ -656,7 +659,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform, LineFiles {
     @Composable private fun rememberMpv(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember {
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null)
         systemSlider(); loudness = AVAudioSession.sharedInstance().outputVolume
-        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.onPlay = ::soundBack; it.keeps = videoKeep; it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }
+        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }, OwnMpvNow.ready) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.onPlay = ::soundBack; it.keeps = videoKeep; it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }
             // A player whose video ended lets the app's sound go (mpv's audiounit, as it closes): taken again as another's comes on,
             // or the next short drama's episode, taking over, would stand still on its first picture.
             it.onSound = { runCatching { AVAudioSession.sharedInstance().setActive(true, null) } } } }

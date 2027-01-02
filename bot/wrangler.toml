@@ -13,10 +13,17 @@ id = "67c0bd3c749f4a17b7abc2388343c73c"
 binding = "PARTY"
 service = "streamlah-party"
 
+# The website's counts (site/counts.sql), read for the week's summary (counts.js).
+[[d1_databases]]
+binding = "COUNTS"
+database_name = "streamlah-site"
+database_id = "7d7b8b78-8122-445b-9dc4-2401e39839da"
+
 [triggers]
 crons = ["*/20 * * * *"]  # new Streamlah releases
 
 [vars]
 STREAMLAH_DISCORD_BUGS = "1576878707237453824"  # #bug-reports, which Discord's release post points at, and /issues reads
 STREAMLAH_DISCORD_WEBSITES = "1583397140472922182"  # #website-discovery-failure, where the app's website reports go (report.js)
+STREAMLAH_DISCORD_LISTEN = "1588688107811897384"  # #listen-together, where POST /party posts a room for music (party.js)
 # STREAMLAH_DISCORD_PARTY: the watch party channel's id, where POST /party posts; unset, the bot finds a channel called "watch party" itself (party.js)

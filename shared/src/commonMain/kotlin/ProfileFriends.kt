@@ -107,7 +107,7 @@ private fun PersonLine(c: Contact, line: String, onClick: (() -> Unit)? = null, 
             .background(Ink.raised, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Box { FriendFace(c, 44.dp); if (here) HereDot(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp)) }
-        Column(Modifier.weight(1f)) { Txt(c.label, type.label, maxLines = 1); Txt(line, type.small.copy(color = if (lit) HERE else Ink.mute), maxLines = 2) }
+        Column(Modifier.weight(1f)) { Txt(c.label, type.label, maxLines = 1); Txt(line, type.small.copy(color = if (lit) Ink.said(HERE) else Ink.mute), maxLines = 2) }
         if (onClick == null) end()
         else Row(Modifier.focusRequester(keys).focusGroup().onPreviewKeyEvent { e -> if (e.toward(false)) { runCatching { me.requestFocus() }; true } else false }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { end() }
     }
@@ -170,11 +170,11 @@ fun FriendsPage(nav: Nav) {
             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
                 Txt(tr("Add a friend"), type.label, Modifier.padding(start = 6.dp))
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                    Field(theirs, tr("Handle or 6-digit code"), Modifier.weight(1f).focusRequester(first), ImeAction.Go, icon = Icons.search, most = 20, ground = Ink.base) { add() }
+                    Field(theirs, tr("Handle or 6-digit code"), Modifier.weight(1f).focusRequester(first), ImeAction.Go, icon = Icons.search, most = 20, ground = Ink.well) { add() }
                     Button(if (working) tr("One moment") else tr("Add"), null, Look.Primary, enabled = typed.isNotBlank()) { add() }
                 }
                 found?.let { f ->
-                    Row(Modifier.fillMaxWidth().background(Ink.base, RoundedCornerShape(20.dp)).padding(12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().background(Ink.well, RoundedCornerShape(20.dp)).padding(12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                         FriendFace(Contact(f.key, Bond.Sent, f.handle), 44.dp)
                         Column(Modifier.weight(1f)) {
                             Txt(f.handle?.let { "@$it" } ?: tr("Someone"), type.label, maxLines = 1)
@@ -190,7 +190,7 @@ fun FriendsPage(nav: Nav) {
             }
             // This profile's code: to scan with their camera, or to type in their field.
             val c = myCode
-            if (showing) Column(Modifier.fillMaxWidth().background(Ink.base, RoundedCornerShape(22.dp)).padding(20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+            if (showing) Column(Modifier.fillMaxWidth().background(Ink.well, RoundedCornerShape(22.dp)).padding(20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                 if (c == null) Txt(if (working) tr("One moment") else "", type.small)
                 else {
                     Box(Modifier.background(Color.White, RoundedCornerShape(18.dp)).padding(10.dp)) { QrPicture(FRIEND_LINK + c.first, if (wide) 200.dp else 180.dp) }
@@ -225,7 +225,7 @@ fun FriendsPage(nav: Nav) {
                     Box(Modifier.pressable(23.dp) {
                         nav.sheet = Sheet(tr("Decline the request from {1}?", c.label), tr("They aren't told, and can ask again. To stop them asking, block them."),
                             listOf(tr("Keep") to {}, tr("Block") to { go { friends.block(c) }; Unit }, tr("Decline") to { friends.decline(c); said = good(tr("Request declined")); Unit }))
-                    }.semantics { contentDescription = tr("Decline") }.size(46.dp).background(Ink.base, CircleShape).border(1.dp, Ink.line, CircleShape), Alignment.Center) { Icon(Icons.close, 18.dp, Ink.mute) }
+                    }.semantics { contentDescription = tr("Decline") }.size(46.dp).background(Ink.well, CircleShape).border(1.dp, Ink.line, CircleShape), Alignment.Center) { Icon(Icons.close, 18.dp, Ink.mute) }
                 }
             }
         }
@@ -345,7 +345,7 @@ private fun Panel(name: String, content: @Composable ColumnScope.() -> Unit) =
 
 /** A field for a few lines of words, up to [ABOUT_MOST] letters. */
 @Composable
-internal fun WordsField(text: TextFieldState, hint: String, most: Int = ABOUT_MOST, tall: Int = 7, ground: Color = Ink.base) {
+internal fun WordsField(text: TextFieldState, hint: String, most: Int = ABOUT_MOST, tall: Int = 7, ground: Color = Ink.well) {
     val type = LocalType.current
     var on by remember { mutableStateOf(false) }
     BasicTextField(text, Modifier.fillMaxWidth().typedIn(remember(text) { Typed(text) }).onFocusChanged { on = it.isFocused },
@@ -387,7 +387,7 @@ fun HandleField(e: HandleEditing, modifier: Modifier = Modifier, end: @Composabl
     val type = LocalType.current; val h = e.typed
     Column(modifier, Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Field(e.text, tr("Pick a handle"), Modifier.weight(1f), ImeAction.Done, most = 20, ground = Ink.base) { onDone() }
+            Field(e.text, tr("Pick a handle"), Modifier.weight(1f), ImeAction.Done, most = 20, ground = Ink.well) { onDone() }
             if (e.state == HandleState.Yours) Icon(Icons.check, 20.dp, Ink.pandan, Modifier.padding(end = 6.dp))
             end()
         }
@@ -430,7 +430,7 @@ fun FriendsOnline(nav: Nav, edge: Dp) {
                 Column(Modifier.width(face + 20.dp).pressable(18.dp, picture = lift) { open(c) }.padding(vertical = 4.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
                     Box(Modifier.lifted(lift, face / 2, shade = false)) { FriendFace(c, face, simple = true); HereDot(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp)) }
                     Txt(c.label, type.label, maxLines = 1)
-                    Txt(p.watching?.substringBefore(" · ") ?: tr("Online"), type.small.copy(color = HERE, textAlign = TextAlign.Center), maxLines = 1)
+                    Txt(p.watching?.substringBefore(" · ") ?: tr("Online"), type.small.copy(color = Ink.said(HERE), textAlign = TextAlign.Center), maxLines = 1)
                 }
             }
         } }
@@ -572,8 +572,11 @@ fun InviteCards(modifier: Modifier, playing: Boolean) {
     val asks = knocks.mapNotNull { k -> friends.book().of(k.from)?.let { c -> Ask("k" + k.from, c, tr("{1} wants to join your watch party", c.label), tr("Let in"),
             { scope.launch { friends.letIn(k)?.let { store.notice = it } }; done() }, { friends.dropKnock(k); done() }) } } +
         (if (playing) emptyList() else invites.mapNotNull { i -> friends.book().of(i.from)?.let { c -> Ask("i" + i.from + i.code, c,
-            if (i.what != null) tr("{1} invites you to watch {2}", c.label, i.what) else tr("{1} invites you to a watch party", c.label), tr("Join"),
-            { friends.join(i); done() }, { friends.dropInvite(i); done() }) } })
+            if (i.music) tr("{1} asks you to listen together", c.label) else if (i.what != null) tr("{1} invites you to watch {2}", c.label, i.what) else tr("{1} invites you to a watch party", c.label), tr("Join"),
+            { friends.join(i); done() }, { friends.dropInvite(i); done() }) } }) +
+        // Into a playlist: put aside here, it waits with the playlists.
+        (if (playing) emptyList() else store.music.shared.let { s -> s.asks.filter { it.id !in s.aside }.mapNotNull { a -> friends.book().of(a.from)?.let { c -> Ask("l" + a.id, c, tr("{1} invites you to fill their playlist {2}", c.label, a.name), tr("Join"),
+            { scope.launch { s.answer(a, true)?.let { store.notice = it } }; done() }, { s.putAside(a.id); done() }) } } })
     if (asks.isEmpty()) return
     // With a remote (a TV), the newest takes the focus as it comes: OK says yes, right puts it aside; anywhere else, it waits.
     val join = remember { FocusRequester() }
@@ -581,7 +584,7 @@ fun InviteCards(modifier: Modifier, playing: Boolean) {
     Column(modifier.widthIn(max = 420.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
         for ((n, a) in asks.take(3).withIndex()) key(a.id) {
             // Swiped away: Not now, as its ✕.
-            Row(Modifier.fillMaxWidth().swipeAway(a.id) { a.onNo() }.shadow(18.dp, RoundedCornerShape(22.dp)).background(Color(0xF7101319), RoundedCornerShape(22.dp)).border(1.dp, Ink.pandan.copy(alpha = .35f), RoundedCornerShape(22.dp))
+            Row(Modifier.fillMaxWidth().swipeAway(a.id) { a.onNo() }.then(if (Ink.glass) Modifier.panelled(RoundedCornerShape(22.dp)) else Modifier.shadow(18.dp, RoundedCornerShape(22.dp)).background(if (Ink.light) Ink.panel else Color(0xF7101319), RoundedCornerShape(22.dp))).border(1.dp, Ink.pandan.copy(alpha = .35f), RoundedCornerShape(22.dp))
                 .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Box { FriendFace(a.c, 42.dp); if (friends.presence(a.c) != null) HereDot(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp)) }
                 Txt(a.text, type.label.copy(color = Ink.ivory), Modifier.weight(1f), 2)

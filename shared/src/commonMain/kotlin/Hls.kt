@@ -12,6 +12,10 @@ import kotlinx.serialization.json.*
 
 /** How many pieces of a download are asked for at once where the person hasn't chosen ([Prefs.downloadParts] 0). */
 fun downloadParts(chosen: Int, lowMemory: Boolean) = if (chosen > 0) chosen else if (lowMemory) 4 else 8
+/** How many of a manga chapter's pages are asked for at once: fewer than a file's pieces, as each is a picture its source may have to put together. */
+fun pagesAtOnce(chosen: Int, lowMemory: Boolean) = if (chosen > 0) chosen.coerceAtMost(8) else if (lowMemory) 2 else 4
+/** The most chapters of novels downloaded at once, where no more downloads were chosen: fewer than the scripts that may run, so one can be read meanwhile. */
+internal const val NOVELS_AT_ONCE = 4
 /** A server saying it is read too fast: some sites stop a download that asks for many pieces at once. */
 internal fun tooFast(e: Throwable) = e.message == "HTTP 429" || e.message == "HTTP 503"
 /** How long the engine is waited for to say what an extension does to a stream's requests (iPhone, computers), in ms. */

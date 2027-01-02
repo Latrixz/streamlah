@@ -26,6 +26,7 @@ internal class DesktopTube(private val page: WebHelper.Page, start: String, priv
         }
     }
     override fun go(url: String) = page.load(url, headers)
+    override suspend fun ask(script: String) = page.eval(script)?.trim('"')
     override fun covered(on: Boolean) { page.hideHere(on); if (own) page.hideOwn(on) }
     override fun close() { page.onShut = null; page.onStop = null; onLink = null; page.close() }
 }

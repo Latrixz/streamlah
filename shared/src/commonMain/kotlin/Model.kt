@@ -423,6 +423,8 @@ data class Saved(
     val tabs: Map<String, OpenTabs> = emptyMap(),
     /** The tabs open on the profiles' other devices, as sync last said ([tabsKey] to [tabsEntry]'s words): listed, never opened by themselves. */
     val tabsElsewhere: Map<String, String> = emptyMap(),
+    /** The parts of the app that are off on this device ([Feature]'s names; one this app doesn't know stays): in its backups, never synced. */
+    val featuresOff: Set<String> = emptySet(),
 )
 
 /** A stream a title played with, as the next episode looks for it on any device ([Saved.picks]): what its name and quality say, and when. */

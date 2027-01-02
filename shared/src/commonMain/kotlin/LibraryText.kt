@@ -110,7 +110,7 @@ private fun readingOf(s: String?): Media? {
 private fun readingOfType(type: String?) = when (type) { MangaParts.KIND -> Media.Manga; NovelParts.KIND -> Media.Novels; else -> null }
 
 /** Rows of a CSV, quoted cells (with commas, quotes and lines in them) as they were. */
-private fun csvRows(s: String): List<List<String>> {
+internal fun csvRows(s: String): List<List<String>> {
     val rows = mutableListOf<List<String>>(); var row = mutableListOf<String>(); val cell = StringBuilder()
     var quoted = false; var i = 0
     while (i < s.length) {
@@ -137,7 +137,7 @@ private fun csvRows(s: String): List<List<String>> {
  */
 suspend fun Store.findListed(w: ListLine, reads: Media? = null): Title? {
     val kind = reads ?: w.reads
-    w.title()?.let { t -> if ((kind == null || readingOfType(t.type) == kind) && (t.source == TMDB || t.source == ANILIST || source(t.source) != null)) return t }
+    w.title()?.let { t -> if ((kind == null || readingOfType(t.type) == kind) && (t.explored || source(t.source) != null)) return t }
     if (kind != null) return findToRead(w.name, kind)
     if (!explore.hasKey) return null
     for (show in w.film?.let { listOf(!it) } ?: listOf(false, true)) {

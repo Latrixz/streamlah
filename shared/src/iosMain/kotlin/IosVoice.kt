@@ -4,9 +4,9 @@ package com.streamlah
 import kotlinx.cinterop.*
 import kotlinx.coroutines.*
 import platform.AVFAudio.*
-import platform.Foundation.NSLocale
-import platform.Foundation.NSRange
-import platform.Foundation.preferredLanguages
+import platform.AudioToolbox.*
+import platform.CoreAudioTypes.*
+import platform.Foundation.*
 import platform.darwin.NSObject
 import kotlin.coroutines.resume
 
@@ -19,6 +19,30 @@ private class Spoken(val done: () -> Unit, val word: (Int, Int) -> Unit) : NSObj
     override fun speechSynthesizer(synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString: CValue<NSRange>, utterance: AVSpeechUtterance) {
         willSpeakRangeOfSpeechString.useContents { word(location.toInt(), (location + length).toInt()) }
     }
+}
+
+/** Sound written into a file as AAC (ADTS) as it comes, in the first piece's own rate. */
+private class AacFile(private val path: String) {
+    private var file: ExtAudioFileRef? = null
+    private var over = false
+    private val lock = platform.Foundation.NSLock()
+    fun add(b: AVAudioPCMBuffer): Boolean { lock.lock(); try {
+        if (over) return false
+        val from = b.format.streamDescription ?: return false
+        if (file == null) file = memScoped {
+            val to = alloc<AudioStreamBasicDescription>().apply { mSampleRate = from.pointed.mSampleRate; mFormatID = kAudioFormatMPEG4AAC; mChannelsPerFrame = from.pointed.mChannelsPerFrame; mFramesPerPacket = 1024u; mFormatFlags = 0u; mBytesPerPacket = 0u; mBytesPerFrame = 0u; mBitsPerChannel = 0u; mReserved = 0u }
+            val made = alloc<ExtAudioFileRefVar>()
+            val url = CFBridgingRetain(NSURL.fileURLWithPath(path)) as platform.CoreFoundation.CFURLRef?
+            val ok = ExtAudioFileCreateWithURL(url, kAudioFileAAC_ADTSType, to.ptr, null, kAudioFileFlags_EraseFile, made.ptr)
+            platform.CoreFoundation.CFRelease(url)
+            if (ok != 0) return false
+            if (ExtAudioFileSetProperty(made.value, kExtAudioFileProperty_ClientDataFormat, sizeOf<AudioStreamBasicDescription>().toUInt(), from) != 0) { ExtAudioFileDispose(made.value); return false }
+            made.value
+        }
+        return ExtAudioFileWrite(file, b.frameLength, b.audioBufferList) == 0
+    } finally { lock.unlock() } }
+    /** Its last packets are written as it closes. */
+    fun close() { lock.lock(); try { over = true; file?.let { ExtAudioFileDispose(it) }; file = null } finally { lock.unlock() } }
 }
 
 /** The iPhone's own voices, with the word being said. */
@@ -48,6 +72,33 @@ internal class IosVoice : Voice {
                 synth.speakUtterance(u)
             }
         } finally { words = null; waiting = null }
+    }
+    override val recordsAtOnce = 1
+    override val ownPiece = 500
+    override suspend fun usual(language: String) = AVSpeechSynthesisVoice.voiceWithLanguage((NSLocale.preferredLanguages.firstOrNull() as? String)?.takeIf { it.startsWith(language) } ?: language)?.identifier
+        ?: voicesFor(voices().filter { "com.apple.voice." in it.id }, language, null).firstOrNull()?.id
+    override val recordsAsleep = false
+    /** Said into a file of AAC, not aloud, by a synthesizer of its own; it is told the sound is over by an empty piece. */
+    override suspend fun record(text: String, voice: String): ByteArray {
+        val v = AVSpeechSynthesisVoice.voiceWithIdentifier(voice) ?: throw IllegalStateException("There is no such voice")
+        val path = NSTemporaryDirectory() + "said-" + NSUUID().UUIDString + ".aac"
+        val file = AacFile(path); val done = CompletableDeferred<Boolean>()
+        val writer = AVSpeechSynthesizer()
+        try {
+            withContext(Dispatchers.Main) {
+                val u = AVSpeechUtterance.speechUtteranceWithString(text); u.voice = v
+                writer.writeUtterance(u) { b ->
+                    val pcm = b as? AVAudioPCMBuffer
+                    if (pcm == null || pcm.frameLength == 0u) done.complete(true) else if (!done.isCompleted && !file.add(pcm)) done.complete(false)
+                }
+            }
+            if (!done.await()) throw IllegalStateException("It gave no sound")
+            file.close()
+            return (NSData.dataWithContentsOfFile(path)?.let { d -> ByteArray(d.length.toInt()).also { o -> if (o.isNotEmpty()) o.usePinned { p -> platform.posix.memcpy(p.addressOf(0), d.bytes, d.length) } } } ?: ByteArray(0)).also { if (!isAdts(it)) throw IllegalStateException("It gave no sound") }
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main) { writer.stopSpeakingAtBoundary(AVSpeechBoundary.AVSpeechBoundaryImmediate) }
+            file.close(); NSFileManager.defaultManager.removeItemAtPath(path, null)
+        }
     }
     override fun stop() { synth.stopSpeakingAtBoundary(AVSpeechBoundary.AVSpeechBoundaryImmediate) }
 }

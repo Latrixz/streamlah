@@ -452,6 +452,8 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
         val (body, sig) = withContext(Dispatchers.Default) { signedRequest(me, path, fields, platform.now()) }
         return withTimeout(20_000) { platform.send(server + path, mapOf("x-app" to "streamlah", "content-type" to "application/json", "x-sig" to sig), body) }
     }
+    /** A signed call of this profile's for what else friends share ([SharedLists]). */
+    internal suspend fun ask(me: Identity, path: String, fields: Map<String, JsonElement> = emptyMap()) = post(me, path, fields)
     private suspend fun get(path: String) = withTimeout(20_000) { platform.send(server + path, mapOf("x-app" to "streamlah"), null) }
     private fun o(a: Answer) = runCatching { Json.parseToJsonElement(a.text).jsonObject }.getOrNull()
     private fun failed(e: Throwable) = if (e is TimeoutCancellationException) tr("The server didn't answer") else tr("The server can't be reached")
@@ -979,9 +981,9 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
         }
     }
     /** [c] asked into the watch party [code], with what plays there ([what]), if anything yet. */
-    suspend fun invite(c: Contact, code: String, what: String?): String? {
+    suspend fun invite(c: Contact, code: String, what: String?, /** To listen together, not to watch. */ music: Boolean = false): String? {
         val me = identity() ?: return tr("The server can't be reached")
-        return tell(me, c.key, "invite", profile, buildMap { put("party", JsonPrimitive(code)); if (what != null) put("what", JsonPrimitive(what.take(120))) })
+        return tell(me, c.key, "invite", profile, buildMap { put("party", JsonPrimitive(code)); if (what != null) put("what", JsonPrimitive(what.take(120))); if (music) put("music", JsonPrimitive(true)) })
             ?: run { val t = Triple(profile, code, c.key); asked = asked + (t to platform.now()); declined = declined - t; null }
     }
     /** Friends asked into a party (by the profile that asked, its code, their key), and when: told when this one is no longer in it. */
@@ -993,8 +995,8 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
     /** Whether [c] put aside the last ask into the party [code] (asked again, it is forgotten). */
     fun declined(c: Contact, code: String?): Boolean = code != null && Triple(profile, code, c.key) in declined
     private suspend fun overs() {
-        declined = declined.filter { it.second == store.party.code }.toSet()
-        val over = asked.keys.filter { it.second != store.party.code || it.first != profile }
+        val rooms = setOfNotNull(store.party.code, store.music.together.code); declined = declined.filter { it.second in rooms }.toSet()
+        val over = asked.keys.filter { it.second !in rooms || it.first != profile }
         if (over.isEmpty()) return
         asked = asked - over.toSet()
         for (t in over) { val me = identity(t.first) ?: continue
@@ -1010,12 +1012,12 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
     /** A friend's ask into their watch party [code], with what plays there ([what]), as it came to [profile]. Nothing of it is kept or synced. */
     /** As if [from] had asked the profile in use into [code] (for the looks' tests). */
     internal fun invited(from: String, code: String, what: String?) { invites = invites + Invite(profile, from, code, what, platform.now()) }
-    data class Invite(val profile: String, val from: String, val code: String, val what: String?, val at: Long)
+    data class Invite(val profile: String, val from: String, val code: String, val what: String?, val at: Long, val music: Boolean = false)
     private var invites by mutableStateOf(listOf<Invite>())
     /** All asks held, to know when they change. */
     val invitesAll: List<Invite> get() = invites
     /** The asks still open for the profile in use, newest first: from friends, not yet joined or put aside, and not old. */
-    fun invites(): List<Invite> = invites.filter { it.profile == profile && platform.now() - it.at < INVITE_FRESH && book().of(it.from)?.bond == Bond.Friend && it.code != store.party.code }.sortedByDescending { it.at }
+    fun invites(): List<Invite> = invites.filter { it.profile == profile && platform.now() - it.at < INVITE_FRESH && book().of(it.from)?.bond == Bond.Friend && it.code != store.party.code && it.code != store.music.together.code }.sortedByDescending { it.at }
     // Asking to be let into a friend's watch party (a knock), and those asking to be let into this one's.
 
     /** A friend asking to be let into this profile's watch party, as it came to [profile]. Kept in memory only. */
@@ -1050,6 +1052,7 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
     /** Into the party [i] asks to, with the party open; the ask is done with. */
     fun join(i: Invite) {
         invites = invites - i
+        if (i.music) { store.music.toRoom(i.code); return }
         NavHolder.nav?.let { n -> n.partyPlay = null; n.party = PartyView.Room }
         store.scope.launch { store.party.join(i.code, store.profile.name, store.profile.avatar)?.let { store.notice = it } }
     }
@@ -1103,7 +1106,7 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
                         else if ((says["over"] as? JsonPrimitive)?.booleanOrNull == true) invites = invites.filterNot { it.profile == p.id && it.from == from && it.code == code }
                         // Kept until joined, put aside, over or old ([INVITE_FRESH]), for any profile here; shown on its own card (InviteCards).
                         else if (platform.now() - at < INVITE_FRESH) {
-                            val inv = Invite(p.id, from, code, says.text("what")?.take(120), at)
+                            val inv = Invite(p.id, from, code, says.text("what")?.take(120), at, (says["music"] as? JsonPrimitive)?.booleanOrNull == true)
                             invites = invites.filter { it.profile != p.id || it.from != from } + inv
                             // Let in after asking: in at once.
                             val knockAt = knocked[p.id to from]
@@ -1200,6 +1203,8 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
                 }
             }
             if (read.isNotEmpty()) runCatching { post(me, "/v1/friends/read", mapOf("ids" to JsonArray(read.map(::JsonPrimitive)))) }
+            // Playlists shared with them: how far each is (a server from before them says nothing of it).
+            (x["lists"] as? JsonObject)?.let { l -> store.scope.launch { store.music.shared.heard(p.id, l.mapValues { (_, v) -> (v as? JsonPrimitive)?.longOrNull ?: 0L }) } }
         }
     }
 }

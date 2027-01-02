@@ -62,7 +62,7 @@ private fun SyncCard(modifier: Modifier = Modifier, ground: Brush = SolidColor(I
 @Composable
 private fun Ways(options: List<String>, chosen: Int, pick: (Int) -> Unit) {
     val type = LocalType.current
-    Row(Modifier.fillMaxWidth().background(Ink.base, RoundedCornerShape(24.dp)).padding(4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().background(Ink.well, RoundedCornerShape(24.dp)).padding(4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
         options.forEachIndexed { i, o -> val on = i == chosen
             Box(Modifier.weight(1f).pressable(20.dp) { pick(i) }.background(if (on) Ink.line else Color.Transparent, RoundedCornerShape(20.dp)).heightIn(min = 40.dp).padding(horizontal = 10.dp, vertical = 8.dp), Alignment.Center) {
                 Txt(o, type.small.copy(color = if (on) Ink.ivory else Ink.mute, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center), maxLines = 2)
@@ -175,7 +175,7 @@ fun SyncPage(nav: Nav) {
             Ways(listOf(tr("Type a code"), tr("Show a PIN")), joining) { joining = it }
             if (joining == 0) {
                 Txt(tr("On a device that already syncs, open Settings, then Sync, and choose Show a code. Type it here."), type.small, maxLines = 4)
-                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Field(code, tr("Code from your other device"), Modifier.weight(1f), ImeAction.Done, ground = Ink.base) { join() }; Button(tr("Join"), null, Look.Primary) { join() } }
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Field(code, tr("Code from your other device"), Modifier.weight(1f), ImeAction.Done, ground = Ink.well) { join() }; Button(tr("Join"), null, Look.Primary) { join() } }
             } else { val p = pin
                 if (p != null) {
                     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
@@ -217,7 +217,7 @@ fun SyncPage(nav: Nav) {
             }
             Ways(listOf(tr("Show a code"), tr("Enter a PIN")), addBy) { addBy = it; if (it == 0 && offer == null) show() }
             val o = offer
-            if (addBy == 1) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Field(their, tr("The PIN the other device shows"), Modifier.weight(1f), ImeAction.Done, numeric = true, most = 6, ground = Ink.base) { add() }; Button(tr("Add"), null, Look.Primary) { add() } }
+            if (addBy == 1) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Field(their, tr("The PIN the other device shows"), Modifier.weight(1f), ImeAction.Done, numeric = true, most = 6, ground = Ink.well) { add() }; Button(tr("Add"), null, Look.Primary) { add() } }
             else if (o == null) Button(if (working) tr("One moment") else tr("Show a code"), null, Look.Primary, Modifier.focusRequester(again)) { show() }
             else {
                 val link = "streamlah://sync?code=${o.digits}"

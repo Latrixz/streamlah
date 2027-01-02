@@ -200,7 +200,7 @@ fun NextSourcePill(s: Screen.Play, nav: Nav, player: CastAware, controls: Boolea
         else if (far) { leave(); true }
         else if (side) { if (hasBefore) runCatching { (if (e.key == Key.DirectionLeft) before else s.pill).requestFocus() }; true }
         else false
-    }.background(Color(0xE6181A20), shape).border(1.dp, Color(0x33FFFFFF), shape).padding(4.dp).testTag("nextSource"), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+    }.smokeGlass(shape, Color(0xE6181A20), CARD_VEIL, Color(0x33FFFFFF)).padding(4.dp).testTag("nextSource"), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
         val words = type.label.copy(color = Color.White)
         if (asks) Txt(if (p.film) tr("Wrong film?") else tr("Wrong show?"), type.small.copy(color = Color(0xCCFFFFFF)), Modifier.padding(start = 12.dp, end = 4.dp), 1)
         if (hasBefore) Box(Modifier.focusRequester(before).pressable(19.dp) { nextSource(store, nav, s, player.positionMs, back = true) }.testTag("previousSource").heightIn(min = 38.dp).padding(horizontal = 14.dp), Alignment.Center) { Txt(tr("Previous"), words, maxLines = 1) }

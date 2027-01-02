@@ -537,7 +537,7 @@ private fun Carded(lines: @Composable ColumnScope.() -> Unit) = Column(Modifier.
 @Composable
 private fun LockWay(word: Boolean, name: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val round = RoundedCornerShape(20.dp); val tint = Ink.pandan
-    Column(modifier.fillMaxHeight().pressable(20.dp, onClick = onClick).background(Ink.base, round)
+    Column(modifier.fillMaxHeight().pressable(20.dp, onClick = onClick).background(Ink.well, round)
         .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(tint.copy(alpha = if (on) .2f else .1f), Color.Transparent)), round)
         .border(if (on) 2.dp else 1.dp, if (on) tint else Ink.line, round).padding(horizontal = 12.dp, vertical = 16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
         Box(Modifier.height(40.dp), Alignment.Center) {

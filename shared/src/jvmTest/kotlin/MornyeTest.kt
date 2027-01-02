@@ -157,6 +157,39 @@ class MornyeTest {
         assertEquals("Faded Tiësto Remix", SongMatch.sought("Faded (Tiësto Remix)")); assertEquals("Faded", SongMatch.sought("Faded - Remastered 2011"))
     }
 
+    /** The names two services give one song: an artist's title before the name, or both names in another script. */
+    @Test fun otherNames() {
+        fun s(t: String, by: String?, ms: Long) = Song(t, t, "a", by, ms = ms)
+        fun got(w: Song, vararg f: Song) = SongMatch.best(w, f.toList()).map { it.title }
+        val siti = s("Purnama Merindu", "Dato' Sri Siti Nurhaliza", 267_266)
+        assertEquals(listOf("Purnama Merindu"), got(siti, s("Purnama Merindu", "Siti Nurhaliza", 268_000)))
+        assertTrue(got(siti, s("Purnama Merindu", "Siti Nurhaliza", 280_000)).isEmpty()); assertTrue(got(siti, s("Purnama Merindu", "Siti Nurhaliza", 0)).isEmpty())
+        assertTrue(got(s("Halo", "Queen", 200_000), s("Halo", "Queen Latifah", 200_000)).isEmpty())
+        val sunny = s("Sunny Day", "Jay Chou", 269_747)
+        assertEquals(listOf("晴天"), got(sunny, s("晴天", "周杰倫", 270_000), s("楓", "周杰倫", 270_000)))
+        // Only the first answer, only as long as it, not live, and not by another whose name can be read.
+        assertTrue(got(sunny, s("楓", "周杰倫", 278_000), s("晴天", "周杰倫", 270_000)).isEmpty()); assertTrue(got(sunny, s("晴天 (Live)", "周杰倫", 270_000)).isEmpty())
+        assertTrue(got(sunny, s("晴天", "Someone", 270_000)).isEmpty()); assertTrue(got(sunny, s("晴天", "周杰倫", 0)).isEmpty()); assertTrue(got(sunny, s("Rainy Day", "周杰倫", 270_000)).isEmpty())
+        // One found by its name goes before it.
+        assertEquals(listOf("Sunny Day"), got(sunny, s("晴天", "周杰倫", 270_000), s("Sunny Day", "Jay Chou", 271_000)))
+    }
+
+    /** YouTube Music: its songs asked for alone and put first; where an address is refused further in, others are asked for at once, twice, and only then are all of them tried. */
+    @Test fun wholeSongs() = runBlocking<Unit> {
+        val listing = """{"name":"x","type":["metadata_provider","download_provider"],"searchBehavior":{"filters":[{"id":"tracks"}]}}"""
+        val code = """var c = {}; registerExtension({ initialize: function () {},
+          customSearch: function (q, o) { return o.filter === 'tracks' ? [{ id: 's1', name: 'Yellow', artists: 'Coldplay', duration_ms: 267000, item_type: 'track' }] : [{ id: 'v1', name: 'Yellow (Live)', artists: 'Coldplay', item_type: 'track' }, { id: 's1', name: 'Yellow', artists: 'Coldplay', item_type: 'track' }]; },
+          download: function (id) { var n = c[id] = (c[id] || 0) + 1; var u = ['a', 'b'].map(function (x) { return 'https://r1.googlevideo.com/' + id + '-' + n + x + '?clen=4000000'; });
+            for (var i = 0; i < u.length; i++) { var r = file.download(u[i], '/x', {}); if (r.success) return r; } return { success: false, error_message: 'All failed' }; } });"""
+        val far = ArrayList<String>()
+        val s = source("ytmusic-spotiflac", code, manifest = listing) { u -> val last = asked.last()["headers"]!!.jsonObject["Range"]!!.jsonPrimitive.content
+            if (last == "bytes=0-1") 206 to "ab" else { far += last; (if ("one-1" in u || "two-1" in u || "two-2" in u || "two-3a" in u || "bad" in u) 403 else 206) to "ab" } }
+        val f = s.search("Coldplay Yellow").tracks; assertEquals(listOf("s1", "v1"), f.map { it.id }); assertEquals(267_000, f.first().ms)
+        assertEquals("https://r1.googlevideo.com/one-2a?clen=4000000", s.stream(f.first().copy(id = "one")).url); assertEquals(setOf("bytes=1500000-1500001"), far.toSet())
+        assertEquals("https://r1.googlevideo.com/two-3b?clen=4000000", s.stream(f.first().copy(id = "two")).url)
+        far.clear(); assertEquals("All failed", assertFailsWith<MusicError> { s.stream(f.first().copy(id = "bad")) }.message); assertEquals(4, far.size)
+    }
+
     /** Mornye's own server is never asked. */
     @Test fun itsOwnServer() = runBlocking<Unit> {
         val s = source("ytmusic-spotiflac", site, web = ::web)

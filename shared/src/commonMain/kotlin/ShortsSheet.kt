@@ -107,7 +107,7 @@ fun Modifier.feedArea(ratio: Float, room: Float, middle: Boolean = false): Modif
 
 /** The room below such a video for the line of time and the bar, the phone's own bar beneath them. */
 @Composable
-fun feedRoom(): Float { val d = LocalDensity.current; return with(d) { FEED_FOOT.toPx() + WindowInsets.safeDrawing.getBottom(this) } }
+fun feedRoom(): Float { val d = LocalDensity.current; val screenEdges = screenEdges; return with(d) { FEED_FOOT.toPx() + screenEdges.getBottom(this) } }
 
 /** The corners of that video rounded off (the top ones too where it is lower than the top): black over its own corners, so whatever draws the video. */
 @Composable
@@ -194,7 +194,7 @@ fun EpisodeSheetView(
         }
         // My list, as the bookmark keeps it.
         val kept = store.isSaved(title)
-        Box(Modifier.fillMaxWidth().background(Ink.base).padding(horizontal = 16.dp, vertical = 10.dp).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)), Alignment.Center) {
+        Box(Modifier.fillMaxWidth().background(if (Ink.glass) Color.Transparent else Ink.base).padding(horizontal = 16.dp, vertical = 10.dp).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)), Alignment.Center) {
             Button(if (kept) tr("In my list") else tr("My list"), Icons.bookmark, if (kept) Look.Plain else Look.Primary, Modifier.widthIn(min = 180.dp)) { store.toggleSaved(title) }
         }
     }
@@ -206,7 +206,7 @@ fun EpisodeSheetView(
         LaunchedEffect(sheet.closing) { if (sheet.closing > 0) { if (!still) animate(x, 1f, animationSpec = tween(220)) { v, _ -> x = v }; sheet.shut() } }
         val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
         Box(Modifier.fillMaxSize(), Alignment.CenterEnd) {
-            Column(arrows.fillMaxHeight().width(SHEET_WIDE).offset { IntOffset(((if (rtl) -x else x) * SHEET_WIDE.toPx()).roundToInt(), 0) }.background(Ink.base).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End)).padding(top = 12.dp)) {
+            Column(arrows.fillMaxHeight().width(SHEET_WIDE).offset { IntOffset(((if (rtl) -x else x) * SHEET_WIDE.toPx()).roundToInt(), 0) }.thickPane(androidx.compose.ui.graphics.RectangleShape, Ink.base).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End)).padding(top = 12.dp)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.End) {
                     Box(Modifier.pressable(18.dp) { sheet.close() }.size(36.dp).semantics { contentDescription = tr("Close") }, Alignment.Center) { Icon(Icons.close, 18.dp, Ink.ivory) }
                 }
@@ -264,7 +264,7 @@ fun EpisodeSheetView(
         Box(Modifier.fillMaxWidth().height(with(density) { top.toDp() }).pointerInput(Unit) { detectTapGestures { sheet.close() } }.pointerInput(Unit) { detectDragGestures { c, _ -> c.consume() } })
         val drag = rememberDraggableState { d -> sheet.top = (sheet.top + d).coerceIn(roof, h) }
         Column(arrows.offset { IntOffset(0, top.roundToInt()) }.fillMaxWidth().height(with(density) { (h - top).coerceAtLeast(0f).toDp() })
-            .background(Ink.base, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).nestedScroll(nested)) {
+            .thickPane(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp), Ink.base).nestedScroll(nested)) {
             // Its handle and head: dragged, the sheet goes with the finger.
             Box(Modifier.fillMaxWidth().draggable(drag, Orientation.Vertical, onDragStopped = { v -> settle(v) }).padding(top = 8.dp, bottom = 4.dp)) {
                 Box(Modifier.align(Alignment.TopCenter).size(36.dp, 4.dp).background(Ink.line, RoundedCornerShape(2.dp)))

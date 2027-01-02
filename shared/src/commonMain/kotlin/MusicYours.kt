@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /*
  * All of the person's music in one: the songs they liked, put in a playlist, downloaded or have on a device, whichever source each is
@@ -178,30 +180,52 @@ class MusicYours(private val store: Store) {
 @Immutable class SourceAnswer(val id: String, val name: String, val found: MusicFound?, val failed: Boolean = false, val albums: List<SongGroup> = emptyList(), val artists: List<SongGroup> = emptyList())
 
 /** A search through the person's music and every source: theirs at once, each source as it answers, each in its place from the start. */
-class MusicSearch(private val store: Store) {
+class MusicSearch(private val store: Store, /** Music's own page: what is found is joined too ([once]). */ private val joins: Boolean = false) {
     val query = TextFieldState()
     var answers by mutableStateOf<List<SourceAnswer>?>(null); private set
+    /** What was found, each song once; null until there is something to show of it. */
+    var once by mutableStateOf<FoundOnce?>(null); private set
     /** All, or one kind ([KINDS]); a source shown whole. */
     var kind by mutableIntStateOf(0)
     var whole by mutableStateOf<String?>(null)
+    /** The one source whose songs are shown, where the search was narrowed to it. */
+    var only by mutableStateOf<String?>(null)
+    /** Where the person had a song found play from instead, by its [OneSong.key]: the source. */
+    val picked = mutableStateMapOf<String, String>()
     val searching get() = answers?.any { it.found == null } == true
     /** All that came so far, from all of them; null where nothing is searched. */
     val found: MusicFound? get() = answers?.fold(MusicFound()) { a, b -> b.found?.let { a + it } ?: a }
+    /** What was searched for, as typed. */
+    var asked = ""; private set
     private var turn = 0
+    private val joining = Mutex()
 
     suspend fun run() {
         val q = query.text.toString().trim(); val mine = ++turn; whole = null
-        if (q.isEmpty()) { answers = null; return }
+        if (q.isEmpty()) { clear(); return }
         // A link (a playlist of Spotify's…) is only for those that take one.
-        val link = q.startsWith("https://") || q.startsWith("http://")
-        val all = store.music.listed().let { l -> if (link) l.filter { it.takesLinks } else if (store.music.saved.sources.order.isNotEmpty()) l else l.sortedBy { if (it.id.startsWith("subsonic:")) 0 else if (it.id == RadioBrowser.ID) 3 else if (it.catalogue) 2 else 1 } }
+        val link = q.startsWith("https://") || q.startsWith("http://"); val chosen = store.music.saved.sources.order.isNotEmpty()
+        val all = store.music.listed().let { l -> if (link) l.filter { it.takesLinks } else if (chosen) l else l.sortedBy { if (it.id.startsWith("subsonic:")) 0 else if (it.id == RadioBrowser.ID) 3 else if (it.catalogue) 2 else 1 } }
         val yours = if (link) null else yours(q)
         if (mine != turn) return
-        answers = listOfNotNull(yours) + all.map { SourceAnswer(it.id, it.name, null) }
-        coroutineScope { for (s in all) launch {
-            val got = try { withTimeoutOrNull(30_000) { s.search(q) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
-            if (mine == turn) answers = answers?.map { if (it.id == s.id) SourceAnswer(s.id, s.name, got ?: MusicFound(), failed = got == null) else it }
-        } }
+        asked = q; answers = listOfNotNull(yours) + all.map { SourceAnswer(it.id, it.name, null) }; once = null; picked.clear()
+        if (only != null && all.none { it.id == only }) only = null
+        val joiner = if (joins) withContext(Dispatchers.Default) { SongJoiner(q, chosen, yours?.found?.tracks.orEmpty()) } else null
+        // The first answers wait for each other a moment, so that the best of them is on top from the start: what shows then stays where it is.
+        var open = false
+        suspend fun show() = joining.withLock { if (joiner != null && open && mine == turn) { val was = once; val sight = if (kind == 0) SIGHT else Int.MAX_VALUE
+            val now = withContext(Dispatchers.Default) { joiner.now(was, sight) }; if (mine == turn && (!now.empty || !searching)) once = now } }
+        coroutineScope {
+            val wait = launch { delay(TOGETHER); open = true; show() }
+            val asked = all.mapIndexed { i, s -> launch {
+                val got = try { withTimeoutOrNull(30_000) { s.search(q) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+                if (joiner != null && got != null) joining.withLock { withContext(Dispatchers.Default) { joiner.add(s.id, s.name, i, s.catalogue, got) } }
+                if (mine == turn) answers = answers?.map { if (it.id == s.id) SourceAnswer(s.id, s.name, got ?: MusicFound(), failed = got == null) else it }
+                show()
+            } }
+            asked.joinAll(); wait.cancel()
+        }
+        open = true; show()
     }
     private suspend fun yours(q: String): SourceAnswer? {
         val g = store.music.yours.ready(); val words = q.lowercase().split(' ').filter { it.isNotBlank() }
@@ -213,13 +237,13 @@ class MusicSearch(private val store: Store) {
             a.takeIf { songs.isNotEmpty() || a.albums.isNotEmpty() || a.artists.isNotEmpty() }
         }
     }
-    fun clear() { turn++; answers = null; whole = null; kind = 0 }
-    companion object { const val YOURS = "yours"; val KINDS = listOf("All", "Songs", "Albums", "Artists", "Playlists") }
+    fun clear() { turn++; answers = null; once = null; whole = null; only = null; kind = 0; picked.clear() }
+    companion object { /** How long the first answers wait for each other. */ private const val TOGETHER = 1_500L; /** How many songs are in sight under All. */ const val SIGHT = 6; const val YOURS = "yours"; val KINDS = listOf("All", "Songs", "Albums", "Artists", "Playlists") }
 }
 
 /** One thing a search found, a line of its own. */
-private class Hit(val key: String, val song: Song? = null, val item: MusicItem? = null, val group: SongGroup? = null)
-private fun hits(a: SourceAnswer, kind: Int, whole: Boolean, most: Int): Pair<List<Hit>, Boolean> {
+internal class Hit(val key: String, val song: Song? = null, val item: MusicItem? = null, val group: SongGroup? = null)
+internal fun hits(a: SourceAnswer, kind: Int, whole: Boolean, most: Int): Pair<List<Hit>, Boolean> {
     val f = a.found ?: return emptyList<Hit>() to false
     val songs = f.tracks.map { Hit("s" + it.key, song = it) } ; val radio = f.stations.map { Hit("r" + it.key, song = it) }
     val albums = a.albums.map { Hit(it.id, group = it) } + f.albums.map { Hit("i" + it.key, item = it) }; val artists = a.artists.map { Hit(it.id, group = it) } + f.artists.map { Hit("i" + it.key, item = it) }
@@ -235,11 +259,12 @@ private fun hits(a: SourceAnswer, kind: Int, whole: Boolean, most: Int): Pair<Li
 /** What a search found, source by source: [answers] as the page read them, so that one coming while the list is laid out waits for the next time. */
 internal fun LazyListScope.answered(find: MusicSearch, answers: List<SourceAnswer>, edge: Dp, nav: Nav, store: Store, two: Boolean) {
     val m = store.music
-    item(key = "kinds") { Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = edge).padding(top = 14.dp)) { SlidingChoice(MusicSearch.KINDS.map { tr(it) }, find.kind) { find.kind = it; find.whole = null } } }
+    kinds(find, edge, nav)
     if (answers.isEmpty()) { item { Txt(tr("Nothing found"), LocalType.current.body, Modifier.padding(edge)) }; return }
     for (a in answers) {
-        if (find.whole != null && find.whole != a.id) continue
-        val (some, more) = hits(a, find.kind, find.whole == a.id, if (two) 6 else 5)
+        val one = find.only ?: find.whole
+        if (one != null && one != a.id) continue
+        val (some, more) = hits(a, find.kind, one == a.id, if (two) 6 else 5)
         // Nothing of this kind of the person's own: not worth a heading.
         if (a.id == MusicSearch.YOURS && some.isEmpty()) continue
         item(key = "h " + a.id) {
@@ -260,7 +285,7 @@ internal fun LazyListScope.answered(find: MusicSearch, answers: List<SourceAnswe
         itemsIndexed(some.chunked(if (two) 2 else 1), key = { i, _ -> "a ${a.id} $i" }, contentType = { _, _ -> "hit" }) { _, line ->
             Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(28.dp)) {
                 for (h in line) Box(Modifier.weight(1f)) {
-                    h.song?.let { s -> SongLine(s, null, Modifier, { songSheet(store, nav, s) }, where = a.id == MusicSearch.YOURS) { if (s.live) m.player.play(listOf(s), 0) else m.player.play(tracks, tracks.indexOf(s).coerceAtLeast(0)) } }
+                    h.song?.let { s -> SongLine(s, null, Modifier, { songSheet(store, nav, s) }, where = a.id == MusicSearch.YOURS) { m.playFound(s, tracks) } }
                     h.item?.let { i -> ThingLine(i.name, listOfNotNull(i.kind.label, i.sub).joinToString(" · "), i.art, i.kind == MusicKind.Artist) { nav.push(Screen.MusicOf(i)) } }
                     h.group?.let { g -> GroupLine(g, nav, kind = true) }
                 }
@@ -285,7 +310,7 @@ private fun SongGroup.said(kind: Boolean) = listOfNotNull(if (!kind) null else i
     by ?: tr("Various artists").takeIf { id.startsWith(OF_ALBUM) && songs.isNotEmpty() }, counted(songs.size, "song").takeIf { songs.isNotEmpty() && (kind || id.startsWith(OF_ARTIST)) }).joinToString(" · ")
 /** An album or artist opened: the person's songs of it; one saved or followed with none of them here, its source's page. */
 internal fun openGroup(g: SongGroup, nav: Nav) { val i = g.item; if (i != null && (g.songs.isEmpty() || i.kind == MusicKind.Album)) nav.push(Screen.MusicOf(i)) else nav.push(Screen.OwnMusic(g.id)) }
-@Composable private fun GroupLine(g: SongGroup, nav: Nav, kind: Boolean) = ThingLine(g.name, g.said(kind), g.art, g.id.startsWith(OF_ARTIST)) { openGroup(g, nav) }
+@Composable internal fun GroupLine(g: SongGroup, nav: Nav, kind: Boolean) = ThingLine(g.name, g.said(kind), g.art, g.id.startsWith(OF_ARTIST)) { openGroup(g, nav) }
 @Composable internal fun GroupTile(g: SongGroup, w: Dp, nav: Nav) { val round = g.id.startsWith(OF_ARTIST); Tile(g.name, g.said(false), w, round, cover = { Art(g.name, g.art, it, round, 12.dp) }) { openGroup(g, nav) } }
 
 // The page
@@ -330,6 +355,7 @@ private fun YoursControls(tab: YoursTab, nav: Nav, edge: Dp, count: Int?) {
 /** What [tab] lists. [columns]: as a table, where a mouse is. */
 private fun LazyListScope.yoursLines(tab: YoursTab, shown: YoursShown?, find: String, edge: Dp, fit: Across, nav: Nav, store: Store, columns: Boolean) {
     val m = store.music; val v = m.viewOf(tab)
+    if (tab == YoursTab.Playlists && m.shared.asks.isNotEmpty()) { listAsks(store, nav, edge); item(key = "after asked") { Spacer(Modifier.height(18.dp)) } }
     if (tab == YoursTab.Playlists) return playlistTiles("lists", edge, fit, nav, store, wide = columns)
     if (shown == null) { item(key = "wait") { Box(Modifier.fillMaxWidth().padding(40.dp), Alignment.Center) { Busy() } }; return }
     val count = if (tab == YoursTab.Songs) shown.songs.size else shown.groups.size
@@ -459,6 +485,8 @@ internal fun LazyListScope.yoursFront(g: YourSongs?, edge: Dp, nav: Nav, store: 
     // Under the search, all four in one line; beside a side bar, with the last song. A computer's bar says what plays, so there the last song isn't said twice.
     val barred = rail && store.platform.hasWindow && m.player.now.let { it != null && it.source != Books.SOURCE }
     if (!rail || barred || saved.recent.isEmpty()) item(key = "tiles") { YoursTiles(4, nav, Modifier.padding(horizontal = edge).padding(top = 14.dp)) }
+    listAsks(store, nav, edge)
+    item(key = "together") { TogetherLine(nav, Modifier.padding(horizontal = edge).padding(top = 14.dp)) }
     if (store.ownSongs.offers) item(key = "find mine") { FindMusicCard(edge, nav, Modifier.padding(top = 14.dp)) }
     if (saved.recent.isNotEmpty() && !barred) if (rail) item(key = "pick up") { Row(Modifier.padding(top = 14.dp, end = edge), Arrangement.spacedBy(0.dp), Alignment.CenterVertically) {
         PickUp(saved.recent, edge, Modifier.weight(1f)); YoursTiles(2, nav, Modifier.width(380.dp)) } }
@@ -466,6 +494,7 @@ internal fun LazyListScope.yoursFront(g: YourSongs?, edge: Dp, nav: Nav, store: 
     if (saved.recent.isNotEmpty()) {
         item(key = "recent h") { HeadingWith(tr("Played lately"), edge, tr("See all")) { list(MUSIC_RECENT) } }
         item(key = "recent") { RecentRow(saved.recent, edge, nav, recent = true) }
+        if (!rail && !store.platform.isTv && statsHere(store)) item(key = "stats") { StatsLine(nav, Modifier.padding(horizontal = edge).padding(top = 16.dp)) }
     }
     val fresh = g?.newest.orEmpty().take(20)
     if (fresh.isNotEmpty()) {
@@ -485,6 +514,15 @@ internal fun LazyListScope.yoursFront(g: YourSongs?, edge: Dp, nav: Nav, store: 
     }
     if (saved.following.isNotEmpty()) item(key = "artists") { Spacer(Modifier.height(20.dp)); MusicRow(MusicShelf(tr("Artists you follow"), items = saved.following), edge, nav) }
 }
+
+/** The way to Statistics, with how long was listened this week. */
+@Composable
+private fun StatsLine(nav: Nav, modifier: Modifier) { val store = LocalStore.current; val type = LocalType.current; val week = rememberThisWeek()
+    Row(modifier.fillMaxWidth().pressable(16.dp) { openStats(nav, store) }.background(Ink.raised, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 13.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        Icon(MusicIcons.chart, 20.dp, Ink.pandan)
+        Column(Modifier.weight(1f)) { Txt(tr("Statistics"), type.label.copy(fontSize = 15.sp)); Txt(if (week != null && week >= 60_000L) tr("{1} this week", howLong(week)) else tr("What you listen to most, and when"), type.small, Modifier.padding(top = 2.dp)) }
+        Icon(if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) Icons.back else Icons.forward, 14.dp, Ink.mute)
+    } }
 
 /** Who sang what was played lately, the last first, each with a song of theirs. */
 internal fun artistsLately(recent: List<Song>): List<Pair<String, Song>> = recent.filter { !it.live && it.source != Books.SOURCE && !it.artist.isNullOrBlank() }.map { YourSongs.lead(it.artist!!) to it }.distinctBy { SongSort.plain(it.first) }
@@ -556,7 +594,7 @@ fun AddSongsScreen(screen: Screen.AddSongs, nav: Nav) {
             Button(tr("Done"), look = Look.Primary) { nav.leave(screen) }
         }
         Field(find.query, tr("Songs, artists, albums"), Modifier.padding(horizontal = edge).padding(top = 12.dp, bottom = 6.dp).widthIn(max = 720.dp).fillMaxWidth().focusRequester(first), icon = Icons.search, onClear = { find.query.edit { replace(0, length, "") }; find.clear() }) { scope.launch { find.run() } }
-        fun pick(s: Song) { val at = m.saved.lists.firstOrNull { it.id == screen.id }?.songs?.indexOfFirst { it.key == s.key } ?: -1; if (at >= 0) m.removeFrom(screen.id, at) else m.addTo(screen.id, listOf(s)) }
+        fun pick(s: Song) { val at = m.saved.lists.firstOrNull { it.id == screen.id }?.songs?.indexOfFirst { it.key == s.key } ?: -1; if (at >= 0 && !m.shared.mayRemove(screen.id, s)) store.notice = tr("Only who added it can take it out") else if (at >= 0) m.removeFrom(screen.id, at) else m.addTo(screen.id, listOf(s)) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
             fun lines(k: String, l: List<Song>) = itemsIndexed(l, key = { i, s -> "$k$i" + s.key }, contentType = { _, _ -> "add" }) { _, s -> AddLine(s, s.key in inside, Modifier.padding(horizontal = edge)) { pick(s) } }
             if (answers == null) {

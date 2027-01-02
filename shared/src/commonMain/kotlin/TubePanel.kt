@@ -31,6 +31,8 @@ interface TubePlayer {
     fun go(url: String)
     /** Something of StreamLah's is over it: put out of sight meanwhile where it lies above StreamLah's own drawing (a Mac's). */
     fun covered(on: Boolean) {}
+    /** What [script] comes to in its page, as text; null where it can't be asked. */
+    suspend fun ask(script: String): String? = null
     /** Out of its full screen; false where it isn't in it. */
     fun back(): Boolean = false
     fun close()
@@ -89,7 +91,7 @@ fun BoxScope.TubePanel(tube: Tube, nav: Nav, slide: Modifier) {
     fun pick(x: TrailerFound) { if (x !== tube.now) { tube.now = x; player?.go(tubeAddress(youTubeId(x.page.orEmpty()).orEmpty())) } }
     val names = tube.all.map { x -> x.lang?.let { l -> tr(l).let { if (x.clip) tr("{1} clip", it) else it } } ?: tr("Trailer") }
     val choice: (@Composable () -> Unit)? = if (tube.all.size + (if (tube.original != null) 1 else 0) < 2) null else ({
-        SlidingChoice(names + if (tube.original != null) listOf(tr("Original")) else emptyList(), tube.all.indexOf(tube.now), ground = Ink.base) { i -> tube.all.getOrNull(i)?.let(::pick) ?: run { val own = tube.original; close(); own?.invoke() } }
+        SlidingChoice(names + if (tube.original != null) listOf(tr("Original")) else emptyList(), tube.all.indexOf(tube.now), ground = Ink.well) { i -> tube.all.getOrNull(i)?.let(::pick) ?: run { val own = tube.original; close(); own?.invoke() } }
     })
     val said: @Composable (Modifier) -> Unit = { m -> Column(m) { Txt(tube.title.name, type.row, maxLines = 1); Txt(trailerName(tube.now), type.small.copy(color = Ink.mute)) } }
     val video: @Composable (Modifier) -> Unit = { m -> Box(m.clip(RoundedCornerShape(12.dp)).background(Color.Black).testTag("tube"), Alignment.Center) { player?.takeIf { open }?.Page(Modifier.fillMaxSize()) ?: Busy() } }
@@ -112,7 +114,7 @@ fun BoxScope.TubePanel(tube: Tube, nav: Nav, slide: Modifier) {
             val room = maxHeight - (if (low) 88.dp else 200.dp)
             val across = minOf(maxWidth - (if (low) 24.dp else 96.dp), 1120.dp, room * 16f / 9f)
             val shape = RoundedCornerShape(20.dp)
-            Column(Modifier.width(across + 24.dp).background(Ink.panel, shape).border(1.dp, Ink.line, shape).pointerInput(Unit) { detectTapGestures { } }.keepsFocus().padding(12.dp), Arrangement.spacedBy(if (low) 6.dp else 12.dp)) {
+            Column(Modifier.width(across + 24.dp).floating(shape).pointerInput(Unit) { detectTapGestures { } }.keepsFocus().padding(12.dp), Arrangement.spacedBy(if (low) 6.dp else 12.dp)) {
                 Row(Modifier.fillMaxWidth().padding(start = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { said(Modifier.weight(1f)); choice?.invoke(); RoundKey(Icons.close, tr("Close")) { close() } }
                 video(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
                 if (!low) Box(Modifier.padding(horizontal = 4.dp)) { foot() }

@@ -74,7 +74,7 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
     override fun shaders(glsl: List<String>) {
         runCatching {
             val paths = glsl.map { g ->
-                (NSTemporaryDirectory().toPath() / "streamlah-shader-${g.hashCode().toUInt()}-${g.length}.glsl").also { if (!FileSystem.SYSTEM.exists(it)) FileSystem.SYSTEM.write(it) { writeUtf8(g) } }
+                if (ownShader(g)) g else (NSTemporaryDirectory().toPath() / "streamlah-shader-${g.hashCode().toUInt()}-${g.length}.glsl").also { if (!FileSystem.SYSTEM.exists(it)) FileSystem.SYSTEM.write(it) { writeUtf8(g) } }
             }
             // A list of files, ':' between them (their folder has none).
             set("glsl-shaders", paths.joinToString(":"))
@@ -113,12 +113,16 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
     private fun turnTo(chip: Boolean) = held { front = chip; moveTo(chip) }
     private fun moveTo(chip: Boolean) {
         if (render == null || gl == null || onChip == chip) return
-        val vid = get("vid"); val decoding = get("hwdec")
+        val vid = get("vid"); val decoding = get("hwdec"); val at = get("time-pos"); val seen = vid != null && vid != "no"
+        // Its picture let go first: hwdec changed under one that plays has mpv seek by itself, and that crossed with the picture asked back.
+        if (seen) set("vid", "no")
         if (decoding != null && decoding != "no") set("hwdec", if (chip) "videotoolbox" else "auto-copy")
         drop()
         if (!make(chip)) { if (chip) { gl = null; make(false) } }
-        if (vid != null && vid != "no") set("vid", vid)
+        if (seen) { set("vid", vid!!); onPictureBack(at) }
     }
+    @kotlin.concurrent.Volatile private var onPictureBack: (String?) -> Unit = {}
+    override fun pictureBack(f: (String?) -> Unit) { onPictureBack = f }
     private val watching = if (gl == null) emptyList() else listOf(
         // Out of sight: OpenGL ES may still be spoken to until this returns, and never after.
         NSNotificationCenter.defaultCenter.addObserverForName(platform.UIKit.UIApplicationDidEnterBackgroundNotification, null, null) { turnTo(false) },
@@ -237,7 +241,25 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
             null
         } finally { platform.EAGL.EAGLContext.setCurrentContext(null) }
     }
+    /** Asked for the picture read small ([glance]): the next one made is, as it goes to the layer. */
+    @kotlin.concurrent.Volatile private var asked: kotlinx.coroutines.CompletableDeferred<IntArray?>? = null
+    override suspend fun glance(): IntArray? {
+        val d = kotlinx.coroutines.CompletableDeferred<IntArray?>(); asked = d
+        return kotlinx.coroutines.withTimeoutOrNull(1000) { d.await() }
+    }
+    private fun read(b: CVPixelBufferRef): IntArray? {
+        if (CVPixelBufferLockBaseAddress(b, 1uL) != kCVReturnSuccess) return null
+        try {
+            val from = CVPixelBufferGetBaseAddress(b)?.reinterpret<UByteVar>() ?: return null; val line = CVPixelBufferGetBytesPerRow(b).toInt(); val w = bw; val h = bh
+            // Nine places of each piece of it, their middle colour: a picture this small is blurred anyway.
+            return IntArray(GLANCE_W * GLANCE_H) { i -> val x = i % GLANCE_W; val y = i / GLANCE_W; var r = 0; var g = 0; var l = 0
+                for (dy in 0..2) for (dx in 0..2) { val px = ((x + (dx + .5f) / 3) / GLANCE_W * w).toInt().coerceIn(0, w - 1); val py = ((y + (dy + .5f) / 3) / GLANCE_H * h).toInt().coerceIn(0, h - 1); val o = py * line + px * 4
+                    l += from[o].toInt(); g += from[o + 1].toInt(); r += from[o + 2].toInt() }
+                (r / 9 shl 16) or (g / 9 shl 8) or (l / 9) }.let(::trimmed)
+        } finally { CVPixelBufferUnlockBaseAddress(b, 1uL) }
+    }
     private fun MemScope.show(b: CVPixelBufferRef) {
+        asked?.let { asked = null; it.complete(read(b)) }
         val about = alloc<CMVideoFormatDescriptionRefVar>(); if (CMVideoFormatDescriptionCreateForImageBuffer(null, b, about.ptr) != 0) return
         val timing = alloc<CMSampleTimingInfo>()
         CMTimeMake(0, 0).place(timing.duration.ptr); CMTimeMake(0, 0).place(timing.decodeTimeStamp.ptr); (layer.controlTimebase?.let { CMTimebaseGetTime(it) } ?: CMClockGetTime(CMClockGetHostTimeClock())).place(timing.presentationTimeStamp.ptr)

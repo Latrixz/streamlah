@@ -274,7 +274,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
         v.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(w: WebView, r: WebResourceRequest) = keep.shouldOverrideUrlLoading(w, r) || (r.isForMainFrame && !r.hasGesture() && siteOf(r.url.toString()) != siteOf(w.url ?: r.url.toString()) && ad(r.url.host.orEmpty()))
             override fun shouldInterceptRequest(w: WebView, r: WebResourceRequest): WebResourceResponse? {
-                if (ad(r.url.host.orEmpty())) return refused()
+                if (ad(r.url.host.orEmpty()) || !r.isForMainFrame && AdShield.shaped(r.url.toString(), at)) return refused()
                 return keep.shouldInterceptRequest(w, r)
             }
             override fun onRenderProcessGone(w: WebView, d: RenderProcessGoneDetail): Boolean { close(w); return true }

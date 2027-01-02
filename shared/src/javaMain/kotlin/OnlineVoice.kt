@@ -63,8 +63,12 @@ class OnlineVoice(private val system: Voice?, private val player: SoundPlayer, p
 
     /** Longer than a sentence, so given longer; one that takes too long has failed, it isn't called off. */
     override suspend fun record(text: String, voice: String): ByteArray =
-        try { OnlineVoices.say(text, voice, 1f, "audio-24khz-48kbitrate-mono-mp3", 150_000).sound } catch (e: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); throw java.io.IOException("timeout") }
+        if (!onlineVoice(voice)) system?.record(text, voice) ?: throw UnsupportedOperationException() else try { OnlineVoices.say(text, voice, 1f, "audio-24khz-48kbitrate-mono-mp3", 90_000).sound } catch (e: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); throw java.io.IOException("timeout") }
 
+    override val recordsAtOnce get() = system?.recordsAtOnce ?: 0
+    override val ownPiece get() = system?.ownPiece ?: super.ownPiece
+    override suspend fun usual(language: String) = system?.usual(language)
+    override val ownRate get() = system?.ownRate ?: super.ownRate
     override fun stop() { player.stop(); system?.stop() }
     override fun more() = system?.more() ?: false
 }

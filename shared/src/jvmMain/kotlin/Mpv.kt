@@ -131,13 +131,16 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
             // Written as files beside the others of the app's for a while; the list set in one go (between paths mpv takes ':', on Windows ';'):
             // one by one, each waited its turn, and a picture could come between them with half of the list.
             val dir = File(System.getProperty("java.io.tmpdir"), "streamlah-shaders").apply { mkdirs() }
-            val paths = glsl.map { g -> File(dir, "${g.hashCode().toUInt()}-${g.length}.glsl").also { if (!it.exists()) it.writeText(g) }.path }
+            val paths = glsl.map { g -> if (ownShader(g)) g else File(dir, "${g.hashCode().toUInt()}-${g.length}.glsl").also { if (!it.exists()) it.writeText(g) }.path }
             lib.mpv_set_property_string(h, "glsl-shaders", paths.joinToString(File.pathSeparator))
         }
-        wantChip = glsl.isNotEmpty()
+        wantChip = glsl.isNotEmpty() || always
         // The thread that makes pictures moves to it with the next one, asked for now.
         onUpdate?.invoke(null)
     }
+
+    private var always = false
+    override fun chipAlways() { if (OffscreenGl.can && !chipBroken) { always = true; wantChip = true; onUpdate?.invoke(null) } }
 
     private fun make(chip: Boolean): Boolean {
         val out = PointerByReference()
@@ -171,6 +174,10 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
     /** To the graphics chip or away from it: a render context let go takes the video with it, which is asked back. */
     private fun moveTo(chip: Boolean) {
         if (render == null || onChip == chip) return
+        moving = true
+        try { moved(chip) } finally { moving = false }
+    }
+    private fun moved(chip: Boolean) {
         // The video taken off first: a render context let go under it is a failed video output, which ends a file with no sound.
         val vid = get("vid")
         if (vid != null && vid != "no") { set("vid", "no"); val t0 = System.currentTimeMillis(); while (get("current-vo") != null && System.currentTimeMillis() - t0 < 1000) Thread.sleep(5) }
@@ -194,7 +201,16 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
     // From the window's thread as it closes: never kept waiting while the player ends (it is ending then anyway).
     override fun wakeup() { val l = alive.readLock(); if (l.tryLock()) try { if (!ended) lib.mpv_wakeup(h) } finally { l.unlock() } }
     private val upright = Upright()
-    override fun goOn(hook: Long) { runCatching { upright.of(this) }; live(Unit) { lib.mpv_hook_continue(h, hook) } }
+    /**
+     * The video waits to be opened until its pictures are made where they are to be: one opened in the moment between two render contexts
+     * ("No render context set") had no picture at all, only its sound, for as long as it played.
+     */
+    private fun settled() { val until = System.currentTimeMillis() + 3000; while (!stopped && (moving || wantChip != onChip && !chipBroken) && System.currentTimeMillis() < until) Thread.sleep(3) }
+    /** Between two render contexts ([moveTo]): there is none a while. */
+    @Volatile private var moving = false
+    /** No pictures are made any more: nothing to wait for. */
+    @Volatile private var stopped = false
+    override fun goOn(hook: Long) { settled(); runCatching { upright.of(this) }; live(Unit) { lib.mpv_hook_continue(h, hook) } }
     // A move to the graphics chip or away from it is a picture to make too (with the video paused, the next would never come).
     override fun fresh() = live(false) { render?.let { (lib.mpv_render_context_update(it) and 1L != 0L) || wantChip != onChip } ?: false }
     // Several in turn: one that is on the screen, or on its way there, isn't written into. A picture is mpv's buffer itself,
@@ -241,7 +257,7 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
     }
     /** Started for sound alone (a voice reading aloud): no pictures to draw. */
     override fun startSound() { live(Unit) { lib.mpv_initialize(h) } }
-    override fun stopPictures() { live(Unit) { drop(); letGoOfChip() } }
+    override fun stopPictures() { stopped = true; live(Unit) { drop(); letGoOfChip() } }
     override fun end() {
         val l = alive.writeLock(); l.lock()
         try {
@@ -302,6 +318,7 @@ internal fun suitsMemory(memoryMb: Long): Pair<Int, Int> = when {
 internal class JvmHost(http: OkHttpClient, private val cache: File, private val bufferMb: Int = 0, memoryMb: Long = computerMemory() / 1_048_576) : MpvHost {
     private val client = http.newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
     override val agent get() = AGENT
+    override val drawn get() = true
     private val suits = suitsMemory(memoryMb)
     override val buffer get() = suits.first
     /** Five minutes of what was played at a megabyte a second where the computer has the memory; no more than a small read ahead chosen, which is to save it. */
@@ -340,8 +357,8 @@ internal class JvmHost(http: OkHttpClient, private val cache: File, private val 
     override fun language(code: String): String = java.util.Locale.forLanguageTag(code).getDisplayLanguage(java.util.Locale.ENGLISH)
 }
 internal fun fileOf(url: String): File = runCatching { File(java.net.URI(url.replace(" ", "%20"))) }.getOrNull()?.takeIf { it.exists() } ?: File(url.removePrefix("file://"))
-internal fun mpvVideo(http: OkHttpClient, cache: File, bufferMb: Int, software: Boolean, sound: () -> Float = { 1f }, relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }, previews: Boolean = true) =
-    MpvVideo(JvmHost(http, cache, bufferMb), JvmMpv.make(), bufferMb, software, sound, relay).apply { if (previews) previewCore = { JvmMpv.make() } }
+internal fun mpvVideo(http: OkHttpClient, cache: File, bufferMb: Int, software: Boolean, sound: () -> Float = { 1f }, relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }, previews: Boolean = true, own: OwnMpvReady? = null) =
+    MpvVideo(JvmHost(http, cache, bufferMb), JvmMpv.make(), bufferMb, software, sound, own, relay).apply { if (previews) previewCore = { JvmMpv.make() } }
 
 actual class Signal { private val s = Semaphore(0); actual fun wake() { s.release() }; actual fun await() { s.acquire(); s.drainPermits() } }
 actual fun inThread(name: String, f: () -> Unit): Running { val t = Thread(f, name).apply { isDaemon = true; start() }; return object : Running { override fun join(ms: Long) = t.join(ms) } }

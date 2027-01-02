@@ -58,6 +58,8 @@ class HomeActivity : com.lagradost.cloudstream3.MainActivity() {
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean { Shared.touched(ev); return Shared.dragged(this, ev) { super.dispatchTouchEvent(it) } }
     private fun offer(intent: android.content.Intent?) {
         intent?.data?.let { Shared.offer(it.toString(), intent.type) }; intent?.data = null
+        // "Open my music app", said by another app or a keyboard's key.
+        if (intent?.hasCategory(android.content.Intent.CATEGORY_APP_MUSIC) == true) { Shared.openMusic(); intent.removeCategory(android.content.Intent.CATEGORY_APP_MUSIC) }
         // A notification of something new: its title's page.
         intent?.getStringExtra("com.streamlah.open")?.let { Shared.openTitle(it); intent.removeExtra("com.streamlah.open") }
         // The home screen's widgets: a title of Continue's goes on where it was left; Music's opens Music.

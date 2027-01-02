@@ -97,6 +97,11 @@ fun acrossIn(v: TitleView): Set<String> {
     return out
 }
 
+/** Every part of what was found laid out for landscape pictures, as chosen above it. */
+val EVERY_PART: Set<String> = object : AbstractSet<String>() { override val size = 0; override fun iterator() = emptyList<String>().iterator(); override fun contains(element: String) = true }
+/** What [PosterLook.across] calls a search of every source in [media]; of all categories, null. */
+fun everywhereIn(media: Media?) = "in:" + (media?.name ?: "all")
+
 /** The new Search's results: the person's shelves so named, then a poster a title; what sources sent besides at the end. [fill]: how many go across and how wide each is, for wide pictures ([across], of [acrossIn]) or posters. */
 fun LazyListScope.titleResults(v: TitleView, series: SeriesSought?, store: Store, nav: Nav, across: Set<String>, fill: (Boolean) -> Pair<Int, Dp>, edge: Dp, found: FocusRequester, back: FocusRequester) {
     val run = v.run ?: return

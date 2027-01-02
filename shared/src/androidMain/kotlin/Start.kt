@@ -44,7 +44,20 @@ object Shared {
                 .diskCache { DiskCache.Builder().directory(app.cacheDir.resolve("pictures").toOkioPath()).maxSizeBytes(120L * 1024 * 1024).build() }
                 .decoderCoroutineContext(decoders).fetcherCoroutineContext(fetchers).build()
         }
-        Store(platform, scope).also { store = it; it.start() }
+        Store(platform, scope).also { store = it; it.start(); hearScreen(app, it) }
+    }
+    /**
+     * The screen going off locks an open private space ([Store.screenLocked]). Its coming on says it was off, too: an app the system
+     * froze meanwhile is told only the later of the two. Kept awake a few seconds for it, or the phone sleeps halfway through.
+     */
+    private fun hearScreen(app: Context, store: Store) {
+        androidx.core.content.ContextCompat.registerReceiver(app, object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                if (store.space == null) return
+                runCatching { (app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "streamlah:space").acquire(5_000) }
+                store.screenLocked()
+            }
+        }, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF).apply { addAction(android.content.Intent.ACTION_SCREEN_ON) }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
     }
     fun offer(link: String, type: String? = null) {
         val s = store ?: return
@@ -58,6 +71,16 @@ object Shared {
             CoroutineScope(Dispatchers.IO).launch { val f = platform.copied(android.net.Uri.parse(link)); withContext(Dispatchers.Main) { if (f != null) s.ownBooks.bring(listOf(f)) else s.notice = tr("That book couldn't be added") } }
             return
         }
+        val kind = type?.lowercase()?.substringBefore(';')?.trim(); val web = link.startsWith("http://", true) || link.startsWith("https://", true)
+        // A song: played in Music. A list of streams calls itself audio too, and is a video's.
+        if (kind != null && "mpegurl" !in kind && (kind.startsWith("audio/") || kind == "application/ogg" || kind == "application/x-ogg")) {
+            CoroutineScope(Dispatchers.Main.immediate).launch { val f = withContext(Dispatchers.IO) { platform.songAt(android.net.Uri.parse(link)) }; s.openingSong = s.ownSongs.open(f) }
+            return
+        }
+        // A link tapped in another app, Streamlah being the browser chosen (Streamlah TV has no Browser).
+        if (web && kind == null && !platform.lite) { s.visit(link); return }
+        // Said to be a video, whatever its address ends in.
+        if (web && kind?.startsWith("video/") == true && parseLink(link) == null) { s.opening = playDirect(s, link, null); return }
         s.offer(link, if (link.startsWith("content:")) platform.nameOf(android.net.Uri.parse(link)) else null)
     }
     /** A notification of something new, tapped: its title's page ([Store.openKey]). */

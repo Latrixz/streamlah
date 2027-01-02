@@ -112,4 +112,20 @@ class AiringTest {
         assertEquals(listOf(HomePart.Banner, HomePart.Watching, HomePart.JustOut, HomePart.Coming, HomePart.ForYou, HomePart.Because, HomePart.Friends, HomePart.Live, HomePart.Categories, HomePart.Rows), old.homeOrder())
         assertEquals(HomePart.entries, Prefs().homeOrder())
     }
+
+    /** A show without dates, by its source's own list: nothing the first time, then each episode further, once. */
+    @Test fun bySourceWithoutDates() {
+        fun eps(vararg n: Pair<Int, Int>) = n.map { Episode(null, it.first, it.second, "e${it.first}-${it.second}", null, null, null) }
+        val now = 100 * DAY_MS
+        val first = listedAiring(null, eps(1 to 1, 1 to 2), now); assertTrue(first.eps.isEmpty()); assertEquals(1 to 2, first.season to first.number)
+        assertTrue(listedAiring(first, eps(1 to 1, 1 to 2), now + DAY_MS).eps.isEmpty())
+        val third = listedAiring(first, eps(1 to 3, 1 to 2, 1 to 1), now + 2 * DAY_MS); assertEquals(listOf(3 to now + 2 * DAY_MS), third.eps.map { it.episode to it.at })
+        // Still known the next day, not found again; fewer for a day (a site's slip) and back is nothing new; a new season is.
+        val slip = listedAiring(listedAiring(third, eps(1 to 3), now + 3 * DAY_MS), eps(1 to 1), now + 4 * DAY_MS)
+        assertEquals(third.eps, slip.eps); assertEquals(third.eps, listedAiring(slip, eps(1 to 3), now + 5 * DAY_MS).eps)
+        assertEquals(listOf(1 to 3, 2 to 1), listedAiring(slip, eps(1 to 3, 2 to 1), now + 5 * DAY_MS).eps.map { it.season to it.episode })
+        // The last one, its date known before, isn't told twice; one still to come by an old date isn't out.
+        val dated = AiringOf(now, listOf(Aired(12, null, now - 1, true), Aired(13, null, now + 9 * DAY_MS, true)), 1, 11)
+        assertEquals(listOf(12), listedAiring(dated, eps(1 to 12), now).eps.map { it.episode })
+    }
 }

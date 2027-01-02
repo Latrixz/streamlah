@@ -80,6 +80,7 @@ fun SpaceData.mergedWith(base: SpaceData, theirs: SpaceData) = SpaceData(
     sites = mergedList(base.sites, sites, theirs.sites, { it.id }),
     marks = mergedList(base.marks, marks, theirs.marks, { it.url }),
     terms = mergedMap(base.terms, terms, theirs.terms) { b, m, t -> merged(b, m, t) },
+    books = mergedMap(base.books, books, theirs.books),
     // Who is asked and where go together: an address is of the one it was written for.
-    own = merged(base.own.dns to base.own.dnsUrl, own.dns to own.dnsUrl, theirs.own.dns to theirs.own.dnsUrl).let { (dns, url) -> SpaceOwn(merged(base.own.speed, own.speed, theirs.own.speed), dns, url, merged(base.own.bringNsfw, own.bringNsfw, theirs.own.bringNsfw)) },
+    own = merged(base.own.dns to base.own.dnsUrl, own.dns to own.dnsUrl, theirs.own.dns to theirs.own.dnsUrl).let { (dns, url) -> SpaceOwn(merged(base.own.speed, own.speed, theirs.own.speed), dns, url, merged(base.own.bringNsfw, own.bringNsfw, theirs.own.bringNsfw), merged(base.own.lockWithScreen, own.lockWithScreen, theirs.own.lockWithScreen)) },
 )

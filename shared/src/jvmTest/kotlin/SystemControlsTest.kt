@@ -66,4 +66,17 @@ class SystemControlsTest {
         // A phone's private title on this screen: neither its name nor its picture.
         on { now(play().also { it.whose = Whose(s.saved.profile, REMOTE_SPACE) }) }.let { assertEquals("Streamlah", it.title); assertNull(it.line); assertNull(it.art); assertNull(it.picture); assertTrue(it.hasNext) }
     }
+    /** Show videos in media controls, off: nothing of what plays is said (a scrobbler took films for songs), and the earbuds' buttons go on. */
+    @Test fun notShown() = runBlocking {
+        val s = store(); val keys = WatchingKeys(s); val told = ArrayList<Watching?>(); val page = Page(play())
+        scope.launch { tellWatching(s) { w, _ -> told += w } }
+        on { page.its.showing = true; s.remoteHost.attach(page) }; until("told") { told.lastOrNull()?.title == "Lost" }
+        assertTrue(on { told.last()!!.shown })
+        // Turned off as it plays.
+        on { s.setPrefs { it.copy(orders = it.orders.copy(videoCard = false)) } }; until("hushed") { told.last()?.shown == false }
+        on { told.last()!! }.let { assertEquals("", it.title); assertNull(it.line); assertNull(it.art); assertNull(it.picture); assertEquals(0, it.durationMs); assertTrue(it.mine && it.going && it.hasNext && it.seeks) }
+        on { keys.toggle() }; until("paused") { told.last()?.going == false }
+        on { keys.next() }; assertEquals(1, page.shown.index)
+        on { s.setPrefs { it.copy(orders = it.orders.copy(videoCard = true)) } }; until("back") { told.last()?.title == "Lost" }
+    }
 }

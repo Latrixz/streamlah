@@ -64,7 +64,7 @@ fun HintPanel(lines: List<Hint>, first: FocusRequester, below: FocusRequester, l
     val shape = RoundedCornerShape(24.dp)
     val sides = remember { HashMap<String, FocusRequester>() }
     Margins(10.dp, 10.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(
-        modifier.height(minOf(hintsHeight(lines.size, onClear != null), most)).background(Ink.panel, shape).border(1.5.dp, Ink.line, shape).clip(shape).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(8.dp),
+        modifier.height(minOf(hintsHeight(lines.size, onClear != null), most)).floating(shape).clip(shape).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(8.dp),
     ) {
         items(lines.size, key = { lines[it].kind.name + lines[it].text }, contentType = { 1 }) { i ->
             val h = lines[i]

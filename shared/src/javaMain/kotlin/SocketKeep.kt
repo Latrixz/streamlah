@@ -15,6 +15,12 @@ import java.net.Socket
 internal class SocketKeep(override val rules: VideoCache, shelf: VideoPieces, run: Long, host: MpvHost, override val asApp: Boolean = false, private val client: (String) -> OkHttpClient) : VideoKeep {
     private val relay = VideoRelay(shelf, run, { rules.on }, host, ::fetch)
     override val others get() = relay.others
+    override val stale get() = relay.lists.stale
+    override suspend fun list(url: String, owner: String, headers: Map<String, String>, called: String, most: Int) = relay.lists.had(url, owner, headers, called, most)
+    override fun told(owner: String) = relay.lists.told(owner)
+    override fun sound(owner: String, of: String) = relay.lists.sound(owner, of)
+    override fun sound(owner: String, of: String, id: String) { relay.lists.sound(owner, of, id) }
+    override fun forget(owner: String) { relay.lists.forget(owner) }
     private val word = java.util.UUID.randomUUID().toString().replace("-", "")
     private var server: ServerSocket? = null
 
@@ -41,6 +47,6 @@ internal class SocketKeep(override val rules: VideoCache, shelf: VideoPieces, ru
         val say = { b: ByteArray, n: Int -> runCatching { out.write(b, 0, n) }.isSuccess }
         runBlocking { relay.answer(method, if (target.startsWith("/$word/")) target.removePrefix("/$word") else "/", asked, home(), say) }
     }
-    override fun through(url: String, owner: String, list: Boolean, called: String, looked: Boolean): String? =
-        if (!asApp && !rules.on || !url.startsWith("http", true)) null else runCatching { home() + relay.path(url, owner, VideoRelay.kind(list, looked), called) }.getOrNull()
+    override fun through(url: String, owner: String, list: Boolean, called: String, looked: Boolean, dash: Boolean): String? =
+        if (!asApp && !rules.on || !url.startsWith("http", true)) null else runCatching { home() + relay.path(url, owner, VideoRelay.kind(list, looked, dash), called) }.getOrNull()
 }

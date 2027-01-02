@@ -1,0 +1,1 @@
+{const d=document.documentElement,q=matchMedia('(prefers-reduced-motion:reduce)').matches;d.className='js';try{if(!q&&!location.hash&&!sessionStorage.seen)d.className+=' first';sessionStorage.seen=1}catch{}}

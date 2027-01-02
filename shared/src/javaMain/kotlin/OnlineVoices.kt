@@ -15,7 +15,7 @@ class Spoken(val sound: ByteArray, val format: String, val words: List<Triple<Lo
  * five minutes). Natural voices in every language the app has, a woman's and a man's. What is read is sent to Microsoft.
  */
 object OnlineVoices {
-    const val PREFIX = "edge:"
+    const val PREFIX = ONLINE_VOICE
     private const val TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
     private const val EDGE = "143.0.3650.75"
     private const val BASE = "speech.platform.bing.com/consumer/speech/synthesize/readaloud"

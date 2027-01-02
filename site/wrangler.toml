@@ -1,0 +1,10 @@
+# Streamlah's website (public/, made by make/build.py): Cloudflare Pages, project "streamlah", https://streamlah.pages.dev
+# python3 make/build.py, then npx wrangler pages deploy --branch main here. The film (film/make.sh) is not in git. functions/film.mp4.js gives it in parts, as Safari asks; nothing is kept. functions/count.js adds one to a day's count (counts.sql), with nothing about who.
+name = "streamlah"
+pages_build_output_dir = "public"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "COUNTS"
+database_name = "streamlah-site"
+database_id = "7d7b8b78-8122-445b-9dc4-2401e39839da"

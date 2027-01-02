@@ -9,7 +9,7 @@ package com.streamlah
  *  - 2   the categories: name (1), order (2)
  *  - 101 the sources: name (1), id (2), for those not installed here
  *  - 106 the lists of extensions: their address (1)
- * A chapter: url (1), name (2), read (4), last page read (6, from 0), number (9). History: the chapter's url (1), when (2).
+ * A chapter: url (1), name (2), its group (3), read (4), bookmarked (5), last page read (6, from 0), number (9). History: the chapter's url (1), when (2).
  *
  * Aniyomi's (and its forks', and what Kototoro makes for it) has anime beside, in the same form, an episode's place in ms (6)
  * and its length (16): the anime at 3 and their categories at 4, or at 501 and 502 since it says so (500); their sources at 103
@@ -23,7 +23,8 @@ data class MihonBackup(val manga: List<Manga>, val categories: List<String>, val
     /** The site of a source, by its key, where its titles say it: a source without a name is found by it. */ val sites: Map<String, String> = emptyMap()) {
     @kotlinx.serialization.Serializable
     data class Chapter(val url: String, val name: String, val read: Boolean, val lastPage: Int, /** Below 0 where the backup says none. */ val number: Float,
-        /** An episode's place, and its length, in ms. */ val at: Long = 0, val of: Long = 0)
+        /** An episode's place, and its length, in ms. */ val at: Long = 0, val of: Long = 0,
+        /** Bookmarked there: the whole chapter, as Mihon's bookmarks are; and its group, which its source may want to open it. */ val bookmarked: Boolean = false, val by: String? = null)
     @kotlinx.serialization.Serializable
     data class Manga(val source: String, val url: String, val title: String, val cover: String?, val favorite: Boolean, val added: Long,
         val chapters: List<Chapter>, /** Names of its categories. */ val categories: List<String>, /** Chapter url to when it was last read. */ val history: Map<String, Long>,
@@ -37,6 +38,8 @@ data class MihonBackup(val manga: List<Manga>, val categories: List<String>, val
     /** Chapters marked read, and episodes watched, of all. */
     val chaptersRead by lazy { marked(false) }
     val episodesSeen by lazy { marked(true) }
+    /** Chapters and episodes bookmarked. */
+    val bookmarks by lazy { manga.sumOf { m -> m.chapters.count { it.bookmarked } } }
     /** Of manga alone, as Mihon's. */
     val plain get() = app == "Mihon"
     /** Says only how far each title was, not which chapters were read (Kototoro's own). */
@@ -78,7 +81,7 @@ fun parseMihonBackup(bytes: ByteArray): MihonBackup? = runCatching {
         // (Kototoro's export), and all were taken for chapter 0.
         val unnumbered = all.count { !it.has(9) }; val none = if (unnumbered == 1 && all.size > 1) 0f else -1f
         val chapters = all.mapNotNull { c ->
-            MihonBackup.Chapter(c.string(1) ?: return@mapNotNull null, c.string(2) ?: "", c.bool(4), c.long(6).toInt(), if (c.has(9)) c.float(9) else none, c.long(6), c.long(16))
+            MihonBackup.Chapter(c.string(1) ?: return@mapNotNull null, c.string(2) ?: "", c.bool(4), c.long(6).toInt(), if (c.has(9)) c.float(9) else none, c.long(6), c.long(16), c.bool(5), c.string(3)?.ifBlank { null })
         }
         return MihonBackup.Manga(key(m.long(1)), url, m.string(3)?.ifBlank { null } ?: url, m.string(9)?.ifBlank { null },
             m.has(100).let { has -> !has || m.bool(100) }, m.long(13), chapters,

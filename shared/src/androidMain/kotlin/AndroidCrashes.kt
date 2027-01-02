@@ -47,10 +47,10 @@ object AndroidCrashes {
     fun kept(): List<String> = dir?.listFiles().orEmpty().sortedBy { it.name }.flatMap { f -> listOf("—— ${f.name}") + runCatching { f.readLines() }.getOrDefault(emptyList()) }
 
     /** How the last runs ended, as Android says, oldest first; with [full], what it kept of a native crash or a freeze. */
-    fun endings(context: Context, full: Boolean): List<String> {
+    fun endings(context: Context, full: Boolean, pid: Int = 0): List<String> {
         if (Build.VERSION.SDK_INT < 30) return emptyList()
         val m = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        return runCatching { m.getHistoricalProcessExitReasons(context.packageName, 0, 5) }.getOrDefault(emptyList()).reversed().flatMap { x ->
+        return runCatching { m.getHistoricalProcessExitReasons(context.packageName, pid, 5) }.getOrDefault(emptyList()).reversed().flatMap { x ->
             val head = "${java.time.Instant.ofEpochMilli(x.timestamp)} ended (${x.processName}): ${reason(x.reason)}${x.description?.let { " — $it" }.orEmpty()}, ${x.pss shr 10} MB"
             // A native crash's is a tombstone (a protobuf from Android 12), read as such; an ANR's (and Android 11's) is text.
             val trace = if (full && x.reason in listOf(5 /* CRASH_NATIVE */, 6 /* ANR */)) runCatching {
@@ -106,7 +106,7 @@ object AndroidCrashes {
         val f = startMark(context)
         // The same process's (the screen made again, turned or restored) is this run's, not one that failed.
         val before = runCatching { f.takeIf { it.isFile }?.readLines()?.let { l -> l[0].trim().split(' ').let { FailedStart(it[0].toInt(), it[1].toLong(), l.drop(1).filter(String::isNotBlank), it.getOrNull(2)?.toLongOrNull() ?: 0L, it.getOrNull(3)?.toIntOrNull() ?: -1, it.getOrNull(4)?.toLongOrNull() ?: -1L) } } }.getOrNull()
-            ?.takeIf { it.pid != android.os.Process.myPid() && !installedSince(context, it.at) && (watchOpen || !it.settled && (!it.hidden || failedHow(context, it.pid))) }
+            ?.takeIf { it.pid != android.os.Process.myPid() && !installedSince(context, it.at) && (watchOpen || !it.settled && (!it.hidden || failedHow(context, it.pid))) && !closedByPerson(context, it) }
         begin(context, f)
         return before
     }
@@ -121,6 +121,12 @@ object AndroidCrashes {
         if (Build.VERSION.SDK_INT < 30) return false
         val m = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         return runCatching { m.getHistoricalProcessExitReasons(context.packageName, pid, 1).any { it.reason in 4..7 } }.getOrDefault(false)
+    }
+    /** The person closed it, as Android says of [run]'s own process (from Android 11). */
+    private fun closedByPerson(context: Context, run: FailedStart): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        val m = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        return runCatching { m.getHistoricalProcessExitReasons(context.packageName, run.pid, 1).any { closedByPerson(it.reason, it.description, run.steps) } }.getOrDefault(false)
     }
     /** Shown again after it was left: watched again, with [watchOpen]. */
     fun back(context: Context) { if (watchOpen && mark == null) { begin(context, startMark(context)); step("back") } }
@@ -225,7 +231,8 @@ object AndroidCrashes {
         // The error of that run: kept as crash-<when>.txt, from its start on.
         val crash = dir?.listFiles().orEmpty().filter { (it.name.removePrefix("crash-").removeSuffix(".txt").toLongOrNull() ?: 0L) >= failed.at }.maxByOrNull { it.name }
             ?.let { f -> runCatching { f.readLines() }.getOrDefault(emptyList()) }?.let(::shortTrace).orEmpty()
-        val ending = endings(context, false).lastOrNull()?.let { listOf(it) }.orEmpty()
+        // That run's own ending; a web page's process of ours (WebView's) ends with it, and was said in its place.
+        val ending = (endings(context, false, failed.pid).lastOrNull() ?: endings(context, false).lastOrNull())?.let { listOf(it) }.orEmpty()
         var read = -1
         val log = runCatching {
             val p = ProcessBuilder("logcat", "-d", "-v", "brief", "-t", "4000", "--pid=${failed.pid}").redirectErrorStream(true).start()

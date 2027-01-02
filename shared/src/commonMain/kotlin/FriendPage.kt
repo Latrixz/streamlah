@@ -67,7 +67,7 @@ fun FriendPage(nav: Nav, key: String) {
             Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
                 Txt(c.label, type.title.copy(textAlign = TextAlign.Center), maxLines = 1)
                 Txt(listOfNotNull(c.handle?.let { "@$it" }, c.nickname.takeIf { it.isNotBlank() && c.name.isNotBlank() }?.let { c.name }).joinToString(" · "), type.label.copy(color = Ink.mute, textAlign = TextAlign.Center), maxLines = 1)
-                if (p != null) Txt(p.watching?.let { tr("Watching {1}", it) } ?: tr("Online now"), type.label.copy(color = HERE, textAlign = TextAlign.Center), maxLines = 2)
+                if (p != null) Txt(p.watching?.let { tr("Watching {1}", it) } ?: tr("Online now"), type.label.copy(color = Ink.said(HERE), textAlign = TextAlign.Center), maxLines = 2)
                 if (c.about.isNotBlank()) Txt(c.about, type.body.copy(textAlign = TextAlign.Center), Modifier.padding(top = 10.dp), 6)
                 if (c.since > 0) Txt(sinceText(c.since), type.small, Modifier.padding(top = 8.dp))
                 // Watching with them, and a chat with them (how many unread on it), side by side at the card's foot.
@@ -143,7 +143,7 @@ fun FriendPage(nav: Nav, key: String) {
             Column(Modifier.padding(start = 18.dp, end = 14.dp, top = 16.dp, bottom = 14.dp), Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Chip(Icons.edit); Txt(tr("Nickname"), type.row, maxLines = 1) }
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                    Field(nickname, c.name.ifBlank { c.handle?.let { "@$it" } ?: tr("Nickname") }, Modifier.weight(1f), ImeAction.Done, ground = Ink.base) { friends.rename(c, nickname.text.toString()); said = good(tr("Saved")) }
+                    Field(nickname, c.name.ifBlank { c.handle?.let { "@$it" } ?: tr("Nickname") }, Modifier.weight(1f), ImeAction.Done, ground = Ink.well) { friends.rename(c, nickname.text.toString()); said = good(tr("Saved")) }
                     if (nickname.text.toString().trim() != c.nickname) Button(tr("Save"), null, Look.Primary) { friends.rename(c, nickname.text.toString()); said = good(tr("Saved")) }
                 }
             }

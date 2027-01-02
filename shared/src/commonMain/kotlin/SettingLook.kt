@@ -138,7 +138,7 @@ fun <T> Segments(name: String, note: String?, all: List<T>, now: T, labels: List
     val at = all.indexOf(now).coerceAtLeast(0)
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val pick by rememberUpdatedState(set); val here by rememberUpdatedState(at)
-    val gap = 14.dp
+    val gap = 14.dp; val measurer = androidx.compose.ui.text.rememberTextMeasurer(); val called = settingName(type)
     androidx.compose.ui.layout.Layout(
         content = {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -149,7 +149,7 @@ fun <T> Segments(name: String, note: String?, all: List<T>, now: T, labels: List
             val still = LocalStore.current.light
             val slid by androidx.compose.animation.core.animateFloatAsState(at.toFloat(), if (still) androidx.compose.animation.core.snap() else spring(dampingRatio = .78f, stiffness = 520f))
             val pill = Ink.ivory.copy(alpha = if (Ink.light) .1f else .14f)
-            Row(Modifier.background(Ink.base, RoundedCornerShape(10.dp)).border(1.dp, Ink.line, RoundedCornerShape(10.dp)).padding(3.dp).drawBehind {
+            Row(Modifier.background(Ink.well, RoundedCornerShape(10.dp)).border(1.dp, Ink.line, RoundedCornerShape(10.dp)).padding(3.dp).drawBehind {
                 val step = 2.dp.toPx(); val w = (size.width - step * (labels.size - 1)) / labels.size
                 val x = slid * (w + step); val left = if (rtl) size.width - x - w else x
                 drawRoundRect(pill, androidx.compose.ui.geometry.Offset(left, 0f), androidx.compose.ui.geometry.Size(w, size.height), androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()))
@@ -172,7 +172,9 @@ fun <T> Segments(name: String, note: String?, all: List<T>, now: T, labels: List
     ) { m, c ->
         val g = gap.roundToPx(); val least = 120.dp.roundToPx()
         val want = m[1].maxIntrinsicWidth(c.maxHeight.takeIf { it != androidx.compose.ui.unit.Constraints.Infinity } ?: 200)
-        if (want + g + least <= c.maxWidth) {
+        // Beside its name only where the name is whole there, in two lines at most.
+        val room = c.maxWidth - want - g
+        if (room >= least && measurer.measure(name, called, constraints = androidx.compose.ui.unit.Constraints(maxWidth = (room - if (lead != null) 46.dp.roundToPx() else 0).coerceAtLeast(1)), density = this, layoutDirection = layoutDirection).lineCount <= 2) {
             val seg = m[1].measure(androidx.compose.ui.unit.Constraints(maxWidth = want))
             val text = m[0].measure(androidx.compose.ui.unit.Constraints(maxWidth = c.maxWidth - want - g))
             val h = maxOf(text.height, seg.height)
@@ -208,25 +210,25 @@ internal object Hue {
 
 /** A page's picture and its colour, as its line on the first page of Settings has them. */
 internal val Part.icon get() = when (this) {
-    Part.Player -> Icons.play; Part.Sync -> Icons.cloud; Part.Remote -> Icons.phone; Part.Trackers -> Icons.pulse; Part.Watching -> Icons.clock; Part.Downloads -> Icons.download
+    Part.Player -> Icons.play; Part.Sync -> Icons.cloud; Part.Remote -> Icons.phone; Part.Trackers -> Icons.pulse; Part.Watching -> Icons.clock; Part.Music -> MusicIcons.note; Part.Downloads -> Icons.download
     Part.Services -> Icons.key; Part.Appearance -> Icons.palette; Part.Network -> Icons.globe; Part.Advanced -> Icons.options; Part.Logs, Part.Licences -> Icons.paper
-    Part.Servers -> Icons.server; Part.Share -> Icons.link; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs, Part.HomeRows -> Icons.home; Part.TitlePage -> Icons.film; Part.Space -> Icons.lock; Part.Browser -> Icons.globe; Part.Models -> Icons.sparkle
+    Part.Servers -> Icons.server; Part.Share -> Icons.link; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs, Part.HomeRows -> Icons.home; Part.TitlePage -> Icons.film; Part.Space -> Icons.lock; Part.Browser -> Icons.globe; Part.Models -> Icons.sparkle; Part.Ambient -> Icons.rainbow; Part.Glass -> Icons.sparkle; Part.MpvFiles -> Icons.paper; Part.Features -> Icons.grid
 }
 internal val Part.hue get() = when (this) {
-    Part.Player, Part.Live -> Hue.red; Part.Sync, Part.Watching, Part.Network -> Hue.blue; Part.Trackers -> Hue.pink; Part.Downloads, Part.Backup -> Hue.green
-    Part.Services, Part.Novels -> Hue.amber; Part.Share, Part.Remote -> Hue.teal; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space -> Hue.violet; Part.Manga, Part.Browser, Part.Models -> Hue.teal
-    Part.Advanced, Part.Logs, Part.Licences, Part.Servers -> Hue.slate
+    Part.Player, Part.Live -> Hue.red; Part.Sync, Part.Watching, Part.Network -> Hue.blue; Part.Trackers, Part.Music -> Hue.pink; Part.Downloads, Part.Backup, Part.Features -> Hue.green
+    Part.Services, Part.Novels -> Hue.amber; Part.Share, Part.Remote -> Hue.teal; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space, Part.Ambient -> Hue.violet; Part.Glass -> Hue.blue; Part.Manga, Part.Browser, Part.Models -> Hue.teal
+    Part.Advanced, Part.Logs, Part.Licences, Part.Servers, Part.MpvFiles -> Hue.slate
 }
 /** What a page is for: the words under its line on the first page. */
 internal val Part.about: String? get() = when (this) {
     Part.Player -> tr("Playing, streams, sound, subtitles and skipping"); Part.Remote -> tr("Your phone controls Streamlah on a TV or computer, at home or away"); Part.Sync -> tr("Keep watching, lists, profiles and extensions on all your devices")
-    Part.Trackers -> tr("Trakt, Simkl, AniList and MyAnimeList"); Part.Watching -> tr("What is kept, and the look for new episodes")
+    Part.Trackers -> tr("Trakt, Simkl, AniList and MyAnimeList"); Part.Watching -> tr("What is kept, and the look for new episodes"); Part.Music -> tr("Its player's look, its sound and how songs play")
     Part.Downloads -> tr("Where they are kept, how large, and over what"); Part.Services -> tr("Subtitles, TMDB for Explore, and torrents")
     Part.Appearance -> tr("Colours, the home screen, and how much moves"); Part.Network -> tr("Secure DNS, a proxy and the GitHub mirror"); Part.Advanced -> tr("Logs, kept pictures and reset")
     Part.Logs -> tr("What the app has said lately, for finding faults"); Part.Licences -> tr("Free software under the GPL-3.0. It comes without any sources of its own")
     Part.Servers -> tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS"); Part.Backup -> tr("Your lists, profiles and settings in a file, for another device or after installing again")
     Part.Live -> tr("Playlists (.m3u), the live channels of add-ons, and the row on Home"); Part.Novels -> tr("Text, paper, and the voice that reads aloud")
-    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Share -> tr("One link with your extensions and settings, for a friend or another device"); Part.Space -> tr("A hidden place for NSFW, with a password"); Part.Browser -> tr("Its search engine, suggestions and tab"); Part.Models -> tr("A model translates here without a connection. Bigger ones translate better and slower"); Part.Tabs, Part.TitlePage, Part.HomeRows -> null
+    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Share -> tr("One link with your extensions and settings, for a friend or another device"); Part.Space -> tr("A hidden place for NSFW, with a password"); Part.Browser -> tr("Its search engine, suggestions and tab"); Part.Models -> tr("A model translates here without a connection. Bigger ones translate better and slower"); Part.MpvFiles -> tr("Your own mpv.conf, input.conf, Lua scripts and shaders"); Part.Features -> tr("Turn off the parts you don't use"); Part.Ambient, Part.Glass, Part.Tabs, Part.TitlePage, Part.HomeRows -> null
 }
 
 /** A picture in its colour on a tile of it, as on the first page of Settings. */
@@ -283,7 +285,7 @@ fun ValuePill(value: String, on: Boolean, modifier: Modifier = Modifier) {
 
 /** How a page's state stands, for [StatusCard]'s dot: on and well, waiting, wrong, or off. */
 internal enum class Health { Good, Waiting, Wrong, Off;
-    val color get() = when (this) { Good -> Color(0xFF5FE3B5); Waiting -> Color(0xFFFFB14A); Wrong -> Ink.chili; Off -> Ink.mute } }
+    val color get() = when (this) { Good -> Ink.good; Waiting -> Ink.warn; Wrong -> Ink.chili; Off -> Ink.mute } }
 
 /** The top of a page that has a state (Network, Trackers, Services): a dot in its colour, what it is, a word on it, and maybe a button. */
 @Composable
@@ -368,7 +370,8 @@ fun SeeksFound(nav: Nav, list: androidx.compose.foundation.lazy.LazyListState, n
             }
             if (!list.canScrollForward) {
                 if (!fromTop) { fromTop = true; list.scrollToItem(0); kotlinx.coroutines.delay(16); return@repeat }
-                if (next?.invoke() == true) return@LaunchedEffect; list.scrollToItem(0); nav.found = null; return@LaunchedEffect
+                // The next tab from its top: left as far down as this one was, a line near its top took the focus out of sight.
+                list.scrollToItem(0); if (next?.invoke() == true) return@LaunchedEffect; nav.found = null; return@LaunchedEffect
             }
             list.scrollBy(list.layoutInfo.viewportSize.height * .8f)
             kotlinx.coroutines.delay(16)

@@ -67,6 +67,7 @@ object MusicIcons {
     val repeatOne = Icons.huge("M16.3884 3L17.3913 3.97574C17.8393 4.41165 18.0633 4.62961 17.9844 4.81481C17.9056 5 17.5888 5 16.9552 5H9.19422C5.22096 5 2 8.13401 2 12C2 13.4872 2.47668 14.8662 3.2895 16", "M7.61156 21L6.60875 20.0243C6.16074 19.5883 5.93673 19.3704 6.01557 19.1852C6.09441 19 6.4112 19 7.04478 19H14.8058C18.779 19 22 15.866 22 12C22 10.5128 21.5233 9.13383 20.7105 8", "M13 15L13 9.31633C13 9.05613 12.7178 8.90761 12.52 9.06373L11 10.2636") // RepeatOne01
     val dots = Icons.huge("M11.9967 12.5V12M11.9967 6.5V6M11.9967 18.5V18M12.9967 12.5C12.9967 11.9477 12.549 11.5 11.9967 11.5C11.4444 11.5 10.9967 11.9477 10.9967 12.5C10.9967 13.0523 11.4444 13.5 11.9967 13.5C12.549 13.5 12.9967 13.0523 12.9967 12.5ZM12.9967 6.5C12.9967 5.94772 12.549 5.5 11.9967 5.5C11.4444 5.5 10.9967 5.94772 10.9967 6.5C10.9967 7.05228 11.4444 7.5 11.9967 7.5C12.549 7.5 12.9967 7.05228 12.9967 6.5ZM12.9967 18.5C12.9967 17.9477 12.549 17.5 11.9967 17.5C11.4444 17.5 10.9967 17.9477 10.9967 18.5C10.9967 19.0523 11.4444 19.5 11.9967 19.5C12.549 19.5 12.9967 19.0523 12.9967 18.5Z") // MoreVertical
     val queue = Icons.huge("M2 3L20 3", "M2 10L15 10", "M2 17L9 17", "M18.25 19C18.25 20.6569 16.8509 22 15.125 22C13.3991 22 12 20.6569 12 19C12 17.3431 13.3991 16 15.125 16C16.8509 16 18.25 17.3431 18.25 19ZM18.25 19V10C18.6667 10.6 19 13.12 22 13.6") // Playlist03
+    val chart = Icons.huge("M5 20V13", "M12 20V4", "M19 20V9")
     val undo = Icons.huge("M8 4L3.5 8.5L8 13", "M4 8.5H14.5A5.75 5.75 0 0 1 14.5 20H9")
     /** All of a page put in a playlist: the queue's lines, with a plus. */
     val queuePlus = Icons.huge("M2 3L20 3", "M2 10L15 10", "M2 17L9 17", "M17 13V21M13 17H21")
@@ -76,6 +77,8 @@ object MusicIcons {
     val offline = Icons.huge("M12 4.5V19M12 19L5.5 12.5M12 19L18.5 12.5")
     val disc = Icons.huge("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0z", "M9.5 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0z")
     val home = Icons.huge("M3 10.5L12 3L21 10.5V19.5C21 20.3 20.3 21 19.5 21H4.5C3.7 21 3 20.3 3 19.5Z", "M9.5 21V14.5H14.5V21")
+    /** A large T and a small one: how large letters are. */
+    val size = Icons.huge("M3 7V5H15V7", "M9 5V19", "M7 19H11", "M14 13V11.5H21V13", "M17.5 11.5V19", "M16 19H19")
     val words = Icons.huge("M3 3H21", "M3 9H11", "M3 15H21", "M3 21H11") // TextAlignLeft
     val note = Icons.huge("M3 18.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0z", "M15 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z", "M10 18.5L10 7C10 6.07655 10 5.61483 10.2635 5.32794C10.5269 5.04106 11.0175 4.9992 11.9986 4.91549C16.022 4.57222 18.909 3.26005 20.3553 2.40978C20.6508 2.236 20.7986 2.14912 20.8993 2.20672C21 2.26432 21 2.4315 21 2.76587V16", "M10 10C15.8667 10 19.7778 7.66667 21 7") // MusicNote03
     val person = Icons.huge("M20 21.0001C19.713 17.269 16.7289 14.3151 12.995 14.0662L12 13.9999C11.6446 14.0096 11.3134 14.0225 11.0008 14.0378C7.3 14.2192 4.28417 17.3057 4 21.0001", "M8 6.99988a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z") // User
@@ -103,7 +106,7 @@ fun rememberCoverColour(art: String?): State<Color> {
     var found by remember { mutableStateOf<Color?>(null) }
     LaunchedEffect(art) {
         if (art == null) { found = null; return@LaunchedEffect }
-        val image = (coil3.SingletonImageLoader.get(context).execute(coil3.request.ImageRequest.Builder(context).data(art).size(24, 24).software().memoryCacheKey("colour:$art").build()) as? coil3.request.SuccessResult)?.image ?: return@LaunchedEffect
+        val image = (coil3.SingletonImageLoader.get(context).execute(coil3.request.ImageRequest.Builder(context).poster(Title("", art, "music", art)).size(24, 24).software().memoryCacheKey("colour:$art").build()) as? coil3.request.SuccessResult)?.image ?: return@LaunchedEffect
         found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { coverColour(image.asSoftwareBitmap()) }
     }
     val dark = !Ink.light
@@ -146,20 +149,20 @@ fun Modifier.coverLight(name: String, art: String?, deep: Float = .62f): Modifie
 
 /** A round button that plays: the one thing on a page in the accent. */
 @Composable
-private fun PlayDisc(size: Dp = 56.dp, enabled: Boolean = true, playing: Boolean = false, onClick: () -> Unit) =
+internal fun PlayDisc(size: Dp = 56.dp, enabled: Boolean = true, playing: Boolean = false, onClick: () -> Unit) =
     Box(Modifier.pressable(size / 2) { if (enabled) onClick() }.size(size).background(if (enabled) Ink.pandan else Ink.line, CircleShape), Alignment.Center) {
         Icon(if (playing) Icons.pause else Icons.play, size * .42f, Ink.on)
     }
 
 /** A sign that does something, with nothing behind it. */
 @Composable
-internal fun Tap(icon: ImageVector, on: Boolean = false, size: Dp = 22.dp, tint: Color? = null, said: String? = null, /** What of it is pressed: smaller where only a mouse is. */ box: Dp = 44.dp, onClick: () -> Unit) =
-    Box(Modifier.pressable(box / 2, onClick = onClick).size(box).then(if (said != null) Modifier.semantics { contentDescription = said } else Modifier), Alignment.Center) { Icon(icon, size, tint ?: if (on) Ink.pandan else Ink.ivory) }
+internal fun Tap(icon: ImageVector, on: Boolean = false, size: Dp = 22.dp, tint: Color? = null, said: String? = null, /** What of it is pressed: smaller where only a mouse is. */ box: Dp = 44.dp, modifier: Modifier = Modifier, onClick: () -> Unit) =
+    Box(modifier.pressable(box / 2, onClick = onClick).size(box).then(if (said != null) Modifier.semantics { contentDescription = said } else Modifier), Alignment.Center) { Icon(icon, size, tint ?: if (on) nowLit else nowInk) }
 
 internal fun length(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "${s / 3600}:${(s / 60 % 60).toString().padStart(2, '0')}:${(s % 60).toString().padStart(2, '0')}" else "${s / 60}:${(s % 60).toString().padStart(2, '0')}" }
 
 /** What can be done with a song: play next, queue, like, a playlist, its artist and album. */
-fun songSheet(store: Store, nav: Nav, s: Song, inList: Pair<String, Int>? = null, recent: Boolean = false, /** From the player of a phone, whose own buttons are few: the sleep timer and Find lyrics are here ([find]). */ find: (() -> Unit)? = null, /** The sleep timer: from a player whose own buttons don't have it. */ sleep: Boolean = find != null) {
+fun songSheet(store: Store, nav: Nav, s: Song, inList: Pair<String, Int>? = null, recent: Boolean = false, /** From the player of a phone, whose own buttons are few: the sleep timer and Find lyrics are here ([find]). */ find: (() -> Unit)? = null, /** What is under the song's lines, how large they are and when they come, once it has some. */ options: (() -> Unit)? = null, /** The sleep timer: from a player whose own buttons don't have it. */ sleep: Boolean = find != null, /** The whole player: how it looks is chosen from it. */ look: (() -> Unit)? = null, /** Found at several sources: how many, and what shows them. */ places: Pair<Int, () -> Unit>? = null) {
     val m = store.music
     // From the whole screen of what plays: it gives way to the page gone to.
     fun go(to: Screen) { m.player.open = false; nav.push(to) }
@@ -168,9 +171,12 @@ fun songSheet(store: Store, nav: Nav, s: Song, inList: Pair<String, Int>? = null
         Doing(tr("Add to queue"), MusicIcons.queue) { m.player.add(listOf(s)); store.notice = tr("Added to the queue") },
         Doing(if (m.saved.likes(s)) tr("Remove from Liked songs") else tr("Add to Liked songs"), if (m.saved.likes(s)) MusicIcons.heart else MusicIcons.heartLine, 2) { m.like(s) },
         Doing(tr("Add to a playlist"), Icons.plus, 2) { addToSheet(store, nav, listOf(s)) },
-        if (!s.live) Doing(tr("Start radio"), MusicIcons.radio, 1, tr("Songs like this one follow it")) { m.radio.start(s) } else null,
+        places?.let { (n, show) -> Doing(tr("Play from"), MusicIcons.note, 1, value = counted(n, "source"), run = show) },
+        if (find != null) Doing(if (m.together.active) tr("Listening together") else tr("Listen together"), Icons.people, 1) { nav.together = true } else null,
+        if (!s.live && !m.together.active) Doing(tr("Start radio"), MusicIcons.radio, 1, tr("Songs like this one follow it")) { m.radio.start(s) } else null,
         if (sleep) Doing(tr("Sleep timer"), BookIcons.moon, 1, value = m.player.let { p -> p.sleepAt?.let { at -> tr("{1} min", ((at - store.platform.now() + 59_999) / 60_000).coerceAtLeast(1)) } ?: tr("End of the song").takeIf { p.holdAfter } }) { sleepSheet(store, nav) } else null,
-        if (find != null && !s.live) Doing(tr("Find lyrics"), Icons.search, 1, run = find) else null,
+        if (find != null && !s.live) m.lyrics.now(s).let { w -> if (w != null && options != null) Doing(tr("Lyrics options"), MusicIcons.words, 1, value = tongueOf(w)?.let { tr(it) }, run = options) else Doing(if (w != null) tr("Change lyrics") else tr("Find lyrics"), Icons.search, 1, value = w?.let(::tongueOf)?.let { tr(it) }, run = find) } else null,
+        if (look != null && !s.live) Doing(tr("Player's look"), Icons.palette, 1, value = m.tones.own?.name ?: m.tones.style.scene.label, run = look) else null,
         if (s.keepable && store.downloads.song(s) == null) Doing(tr("Download"), Icons.download, 2) { m.downloadAll(listOf(s)) } else null,
         if (!store.ownSongs.isHere(s)) Doing(tr("Get it on this device"), Icons.download, 2) { store.ownSongs.getAll(listOf(s)) } else null,
         if (store.ownSongs.isFound(s)) Doing(tr("Remove from Streamlah"), Icons.bin, danger = true) {
@@ -178,8 +184,8 @@ fun songSheet(store: Store, nav: Nav, s: Song, inList: Pair<String, Int>? = null
         } else null,
         // A website's song: its page, to download it there again where its link no longer works.
         s.page?.let { page -> Doing(tr("Open its page"), Icons.globe, 3) { go(Screen.Site(page)) } },
-        inList?.let { (id, i) -> Doing(tr("Arrange"), MusicIcons.sort, 2) { m.arranging = id to i } },
-        inList?.let { (id, i) -> Doing(tr("Remove from this playlist"), Icons.bin, danger = true) { m.removeFrom(id, i) } },
+        inList?.takeIf { m.shared.mayArrange(it.first) }?.let { (id, i) -> Doing(tr("Arrange"), MusicIcons.sort, 2) { m.arranging = id to i } },
+        inList?.takeIf { m.shared.mayRemove(it.first, s) }?.let { (id, i) -> Doing(tr("Remove from this playlist"), Icons.bin, danger = true) { m.removeFrom(id, i) } },
         if (recent) Doing(tr("Remove from Played lately"), Icons.close, danger = true) { m.forgetRecent(setOf(s.key)) } else null,
         if (store.detailsOf(s)) Doing(tr("Edit details"), Icons.edit, 3, tr("Its name, artist, album and cover")) { go(Screen.EditSong(s)) } else null,
         if (m.artistOf(s) != null || s.artistId != null) Doing(tr("Go to the artist"), MusicIcons.person, 3) { m.openArtist(nav, s) } else null,
@@ -203,15 +209,18 @@ fun addToSheet(store: Store, nav: Nav, songs: List<Song>, name: String? = null, 
 }
 
 /** A song as a line of a list: its picture or number, name, artist, length, and what can be done with it. */
+/** How often an artist's song was [plays]ed, where that is known; [column]: the others say it, so its place is kept in a table; [words]: as "412M plays" there, no heading over it saying so. */
+@Immutable internal data class PlayedLine(val plays: Long?, val column: Boolean, val words: Boolean = false)
+
 @Composable
-fun SongLine(s: Song, number: Int?, modifier: Modifier = Modifier, onMore: () -> Unit, /** Its place in a list shown as a table (wide): the number before its picture, its album in a column. */ index: Int? = null, /** Where it is from is said beside its artist: this device, or its source. */ where: Boolean = false, /** In columns with a computer's mouse: put it in a playlist. */ onAdd: (() -> Unit)? = null, onClick: () -> Unit) {
+internal fun SongLine(s: Song, number: Int?, modifier: Modifier = Modifier, onMore: () -> Unit, /** Its place in a list shown as a table (wide): the number before its picture, its album in a column. */ index: Int? = null, /** Where it is from is said beside its artist: this device, or its source. */ where: Boolean = false, /** In columns with a computer's mouse: put it in a playlist. */ onAdd: (() -> Unit)? = null, /** It plays, from another source than this line's. */ lit: Boolean = false, /** Before its length. */ end: (@Composable () -> Unit)? = null, /** One of an artist's own, by how much it is played. */ ranked: PlayedLine? = null, /** Held; else as the dots. */ onHold: () -> Unit = onMore, onClick: () -> Unit) {
     val type = LocalType.current; val store = LocalStore.current
-    val now = store.music.player.now?.key == s.key
+    val now = lit || store.music.player.now?.key == s.key
     // Its download's state alone: how far others have come doesn't draw this line again.
     val down by remember(s.key) { derivedStateOf { store.downloads.song(s)?.let { it.state to it.why } } }
     val columns = LocalWide.current && (index != null || number != null) && !store.platform.isTv
     val over = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }; val hovered by over.collectIsHoveredAsState()
-    Row(modifier.fillMaxWidth().then(if (columns) Modifier.hoverable(over) else Modifier).pressable(8.dp, onLong = onMore, onClick = onClick).padding(vertical = 5.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().then(if (columns) Modifier.hoverable(over) else Modifier).pressable(8.dp, onLong = onHold, onClick = onClick).padding(vertical = 5.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
         (number ?: index)?.let { n -> Box(Modifier.width(24.dp), Alignment.Center) { if (now) Icon(MusicIcons.note, 15.dp, Ink.pandan) else Txt("$n", type.small.copy(textAlign = TextAlign.Center, color = Ink.mute.copy(alpha = .8f))) } }
         if (number == null) Art(s.title, s.art, if (index != null) 42.dp else 46.dp, round = s.live, radius = 4.dp)
         Column(Modifier.weight(1f)) {
@@ -221,7 +230,8 @@ fun SongLine(s: Song, number: Int?, modifier: Modifier = Modifier, onMore: () ->
                 if (down?.first == Saved2.Done || store.ownSongs.holds(s)) OfflineMark(13.dp)
                 // On another device of the person's: played, it comes from there; how far it is.
                 if (!store.ownSongs.isHere(s)) store.nearby.fetching[s.id]?.let { Txt("${(it * 100).toInt()}%", type.small.copy(color = Ink.pandan)) } ?: Icon(Icons.elsewhere, 12.dp, Ink.mute)
-                Txt(listOfNotNull(s.artist, if (where) placeOf(store, s) else s.album.takeIf { number == null && index == null }).joinToString(" · ").ifEmpty { if (s.live) tr("Live") else "" }, type.small)
+                if (ranked != null && !columns) Txt(listOfNotNull(ranked.plays?.let(::playsSaid), s.album).joinToString(" · ").ifEmpty { s.artist ?: "" }, type.small)
+                else Txt(listOfNotNull(s.artist, if (where) placeOf(store, s) else s.album.takeIf { number == null && index == null }).joinToString(" · ").ifEmpty { if (s.live) tr("Live") else "" }, type.small)
             }
             // One kept from the Browser (here or on another device), coming here, or whose link no longer gives it.
             down?.takeIf { fromBrowser(s) && it.first != Saved2.Done }?.let { (state, why) ->
@@ -229,14 +239,16 @@ fun SongLine(s: Song, number: Int?, modifier: Modifier = Modifier, onMore: () ->
                 Txt(if (failed) why ?: tr("It stopped") else tr("Downloading here"), type.small.copy(color = if (failed) Ink.chili else Ink.pandan), maxLines = 2)
             }
         }
-        if (index != null) Txt(s.album ?: "", type.small.copy(color = Ink.mute), Modifier.weight(.6f))
+        if (index != null && (ranked == null || columns)) Txt(s.album ?: "", type.small.copy(color = Ink.mute), Modifier.weight(.6f))
         // Under the mouse: like it, or put it in a playlist. Their place is kept, so nothing moves.
         if (columns && store.platform.hasWindow) Row(Modifier.width(72.dp)) { if (hovered) {
             val liked = store.music.saved.likes(s)
             Tap(if (liked) MusicIcons.heart else MusicIcons.heartLine, liked, 18.dp, said = if (liked) tr("Remove from Liked songs") else tr("Add to Liked songs")) { store.music.like(s) }
             onAdd?.let { Tap(Icons.plus, size = 18.dp, said = tr("Add to a playlist"), onClick = it) }
         } }
-        if (columns || s.ms > 0) Txt(if (s.ms > 0) length(s.ms) else "", type.small.copy(color = Ink.mute.copy(alpha = .8f), textAlign = TextAlign.End), if (columns) Modifier.width(56.dp) else Modifier)
+        end?.invoke()
+        if (columns && ranked?.column == true) Txt(ranked.plays?.let { if (ranked.words) playsSaid(it) else shortCount(it) } ?: "", type.small.copy(color = Ink.mute, textAlign = TextAlign.End), Modifier.width(if (ranked.words) 130.dp else PLAYS_WIDTH), maxLines = 1)
+        if (columns || s.ms > 0 && (ranked == null || LocalWide.current)) Txt(if (s.ms > 0) length(s.ms) else "", type.small.copy(color = Ink.mute.copy(alpha = .8f), textAlign = TextAlign.End), if (columns) Modifier.width(56.dp) else Modifier)
         Box(Modifier.pressable(18.dp, onClick = onMore).size(36.dp), Alignment.Center) { Icon(MusicIcons.dots, 18.dp, Ink.mute) }
     }
 }
@@ -293,7 +305,7 @@ private fun QuickPicks(songs: List<Song>, edge: Dp, below: Dp = 26.dp) {
 
 /** A row of Music's home. */
 @Composable
-fun MusicRow(shelf: MusicShelf, edge: Dp, nav: Nav) {
+fun MusicRow(shelf: MusicShelf, edge: Dp, nav: Nav, /** What each is, under its name where nothing else is said of it. */ kinds: Boolean = true) {
     val store = LocalStore.current; val type = LocalType.current
     val w = if (LocalWide.current) 168.dp else 136.dp
     // Artists and stations in circles a little smaller than albums, as faces are.
@@ -306,7 +318,7 @@ fun MusicRow(shelf: MusicShelf, edge: Dp, nav: Nav) {
             }
             itemsIndexed(shelf.items, key = { i, it -> "c$i" + it.key }) { i, it ->
                 if (it.kind == MusicKind.Genre || it.kind == MusicKind.Stations && it.art == null) GenreTile(it.name, i) { nav.push(Screen.MusicOf(it)) }
-                else MusicCard(it.name, it.sub ?: it.kind.label, it.art, if (it.kind == MusicKind.Artist) roundW else w, it.kind == MusicKind.Artist) { nav.push(Screen.MusicOf(it)) }
+                else MusicCard(it.name, it.sub ?: it.kind.label.takeIf { kinds }, it.art, if (it.kind == MusicKind.Artist) roundW else w, it.kind == MusicKind.Artist) { nav.push(Screen.MusicOf(it)) }
             }
         }
     }
@@ -326,12 +338,13 @@ fun MusicScreen(nav: Nav) {
     LaunchedEffect(Unit) { store.ownSongs.seen() }
     LaunchedEffect(Unit) { m.yours.keep() }
     // Read here, not in the lists: what comes while one is laid out would change it under way.
-    val answers = m.search.answers; val all = m.yours.all
+    val answers = m.search.answers; val once = m.search.once; val all = m.yours.all
     // A television has its pages one after another, not beside a bar.
     val rail = hasRail(); val tv = store.platform.isTv
     val list = rememberLazyListState()
     // On a wide screen, a list the side bar opened: shown beside it, until it is gone (a playlist deleted elsewhere).
     val pane = m.pane?.takeIf { rail }?.let { id -> ownList(id)?.let { id to it } }
+    val new = pane?.let { rememberNew(it.first) }.orEmpty()
     LaunchedEffect(m.pane, m.shown) { if (list.firstVisibleItemIndex > 0) list.scrollToItem(0) }
     val search: @Composable (Dp) -> Unit = { edge ->
         Field(m.query, tr("Songs, artists, albums, radio"), Modifier.padding(horizontal = edge).fillMaxWidth(), icon = Icons.search, onClear = { m.query.edit { replace(0, length, "") }; m.clearSearch() }) { scope.launch { m.search() } }
@@ -340,9 +353,9 @@ fun MusicScreen(nav: Nav) {
     val tab = tabOf(m.pane).takeIf { rail }; val find = remember(tab) { androidx.compose.foundation.text.input.TextFieldState() }
     val yours = if (tab != null) rememberYours(tab, find.text.toString()) else null
     val body: LazyListScope.(Across) -> Unit = { fit ->
-        if (answers != null) answered(m.search, answers, edge, nav, store, two = wide)
+        if (answers != null) { if (store.prefs.orders.rowsSearch || m.search.only != null) answered(m.search, answers, edge, nav, store, two = wide) else foundOnce(m.search, answers, once, edge, nav, store, two = wide) }
         else if (tab != null) yoursPane(tab, yours, find, edge, fit, nav, store)
-        else if (pane != null) ownListPage(pane.first, pane.second, edge, nav, store, inPane = true, first = paneFirst)
+        else if (pane != null) ownListPage(pane.first, pane.second, edge, nav, store, inPane = true, first = paneFirst, new = new)
         else if (m.shown == MusicStore.LIBRARY) yoursFront(all, edge, nav, store, wide, rail)
         else {
             val recent = m.saved.recent
@@ -370,6 +383,7 @@ fun MusicScreen(nav: Nav) {
             BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().then(if (pane != null) Modifier.coverLight(pane.second.name, pane.second.art, .5f) else Modifier)) {
                 val fit = tilesIn(maxWidth, edge); val moving = m.arranging
                 if (pane != null && moving?.first == pane.first && answers == null) ArrangeSongs(pane.first, pane.second.name, pane.second.songs, moving.second, edge, inPane = true) { m.arranging = null }
+                else if (m.pane == STATS_PANE && answers == null && statsHere(store)) StatsPage(nav, pane = true)
                 else LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
                     if (tab == null || answers != null) item { Box(Modifier.clearOfTop().padding(top = 22.dp, bottom = 6.dp)) { search(edge) } } else item { Spacer(Modifier.clearOfTop()) }
                     body(fit)
@@ -384,8 +398,8 @@ fun MusicScreen(nav: Nav) {
             Row(Modifier.fillMaxWidth().clearOfTop().padding(start = edge, end = edge, top = 28.dp, bottom = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Txt(tr("Music"), type.hero.copy(fontSize = 34.sp, lineHeight = 38.sp), if (tv) Modifier else Modifier.weight(1f), maxLines = 1)
                 // A television's search and sources in one line with its name, all a press apart.
-                if (tv) { Box(Modifier.weight(1f)) { search(0.dp) }; SourceButton(sources, nav, Modifier.widthIn(max = 260.dp)); if (m.player.now != null) Tap(MusicIcons.note, on = true) { m.player.open = true } }
-                else SourceButton(sources, nav, Modifier.widthIn(max = 230.dp))
+                if (tv) { Box(Modifier.weight(1f)) { search(0.dp) }; SourceButton(sources, nav, Modifier.widthIn(max = 260.dp)); if (statsHere(store)) Button(tr("Statistics"), MusicIcons.chart) { openStats(nav, store) }; if (m.player.now != null) Tap(MusicIcons.note, on = true) { m.player.open = true } }
+                else { if (statsHere(store)) Tap(MusicIcons.chart, said = tr("Statistics"), tint = Ink.ivory) { openStats(nav, store) }; SourceButton(sources, nav, Modifier.widthIn(max = 230.dp)) }
             }
         }
         // Streamlah TV: the category, as at Home's top; the way back to films from here too.
@@ -403,7 +417,7 @@ internal fun LazyListScope.heading(text: String, edge: Dp) = item(key = "h:$text
 /** A heading with something to do at its end ("See all"). */
 @Composable
 internal fun HeadingWith(text: String, edge: Dp, more: String, onMore: () -> Unit) =
-    Row(Modifier.fillMaxWidth().padding(start = edge, end = edge - 8.dp, top = 24.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = edge, end = (edge - 8.dp).coerceAtLeast(0.dp), top = 24.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Txt(text, LocalType.current.row.copy(fontSize = 19.sp), Modifier.weight(1f))
         Txt(more, LocalType.current.small.copy(color = Ink.mute), Modifier.pressable(10.dp, onClick = onMore).padding(horizontal = 8.dp, vertical = 6.dp))
     }
@@ -485,7 +499,7 @@ internal fun LazyListScope.playlistTiles(key: String, edge: Dp, fit: Across, nav
             0 -> Tile(tr("Liked songs"), counted(m.saved.liked.size, "track"), w, cover = { ListCover(LIKED, it) }) { if (wide) m.pane = LIKED else nav.push(Screen.OwnMusic(LIKED)) }
             lists.size + kept.size + 1 -> Tile(tr("New playlist"), null, w, cover = { ListCover(null, it) }) { nav.naming = Naming(playlist = true) }
             in lists.size + 1..lists.size + kept.size -> kept[i - lists.size - 1].let { a -> Tile(a.name, listOfNotNull(a.kind.label, a.sub).joinToString(" · "), w, cover = { Art(a.name, a.art, it, radius = 12.dp) }) { nav.push(Screen.MusicOf(a)) } }
-            else -> lists[i - 1].let { l -> Tile(l.name, counted(l.songs.size, "track"), w, cover = { Box { Covers(l.name, l.songs, it); if (l.id in pinned) PinMark(Modifier.align(Alignment.TopEnd)) } }) { if (wide) m.pane = l.id else nav.push(Screen.OwnMusic(l.id)) } }
+            else -> lists[i - 1].let { l -> Tile(l.name, listSaid(store, l), w, cover = { Box { Covers(l.name, l.songs, it); if (l.id in pinned) PinMark(Modifier.align(Alignment.TopEnd)); m.shared.of(l.id)?.let { x -> SharedFaces(x, 24.dp, Modifier.align(Alignment.BottomStart).padding(8.dp)) } } }) { if (wide) m.pane = l.id else nav.push(Screen.OwnMusic(l.id)) } }
         }
     }
 }
@@ -519,6 +533,7 @@ private fun MusicRail(sources: List<MusicSource>, nav: Nav, modifier: Modifier) 
     LazyColumn(modifier.background(Color.Black.copy(alpha = if (Ink.light) .04f else .22f)).scrollBar(list), list, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 22.dp, bottom = 120.dp)) {
         item(key = "top") { Row(Modifier.clearOfTop().padding(start = 10.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Txt(tr("Music"), type.hero.copy(fontSize = 28.sp, lineHeight = 32.sp), Modifier.weight(1f))
+            Tap(Icons.people, on = m.together.active, said = tr("Listen together")) { nav.together = true }
             if (m.player.now != null) Tap(MusicIcons.note, on = true) { m.player.open = true }
         } }
         item(key = "yours") { RailLine(tr("Your music"), own == null && m.shown == MusicStore.LIBRARY, icon = MusicIcons.home) { open(null, MusicStore.LIBRARY) } }
@@ -528,8 +543,9 @@ private fun MusicRail(sources: List<MusicSource>, nav: Nav, modifier: Modifier) 
         items(store.ownSongs.elsewhere, key = { "of " + it.device }) { x -> RailLine(tr("On {1}", store.nearby.nameOf(x.device)), own == OF_DEVICE + x.device, count = x.songs.size, icon = Icons.phone) { open(OF_DEVICE + x.device) } }
         if (saved.recent.isNotEmpty()) item(key = MUSIC_RECENT) { RailLine(tr("Played lately"), own == MUSIC_RECENT, icon = Icons.clock) { open(MUSIC_RECENT) } }
         item(key = LIKED) { RailLine(tr("Liked songs"), own == LIKED, count = saved.liked.size, cover = { ListCover(LIKED, 28.dp, 6.dp) }) { open(LIKED) } }
+        if (statsHere(store)) item(key = STATS_PANE) { RailLine(tr("Statistics"), own == STATS_PANE, icon = MusicIcons.chart) { open(STATS_PANE) } }
         item(key = "h lists") { RailHead(tr("Playlists")) { Box(Modifier.pressable(14.dp) { nav.naming = Naming(playlist = true) }.size(28.dp).semantics { contentDescription = tr("New playlist") }, Alignment.Center) { Icon(Icons.plus, 16.dp, Ink.pandan) } } }
-        itemsIndexed(saved.listsShown, key = { i, l -> "l$i " + l.id }) { _, l -> RailLine(l.name, own == l.id, count = l.songs.size, cover = { if (store.light) Art(l.name, l.songs.firstOrNull { it.art != null }?.art, 28.dp, radius = 6.dp) else Covers(l.name, l.songs, 28.dp, 6.dp) }) { open(l.id) } }
+        itemsIndexed(saved.listsShown, key = { i, l -> "l$i " + l.id }) { _, l -> RailLine(l.name, own == l.id, count = l.songs.size, faces = m.shared.of(l.id), new = m.shared.fresh(l.id).size, cover = { if (store.light) Art(l.name, l.songs.firstOrNull { it.art != null }?.art, 28.dp, radius = 6.dp) else Covers(l.name, l.songs, 28.dp, 6.dp) }) { open(l.id) } }
         itemsIndexed(saved.kept, key = { i, a -> "k$i " + a.key }) { _, a -> RailLine(a.name, false, cover = { Art(a.name, a.art, 28.dp, radius = 6.dp) }) { nav.push(Screen.MusicOf(a)) } }
         // With all of them hidden too: the way to have one back.
         if (sources.isNotEmpty() || saved.sources.hidden.isNotEmpty()) {
@@ -548,13 +564,15 @@ private fun RailHead(text: String, end: @Composable () -> Unit = {}) =
 
 /** A line of the side bar: its sign or picture, its name, how many it holds; lit in the accent when it is what is shown. */
 @Composable
-private fun RailLine(name: String, on: Boolean, count: Int? = null, icon: ImageVector? = null, cover: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+private fun RailLine(name: String, on: Boolean, count: Int? = null, icon: ImageVector? = null, /** Shared: who is in it. */ faces: SharedList? = null, /** Songs others put in since it was last looked at, in place of how many it holds. */ new: Int = 0, cover: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val type = LocalType.current
     Row(Modifier.fillMaxWidth().pressable(9.dp, onClick = onClick).background(if (on) Ink.pandan.copy(alpha = .14f) else Color.Transparent, RoundedCornerShape(9.dp)).padding(horizontal = 10.dp, vertical = 7.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Box(Modifier.size(28.dp), Alignment.Center) { if (cover != null) cover() else if (icon != null) Icon(icon, 17.dp, if (on) Ink.pandan else Ink.mute) }
         Txt(name, type.label.copy(fontSize = 14.sp, color = if (on) Ink.pandan else Ink.ivory), Modifier.weight(1f))
-        if (count != null && count > 0) Txt("$count", type.small.copy(color = Ink.mute, fontSize = 11.sp))
+        faces?.let { SharedFaces(it, 18.dp, most = 2) }
+        if (new > 0) Txt(tr("{1} new", new), type.small.copy(color = Ink.pandan, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+        else if (count != null && count > 0) Txt("$count", type.small.copy(color = Ink.mute, fontSize = 11.sp))
     }
 }
 
@@ -607,19 +625,21 @@ fun MusicPageScreen(screen: Screen.MusicOf, nav: Nav) {
     val bar = remember(list, shown.name) { NameBar(shown.name, list) }
     val on = m.saved.follows(shown.copy(kind = kind))
     val save = { m.follow(shown.copy(kind = kind, id = item.id)); if (!artist && !on) store.notice = tr("Saved to Your music") }
-    val play = { m.player.play(songs, 0, from = shown) }
+    LaunchedEffect(page != null, page?.tracks?.isNotEmpty()) { if (artist && page != null) m.artists.look(screen) }
+    val more = screen.more.takeIf { artist }; val queue = remember(songs, more) { artistQueue(songs, more) }
+    val play = { m.player.play(queue, 0, from = shown) }
     val offline by remember(songs) { derivedStateOf { songs.count(store::playsOffline) } }
     val getting = downloadDo(songs, nav)
     val head = @Composable {
         val sub = remember(page, Lang.code) { listOfNotNull(shown.sub, page?.year?.toString(), counted(songs.size, "song").takeIf { page != null && !artist && kind != MusicKind.Stations }, lasting(songs).takeIf { !artist && !tile }).joinToString(" · ") }
         MusicHead(HeadSaid(kind.label, shown.name, sub, page?.about, if (artist) 0 else offline, songs.size, page?.banner?.takeIf { !artist } ?: shown.art, fills = !tile), edge, play,
-            if (kind != MusicKind.Stations && songs.size > 1) ({ m.player.play(songs, 0, shuffle = true, from = shown) }) else null,
+            if (kind != MusicKind.Stations && queue.size > 1) ({ m.player.play(queue, 0, shuffle = true, from = shown) }) else null,
             listOfNotNull(
                 if (artist) HeadDo(if (on) tr("Following") else tr("Follow"), if (on) Icons.check else Icons.plus, on, save) else if (!tile) HeadDo(if (on) tr("Saved") else tr("Save"), if (on) MusicIcons.heart else MusicIcons.heartLine, on, save) else null,
                 if (!artist && kind != MusicKind.Stations && songs.isNotEmpty()) HeadDo(tr("Add to a playlist"), Icons.plus) { addToSheet(store, nav, songs, shown.name, shown.art ?: page?.banner) } else null,
                 getting,
                 if (songs.isNotEmpty() && kind != MusicKind.Stations) HeadDo(tr("Add to queue"), MusicIcons.queue) { m.player.add(songs); store.notice = tr("Added to the queue") } else null,
-                // All of the artist's songs here, those behind Show all too; Follow has the plus.
+                // The popular ones its source sends, those not among the five shown too; Follow has the plus.
                 if (artist && songs.size > 1) HeadDo(tr("Add all to a playlist"), MusicIcons.queuePlus) { addToSheet(store, nav, songs, shown.name, shown.art ?: page?.banner, tr("{1} popular songs", songs.size)) } else null,
             ), first, bar, side = tv, canPlay = songs.isNotEmpty()) { size ->
             if (tile) Box(Modifier.size(size).background(tileColours[(item.name.hashCode() and 0x7fffffff) % tileColours.size], RoundedCornerShape(14.dp)), Alignment.Center) { Icon(if (kind == MusicKind.Stations) MusicIcons.radio else MusicIcons.note, size * .3f, Color.White.copy(alpha = .8f)) }
@@ -633,10 +653,11 @@ fun MusicPageScreen(screen: Screen.MusicOf, nav: Nav) {
         if (artist && songs.isNotEmpty()) heading(tr("Popular"), edge)
         val numbered = kind == MusicKind.Album
         if (wide && !tv && !artist && kind != MusicKind.Stations && songs.isNotEmpty()) item(key = "columns") { SongColumns(edge, album = !numbered) }
-        itemsIndexed(if (artist && !screen.all) songs.take(5) else songs, key = { i, s -> "s$i" + s.key }, contentType = { _, _ -> "song" }) { i, s -> SongLine(s, if (numbered) i + 1 else null, Modifier.padding(horizontal = edge), { songSheet(store, nav, s) }, index = if (wide && !tv && !numbered && !artist && kind != MusicKind.Stations) i + 1 else null, onAdd = { addToSheet(store, nav, listOf(s)) }) { m.player.play(songs, i, from = shown) } }
-        if (artist && songs.size > 5) item { Txt(if (screen.all) tr("Show less") else tr("Show all"), type.label.copy(color = Ink.mute), Modifier.padding(horizontal = edge, vertical = 10.dp).pressable(10.dp) { screen.all = !screen.all }.padding(8.dp)) }
+        itemsIndexed(if (artist) songs.take(5) else songs, key = { i, s -> "s$i" + s.key }, contentType = { _, _ -> "song" }) { i, s -> SongLine(s, if (numbered) i + 1 else null, Modifier.padding(horizontal = edge), { songSheet(store, nav, s) }, index = if (artist || wide && !tv && !numbered && kind != MusicKind.Stations) i + 1 else null, ranked = if (artist) PlayedLine(more?.plays?.get(s.key), more?.plays?.isNotEmpty() == true, words = true) else null, onAdd = { addToSheet(store, nav, listOf(s)) }) { m.player.play(songs, i, from = shown) } }
+        if (artist && queue.size > 5) item(key = "all songs") { Box(Modifier.fillMaxWidth().padding(horizontal = edge, vertical = 12.dp), if (wide) Alignment.CenterStart else Alignment.Center) { HeadPill(MusicIcons.queue, tr("See all songs")) { nav.push(Screen.ArtistSongs(screen)) } } }
         if (page != null && page.albums.isNotEmpty()) item { Box(Modifier.padding(top = 16.dp)) { MusicRow(MusicShelf(tr("Albums"), items = page.albums), edge, nav) } }
         if (page != null && page.playlists.isNotEmpty()) item { MusicRow(MusicShelf(tr("Playlists"), items = page.playlists), edge, nav) }
+        if (more != null && more.alike.isNotEmpty()) item(key = "alike") { Box(if (page?.albums.isNullOrEmpty() && page?.playlists.isNullOrEmpty()) Modifier.padding(top = 16.dp) else Modifier) { MusicRow(MusicShelf(tr("Fans also like"), items = more.alike), edge, nav, kinds = false) } }
     }
     LaunchedEffect(songs.isNotEmpty()) { if (tv && songs.isNotEmpty() && !screen.begun) { screen.begun = true; first.take() } }
     Box(Modifier.fillMaxSize().coverLight(shown.name, shown.art ?: page?.banner, .5f)) { MusicPageBody(nav, list, bar, first, play.takeIf { songs.isNotEmpty() }, head, rest = rest) }
@@ -663,38 +684,40 @@ fun OwnMusicScreen(screen: Screen.OwnMusic, nav: Nav) {
     LaunchedEffect(Unit) { m.listed() }
     val moving = m.arranging
     if (moving?.first == screen.id) return Box(Modifier.fillMaxSize().ground()) { ArrangeSongs(screen.id, shown.name, shown.songs, moving.second, edge, inPane = false) { m.arranging = null } }
+    val new = rememberNew(screen.id)
     val list = rememberLazyListState(); val first = remember { FocusRequester() }
     val bar = remember(list, shown.name) { NameBar(shown.name, list) }
     LaunchedEffect(shown.songs.isNotEmpty()) { if (tv && shown.songs.isNotEmpty() && !screen.begun) { screen.begun = true; first.take() } }
     Box(Modifier.fillMaxSize().coverLight(shown.name, shown.art, .5f)) {
-        MusicPageBody(nav, list, bar, first, ({ m.player.play(shown.songs, 0) }).takeIf { shown.songs.isNotEmpty() }, { OwnHead(screen.id, shown, edge, nav, false, first, bar) }, over = isPlaylist(screen.id) || screen.id == LIKED) { ownSongLines(screen.id, shown, edge, nav, store, inPane = false) }
+        MusicPageBody(nav, list, bar, first, ({ m.player.play(shown.songs, 0) }).takeIf { shown.songs.isNotEmpty() }, { OwnHead(screen.id, shown, edge, nav, false, first, bar) }, over = isPlaylist(screen.id) || screen.id == LIKED) { ownSongLines(screen.id, shown, edge, nav, store, inPane = false, new = new) }
     }
 }
 
 /** A list's head and songs beside the side bar, its songs as a table. */
-private fun LazyListScope.ownListPage(id: String, shown: MusicListShown, edge: Dp, nav: Nav, store: Store, inPane: Boolean, first: FocusRequester) {
+private fun LazyListScope.ownListPage(id: String, shown: MusicListShown, edge: Dp, nav: Nav, store: Store, inPane: Boolean, first: FocusRequester, new: Set<String>) {
     item(key = "head $id") { OwnHead(id, shown, edge, nav, inPane, first, null) }
-    ownSongLines(id, shown, edge, nav, store, inPane)
+    ownSongLines(id, shown, edge, nav, store, inPane, new)
 }
-private fun LazyListScope.ownSongLines(id: String, shown: MusicListShown, edge: Dp, nav: Nav, store: Store, inPane: Boolean) {
+private fun LazyListScope.ownSongLines(id: String, shown: MusicListShown, edge: Dp, nav: Nav, store: Store, inPane: Boolean, /** Songs others put in a shared one, by key, marked. */ new: Set<String>) {
     val m = store.music; val songs = shown.songs
     val group = if (id.startsWith(OF_ARTIST)) m.yours.all?.let { g -> g.group(id)?.let(g::albumsBy) }.orEmpty() else emptyList()
     if (group.isNotEmpty()) { heading(tr("Albums"), edge); item(key = "by them") { LazyRow(contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) { itemsIndexed(group, key = { _, g -> g.id }) { _, g -> GroupTile(g, if (LocalWide.current) 150.dp else 124.dp, nav) } } }; heading(tr("Songs"), edge) }
     if (songs.isEmpty() && (id == LIKED || id.startsWith("pl"))) item { Txt(if (id == LIKED) tr("Songs you like show here. Hold a song, or press its heart, to like it.") else tr("Press Add songs, or hold a song anywhere in Music and add it to this playlist."), LocalType.current.body.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth().padding(edge), maxLines = 4) }
     val own = isPlaylist(id)
     if (songs.isNotEmpty()) item(key = "columns $id") { if (LocalWide.current && !store.platform.isTv) SongColumns(edge, album = true) }
+    val shared = m.shared.of(id); if (shared != null) item(key = "lacking $id") { LackingCard(shared, Modifier.padding(horizontal = edge).padding(top = 10.dp, bottom = 6.dp)) }
     itemsIndexed(songs, key = { i, s -> "$id $i" + s.key }, contentType = { _, _ -> "song" }) { i, s ->
-        SongLine(s, null, Modifier.padding(horizontal = edge), { songSheet(store, nav, s, if (own) id to i else null, recent = id == MUSIC_RECENT) }, index = if (inPane || LocalWide.current && !store.platform.isTv) i + 1 else null, where = id != ON_DEVICE && !id.startsWith(OF_DEVICE), onAdd = { addToSheet(store, nav, listOf(s)) }) { m.player.play(songs, i) }
+        SongLine(s, null, Modifier.padding(horizontal = edge), { songSheet(store, nav, s, if (own) id to i else null, recent = id == MUSIC_RECENT) }, index = if (inPane || LocalWide.current && !store.platform.isTv) i + 1 else null, where = id != ON_DEVICE && !id.startsWith(OF_DEVICE), onAdd = { addToSheet(store, nav, listOf(s)) }, end = shared?.let { l -> { AddedBy(l, s, s.key in new) } }) { m.player.play(songs, i) }
     }
 }
 
 /** A pill of a page's head: its sign and its words, outlined. */
 @Composable
-internal fun HeadPill(icon: ImageVector, words: String, lit: Boolean = false, /** Behind it, where it lies over pictures. */ ground: Color = Color.Transparent, onClick: () -> Unit) {
+internal fun HeadPill(icon: ImageVector, words: String, lit: Boolean = false, /** Behind it, where it lies over pictures. */ ground: Color = Color.Transparent, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val type = LocalType.current; val shape = RoundedCornerShape(18.dp)
-    Row(Modifier.pressable(18.dp, onClick = onClick).background(ground, shape).border(1.dp, Ink.ivory.copy(alpha = .35f), shape).height(36.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-        Icon(icon, 16.dp, if (lit) Ink.pandan else Ink.ivory)
-        Txt(words, type.label.copy(fontSize = 13.sp, color = if (lit) Ink.pandan else Ink.ivory), maxLines = 1)
+    Row(modifier.pressable(18.dp, onClick = onClick).background(ground, shape).border(1.dp, nowInk.copy(alpha = .35f), shape).height(36.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        Icon(icon, 16.dp, if (lit) nowLit else nowInk)
+        Txt(words, type.label.copy(fontSize = 13.sp, color = if (lit) nowLit else nowInk), maxLines = 1)
     }
 }
 
@@ -726,12 +749,13 @@ private fun downloadDo(songs: List<Song>, nav: Nav, keep: String? = null): HeadD
 private fun OwnHead(id: String, shown: MusicListShown, edge: Dp, nav: Nav, inPane: Boolean, first: FocusRequester, bar: NameBar?) {
     val store = LocalStore.current; val m = store.music; val songs = shown.songs
     val own = isPlaylist(id); val keeps = own || id == LIKED
+    val shared = if (own) m.shared.of(id) else null; val mayArrange = own && m.shared.mayArrange(id)
     val renaming = rememberTextFieldState(shown.name)
     var editing by remember(id) { mutableStateOf(false) }
     fun gone() { if (inPane) m.pane = null else nav.pop() }
     val offline by remember(songs) { derivedStateOf { songs.count(store::playsOffline) } }
     val year = if (id.startsWith(OF_ALBUM)) m.yours.all?.group(id)?.year else null
-    val sub = remember(songs, year, Lang.code) { listOfNotNull(year?.toString(), counted(songs.size, "song"), lasting(songs)).joinToString(" · ") }
+    val sub = remember(songs, year, Lang.code, shared?.people) { listOfNotNull(year?.toString(), counted(songs.size, "song"), lasting(songs), shared?.let { tr("{1} people", it.here.size) }?.takeIf { shared.here.size > 1 }).joinToString(" · ") }
     val cover: @Composable (Dp) -> Unit = { size -> if (keeps && (own || shown.art != null)) { if (store.light || id == LIKED) Art(shown.name, shown.art, size, radius = 14.dp) else Covers(shown.name, songs, size, 14.dp) } else if (ofGroup(id)) Art(shown.name, shown.art, size, round = id.startsWith(OF_ARTIST), radius = 14.dp) else ListCover(if (id.startsWith(OF_DEVICE)) ON_DEVICE else id, size, 14.dp) }
     // A playlist's covers at a slant over its top; one of them where they are few, or graphics are light.
     val wall = remember(songs, store.light) { if (keeps && !store.light) wallOf(songs) else emptyList() }
@@ -741,8 +765,12 @@ private fun OwnHead(id: String, shown: MusicListShown, edge: Dp, nav: Nav, inPan
             Doing(tr("Play next"), Icons.next) { m.player.playNext(songs); store.notice = tr("Plays next") }.takeIf { songs.isNotEmpty() },
             Doing(tr("Add to queue"), MusicIcons.queue) { m.player.add(songs); store.notice = tr("Added to the queue") }.takeIf { songs.isNotEmpty() },
             Doing(tr("Keep it downloaded"), Icons.download, 2, note = tr("A song put in it later downloads too, on each of your devices"), value = if (m.keptDownloaded(id)) tr("On") else tr("Off")) { m.keepDownloaded(id, !m.keptDownloaded(id)) },
-            if (own) Doing(tr("Rename"), Icons.edit, 2) { renaming.edit { replace(0, length, shown.name) }; editing = true } else null,
-            if (own) Doing(tr("Delete"), Icons.bin, danger = true) { nav.sheet = Sheet(tr("Delete {1}?", shown.name), null, listOf(tr("Keep it") to {}, tr("Delete") to { m.deleteList(id); gone() })) } else null,
+            if (shared != null && mayArrange && songs.size > 1) Doing(tr("Arrange"), MusicIcons.sort, 2) { m.arranging = id to null } else null,
+            if (own && store.space == null) Doing(if (shared != null) tr("People") else tr("Fill it with friends"), MusicIcons.person, 2, note = if (shared == null) tr("They add songs to it too") else null) { nav.peopleOf = id } else null,
+            if (keeps && store.space == null && songs.isNotEmpty()) Doing(tr("Send a copy"), Icons.share, 2, note = tr("By link, to anyone: they have it as it is now")) { shareCopy(store, nav, shown.name, songs) } else null,
+            if (mayArrange) Doing(tr("Rename"), Icons.edit, 2) { renaming.edit { replace(0, length, shown.name) }; editing = true } else null,
+            if (shared != null) Doing(if (shared.owner == m.shared.me) tr("Stop sharing") else tr("Leave the playlist"), Icons.close, danger = true) { leaveSheet(store, nav, shared, ::gone) }
+            else if (own) Doing(tr("Delete"), Icons.bin, danger = true) { nav.sheet = Sheet(tr("Delete {1}?", shown.name), null, listOf(tr("Keep it") to {}, tr("Delete") to { m.deleteList(id); gone() })) } else null,
         ), main = songs.isNotEmpty()) { cover(56.dp) }
     }
     val missing = if (id == DOWNLOADED) m.missing() else emptyList()
@@ -757,7 +785,9 @@ private fun OwnHead(id: String, shown: MusicListShown, edge: Dp, nav: Nav, inPan
     val dos = listOfNotNull(
         if (own) HeadDo(tr("Add songs"), Icons.plus) { nav.push(Screen.AddSongs(id)) } else null,
         if (group != null) HeadDo(tr("Add to a playlist"), Icons.plus) { addToSheet(store, nav, songs, shown.name, shown.art) } else null,
-        if (own && songs.size > 1) HeadDo(tr("Arrange"), MusicIcons.sort) { m.arranging = id to null } else null,
+        // Its faces say it is shared: who is in it, a press away. On a phone Arrange is then in More.
+        if (shared != null) HeadDo(tr("People"), MusicIcons.person, lit = true) { nav.peopleOf = id } else null,
+        if (mayArrange && songs.size > 1 && (shared == null || LocalWide.current)) HeadDo(tr("Arrange"), MusicIcons.sort) { m.arranging = id to null } else null,
         getting, fetch,
         // Downloaded: what the person's other devices have of theirs (kept from the Browser there, in a list kept downloaded) and this one doesn't.
         if (missing.isNotEmpty()) HeadDo(tr("Get the rest ({1})", missing.size), Icons.download) { m.downloadAll(missing) } else null,
@@ -830,18 +860,19 @@ internal fun playhead(p: MusicPlayer): State<Long> { val light = LocalStore.curr
 
 /** [SeekBar] of what plays, alone made again as it goes on. */
 @Composable
-internal fun PlayingBar(p: MusicPlayer, live: Boolean, both: Boolean = false) = SeekBar(playhead(p).value, p.durationMs, live, p.sound?.said(both)) { p.seek(it) }
+internal fun PlayingBar(p: MusicPlayer, live: Boolean, both: Boolean = false, /** Where a finger has it elsewhere (the ring round a cover), and that it is shown there, not here. */ held: Float? = null, elsewhere: Boolean = false) = SeekBar(playhead(p).value, p.durationMs, live, p.sound?.said(both), held, elsewhere) { p.seek(it) }
 
 /** Where in the song, to drag along; with a remote or keys, Left and Right go ten seconds. [mid]: said between the times (what the sound is). */
 @Composable
-internal fun SeekBar(position: Long, duration: Long, live: Boolean, mid: String? = null, onSeek: (Long) -> Unit) {
-    val type = LocalType.current
+internal fun SeekBar(position: Long, duration: Long, live: Boolean, mid: String? = null, held: Float? = null, elsewhere: Boolean = false, onSeek: (Long) -> Unit) {
+    val type = LocalType.current; val thick = LocalNow.current?.thick == true; val inkNow = nowInk; val litNow = nowLit; val square = LocalNow.current?.square == true
     var lit by remember { mutableStateOf(false) }; val at by rememberUpdatedState(position); val long by rememberUpdatedState(duration)
-    var dragging by remember { mutableStateOf<Float?>(null) }
+    var moving by remember { mutableStateOf<Float?>(null) }; val dragging = moving ?: held
     val part = dragging ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     // Time goes to the right, whatever is read, as in the player.
     CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) { Column(Modifier.fillMaxWidth()) {
-        Canvas(Modifier.fillMaxWidth().height(28.dp).then(if (live) Modifier else Modifier.onFocusChanged { lit = it.isFocused }.onKeyEvent { e ->
+        // Its place is kept: nothing under it moves as the pages are turned.
+        if (elsewhere) Spacer(Modifier.height(28.dp)) else Canvas(Modifier.fillMaxWidth().height(28.dp).then(if (live) Modifier else Modifier.onFocusChanged { lit = it.isFocused }.onKeyEvent { e ->
             val by = when (e.key) { Key.DirectionLeft -> -10_000L; Key.DirectionRight -> 10_000L; else -> return@onKeyEvent false }
             if (e.type == KeyEventType.KeyDown && long > 0) onSeek((at + by).coerceIn(0, long))
             true
@@ -850,19 +881,19 @@ internal fun SeekBar(position: Long, duration: Long, live: Boolean, mid: String?
             detectTapGestures { o -> onSeek((o.x / size.width * duration).toLong()) }
         }.pointerInput(live, duration) {
             if (live || duration <= 0) return@pointerInput
-            detectDragGestures(onDragStart = { o -> dragging = (o.x / size.width).coerceIn(0f, 1f) }, onDragEnd = { dragging?.let { onSeek((it * duration).toLong()) }; dragging = null }, onDragCancel = { dragging = null }) { c, _ -> dragging = (c.position.x / size.width).coerceIn(0f, 1f) }
+            detectDragGestures(onDragStart = { o -> moving = (o.x / size.width).coerceIn(0f, 1f) }, onDragEnd = { moving?.let { onSeek((it * duration).toLong()) }; moving = null }, onDragCancel = { moving = null }) { c, _ -> moving = (c.position.x / size.width).coerceIn(0f, 1f) }
         }) {
-            val y = size.height / 2; val h = (if (dragging != null || lit) 5 else 3).dp.toPx(); val ink = if (lit) Ink.pandan else Ink.ivory
-            drawRoundRect(Ink.ivory.copy(alpha = .2f), Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2))
+            val y = size.height / 2; val h = ((if (dragging != null || lit) 5 else 3) + if (thick) 2 else 0).dp.toPx(); val ink = if (lit) litNow else inkNow
+            drawRoundRect(inkNow.copy(alpha = .2f), Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(if (square) 0f else h / 2))
             if (!live) {
-                drawRoundRect(ink, Offset(0f, y - h / 2), Size(size.width * part, h), CornerRadius(h / 2))
-                drawCircle(ink, if (dragging != null || lit) 8.dp.toPx() else 5.dp.toPx(), Offset(size.width * part, y))
+                drawRoundRect(ink, Offset(0f, y - h / 2), Size(size.width * part, h), CornerRadius(if (square) 0f else h / 2))
+                val r = (if (dragging != null || lit) 8 else 5).dp.toPx(); if (square) drawRect(ink, Offset(size.width * part - r, y - r), Size(r * 2, r * 2)) else drawCircle(ink, r, Offset(size.width * part, y))
             }
         }
         Row(Modifier.fillMaxWidth()) {
-            Txt(if (live) tr("Live") else length(dragging?.let { (it * duration).toLong() } ?: position), type.small.copy(color = if (live) Ink.pandan else Ink.ivory.copy(alpha = .6f), fontSize = 11.sp), Modifier.weight(1f))
-            mid?.takeIf { !live }?.let { Txt(it, type.small.copy(color = Ink.ivory.copy(alpha = .6f), fontSize = 11.sp)) }
-            Txt(if (!live && duration > 0) length(duration) else "", type.small.copy(color = Ink.ivory.copy(alpha = .6f), fontSize = 11.sp, textAlign = TextAlign.End), Modifier.weight(1f))
+            Txt(if (live) tr("Live") else length(dragging?.let { (it * duration).toLong() } ?: position), type.small.copy(color = if (live) litNow else inkNow.copy(alpha = .6f), fontSize = 11.sp), Modifier.weight(1f))
+            mid?.takeIf { !live }?.let { Txt(it, type.small.copy(color = inkNow.copy(alpha = .6f), fontSize = 11.sp)) }
+            Txt(if (!live && duration > 0) length(duration) else "", type.small.copy(color = inkNow.copy(alpha = .6f), fontSize = 11.sp, textAlign = TextAlign.End), Modifier.weight(1f))
         }
     } }
 }

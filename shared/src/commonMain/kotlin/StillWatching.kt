@@ -91,7 +91,7 @@ private fun Countdown(left: Int, size: Int) {
 fun StillAskingCard(w: StillWatching, modifier: Modifier) {
     val type = LocalType.current
     AnimatedVisibility(w.asking, modifier, enter = fadeIn(tween(300)) + slideInVertically(tween(300)) { it / 3 }, exit = fadeOut(tween(250))) {
-        Row(Modifier.widthIn(max = 360.dp).background(Color(0xEB101319), RoundedCornerShape(18.dp)).padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Row(Modifier.widthIn(max = 360.dp).smokeGlass(RoundedCornerShape(18.dp), Color(0xEB101319), CARD_VEIL).padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Countdown(w.left, 40)
             Column(Modifier.weight(1f, fill = false)) {
                 Txt(tr("Still watching?"), type.row.copy(color = Color.White), maxLines = 2)
@@ -109,7 +109,7 @@ fun StillPausedCard(w: StillWatching, modifier: Modifier, goOn: () -> Unit, leav
     val type = LocalType.current
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { delay(50); runCatching { first.requestFocus() } }
-    Column(modifier.widthIn(max = 440.dp).background(Color(0xF2101319), RoundedCornerShape(24.dp)).padding(28.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+    Column(modifier.widthIn(max = 440.dp).smokeGlass(RoundedCornerShape(24.dp), Color(0xF2101319), CARD_VEIL).padding(28.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         Box(Modifier.size(56.dp).background(Color(0x22FFFFFF), CircleShape), Alignment.Center) { Icon(Icons.pause, 24.dp, Color.White) }
         Txt(tr("Paused"), type.title.copy(color = Color.White, textAlign = TextAlign.Center))
         Txt(tr("Nobody answered, so it stopped here. Your place is kept."), type.label.copy(color = Color(0xFFB9BAB4), textAlign = TextAlign.Center), maxLines = 4)

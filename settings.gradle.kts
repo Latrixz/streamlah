@@ -7,4 +7,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "streamlah"
-include(":engine-android", ":engine-manga", ":engine-manga-jvm", ":shared", ":androidApp", ":desktopApp", ":engine-compose")
+include(":engine-android", ":engine-manga", ":engine-manga-jvm", ":shared", ":androidApp", ":desktopApp", ":engine-compose", ":engine-compose-light")

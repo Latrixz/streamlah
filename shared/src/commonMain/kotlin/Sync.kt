@@ -80,7 +80,7 @@ enum class SyncPart(val word: String, val about: String) {
     val label get() = tr(word)
 }
 private val SOURCE_KINDS = setOf("SLr", "SLe", "SLa", "SLn", "SLg", "SLs", "SLx", "SLl", "SLu", "SLo", "SLM", "SLk", "SLR")
-private val WATCH_KINDS = setOf("SLh", "SLb", "SLm", "SLc", "SLi", "SLN", "SLB", "SLGloss", "SLS", "SLw", "SLt", "SLO", "SLL", "SLBook", "SLHold", "SLSong", "SLWrong")
+private val WATCH_KINDS = setOf("SLh", "SLb", "SLm", "SLc", "SLi", "SLN", "SLB", "SLGloss", "SLS", "SLw", "SLt", "SLO", "SLL", "SLBook", "SLHold", "SLSong", "SLWrong", "SLPlays")
 private val OLD_KEYS = setOf("tmdb_api_key", "player_os_key", "player_subdl_key", "player_ss_key")
 /** Which part an entry ("kind|key", as sent) is of; null: one that always goes. [friendKeys]: the profiles' keys for friends ([friendSecret]), which always go. */
 fun partOf(id: String, friendKeys: Set<String> = emptySet()): SyncPart? {
@@ -171,7 +171,7 @@ const val PLAYING_EVERY = 15 * 60_000L
 /** An entry that is only a place in what is played or read: history, episodes' places and pages seen, and the time watched (counted a minute at a time while playing). */
 fun onlyPlace(id: String) = id.startsWith("h|") || id.startsWith("k|SLh|") || id.startsWith("k|SLm|") || id.startsWith("k|SLz|") || onlyHeard(id)
 /** The time listened alone: music plays for hours with nothing else to send, so it waits as places do while the player is open ([PLAYING_EVERY]). */
-fun onlyHeard(id: String) = id.startsWith("k|SLHeard|")
+fun onlyHeard(id: String) = id.startsWith("k|SLHeard|") || id.startsWith("k|$PLAYS_KIND|")
 
 private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
@@ -182,7 +182,7 @@ private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
  */
 fun kitId(p: Profile) = if (p.ownExtensions) p.id else "s"
 fun Saved.kitId() = kitId(ordered(profiles).firstOrNull { it.id == profile } ?: Profile(MAIN))
-private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLK", "SLR", "SLL", "SLTabs", "SLBook", "SLHold", "SLSong", "SLRate", "SLWrong", "SLHeard", "SLGloss")
+private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLK", "SLR", "SLL", "SLTabs", "SLBook", "SLHold", "SLSong", "SLRate", "SLWrong", "SLHeard", "SLGloss", "SLPlays")
 fun repoKey(kit: String, url: String) = "SLr|$kit|" + md5(url.trimEnd('/'))
 fun extKey(kit: String, repo: String, name: String) = "SLe|$kit|" + md5(repo.trimEnd('/') + "|" + name)
 fun addonKey(kit: String, base: String) = "SLa|$kit|" + md5(base.trimEnd('/'))
@@ -762,11 +762,11 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     /** Playlists kept from a file, profiles' own pictures and the own fonts of subtitles and novels: their text goes up once, in pieces; those taken away, their pieces with them. */
     private suspend fun sendFiles() {
         val kept = store.saved.playlists.filter { it.kept }.associate { it.url to it.url.removePrefix(KEPT) } +
-            store.profiles.mapNotNull { it.photo }.associate { photoUrl(it) to photoFile(it) } + store.spaceFiles() + store.nuvioFiles() + store.subtitleFont.files() + store.bookFont.files()
+            store.profiles.mapNotNull { it.photo }.associate { photoUrl(it) to photoFile(it) } + store.spaceFiles() + store.nuvioFiles() + store.subtitleFont.files() + store.bookFont.files() + store.ownMpv.pieces() + store.plays.files()
         for ((url, file) in kept) {
             if (url in state.files) continue
             val text = platform.read(file)?.takeIf { it.isNotEmpty() } ?: continue
-            if (text.length > (if (url.startsWith("space:")) SPACE_MOST else if (url.startsWith("font:")) SUB_FONT_TEXT_MOST else FILE_MOST)) { set(state.copy(files = state.files + (url to 0))); continue }
+            if (text.length > (if (url.startsWith("space:")) SPACE_MOST else if (url.startsWith("font:")) SUB_FONT_TEXT_MOST else if (url.startsWith("mpv:")) MPV_MOST * 5 / 4 else FILE_MOST)) { set(state.copy(files = state.files + (url to 0))); continue }
             val pieces = piecesOf(text)
             put(pieces.withIndex().associate { (i, t) -> "k|" + partKey(url, i) to Out(1, sealed(plain("of" to JsonPrimitive(pieces.size), "t" to JsonPrimitive(t)))) })
             set(state.copy(files = state.files + (url to pieces.size)))
@@ -783,6 +783,10 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     fun nuvioChanged(profile: String, url: String?) { if (on) { val v = url ?: ""; if (state.kits[nuvioRowsKey(profile)] != v) sendKit(mapOf(nuvioRowsKey(profile) to url), platform.now()) } }
     /** The person's own font for subtitles or for novels ([entry]) chosen here ([url] the address of its text, which goes in pieces where it isn't too big). */
     fun ownFontChanged(entry: String, url: String) { if (on && state.kits[entry] != url) sendKit(mapOf(entry to url), platform.now()) }
+    /** Boxes of Statistics written here ([Plays]: the address of each one's text, which goes in pieces), or taken away (null). */
+    fun playsChanged(changed: Map<String, String?>) { if (on) sendKit(changed, platform.now()) }
+    /** A text another device has replaced: its pieces are that device's to take away. */
+    fun fileLeft(url: String) { if (url in state.files) set(state.copy(files = state.files - url)) }
     /** A playlist file put together here from its pieces: they don't go up again. */
     fun fileTaken(url: String, pieces: Int) = set(state.copy(files = state.files + (url to pieces)))
     private fun sendKit(all: Map<String, String?>, at: Long) {

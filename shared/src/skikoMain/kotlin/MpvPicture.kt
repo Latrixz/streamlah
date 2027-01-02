@@ -34,15 +34,21 @@ fun MpvPicture(p: MpvVideo, modifier: Modifier, fill: Boolean = false) {
     var clock by androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     if (effects.look.moves) androidx.compose.runtime.LaunchedEffect(Unit) { val from = androidx.compose.runtime.withFrameMillis { it }; while (true) androidx.compose.runtime.withFrameMillis { clock = (it - from) / 1000f } }
     val shading = androidx.compose.runtime.remember(effects.look, effects.none) { if (effects.none) null else runCatching { org.jetbrains.skia.RuntimeEffect.makeForShader(EffectShader.skia(effects.look)) }.getOrNull() }
-    androidx.compose.foundation.Canvas(modifier.background(Color.Black).onSizeChanged { room = it }) {
+    val glow = LocalGlow.current && !fill
+    androidx.compose.foundation.Canvas((if (glow) modifier else modifier.background(Color.Black)).onSizeChanged { room = it }) {
         val f = p.frame ?: return@Canvas
+        // A glow beneath ([LitVideo]): the picture as ever, and its black bars laid over the glow as light is, so that black is nothing and the subtitles in them stay.
+        val whole = org.jetbrains.skia.Rect.makeWH(f.width.toFloat(), f.height.toFloat()); val at = if (glow) fitted(size.width, size.height, p.ratio) else androidx.compose.ui.geometry.Rect(0f, 0f, 1f, 1f)
+        val l = kotlin.math.floor(at.left * size.width); val t = kotlin.math.floor(at.top * size.height); val r = kotlin.math.ceil(at.right * size.width); val b = kotlin.math.ceil(at.bottom * size.height)
+        if (glow) { val light = org.jetbrains.skia.Paint().apply { blendMode = org.jetbrains.skia.BlendMode.SCREEN }
+            clipRect { clipRect(l, t, r, b, androidx.compose.ui.graphics.ClipOp.Difference) { drawIntoCanvas { c -> c.nativeCanvas.drawImageRect(f, whole, org.jetbrains.skia.Rect.makeWH(size.width, size.height), org.jetbrains.skia.SamplingMode.LINEAR, light, true) } } }; light.close() }
         val iw = f.width.toFloat(); val ih = f.height.toFloat()
         val to = if (!fill) org.jetbrains.skia.Rect.makeWH(size.width, size.height) else {
             val k = maxOf(size.width / iw, size.height / ih); val dw = iw * k; val dh = ih * k
             org.jetbrains.skia.Rect.makeXYWH((size.width - dw) / 2, (size.height - dh) / 2, dw, dh)
         }
         // Drawn with Anime4K by mpv, the look is in the picture already.
-        if (shading == null || effects.none || p.frameShaded) { clipRect { drawIntoCanvas { c -> c.nativeCanvas.drawImageRect(f, org.jetbrains.skia.Rect.makeWH(iw, ih), to, org.jetbrains.skia.SamplingMode.LINEAR, null, true) } }; return@Canvas }
+        if (shading == null || effects.none || p.frameShaded) { clipRect(l, t, r, b) { drawIntoCanvas { c -> c.nativeCanvas.drawImageRect(f, org.jetbrains.skia.Rect.makeWH(iw, ih), to, org.jetbrains.skia.SamplingMode.LINEAR, null, true) } }; return@Canvas }
         // Through the look and its dials: the picture read in its own pixels, laid where it goes.
         val time = if (effects.look.moves) clock else 0f
         val (bri, con, sat, gam, dep) = effects.dials.toList()
@@ -52,6 +58,6 @@ fun MpvPicture(p: MpvVideo, modifier: Modifier, fill: Boolean = false) {
         build.uniform("px", 1f / iw, 1f / ih); build.uniform("t", time); build.uniform("bri", bri); build.uniform("con", con); build.uniform("sat", sat); build.uniform("gam", gam); build.uniform("dep", dep); build.uniform("str", effects.strength / 100f); build.uniform("cut", p.compared?.box ?: -1f)
         val shader = build.makeShader(org.jetbrains.skia.Matrix33.makeTranslate(to.left, to.top).makeConcat(org.jetbrains.skia.Matrix33.makeScale(to.width / iw, to.height / ih)))
         val paint = org.jetbrains.skia.Paint().apply { this.shader = shader }
-        try { clipRect { drawIntoCanvas { c -> c.nativeCanvas.drawRect(to, paint) } } } finally { paint.close(); shader.close(); build.close(); image.close() }
+        try { clipRect(l, t, r, b) { drawIntoCanvas { c -> c.nativeCanvas.drawRect(to, paint) } } } finally { paint.close(); shader.close(); build.close(); image.close() }
     }
 }

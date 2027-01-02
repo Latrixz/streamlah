@@ -98,7 +98,7 @@ fun BoxScope.TypingAboveBar() {
 @Composable
 fun TypingBar(typed: Typed, modifier: Modifier = Modifier) {
     val type = LocalType.current
-    Box(modifier.fillMaxWidth().background(Ink.base).drawBehind { drawLine(Ink.line, Offset(0f, size.height - 1), Offset(size.width, size.height - 1), 1.dp.toPx()) }
+    Box(modifier.fillMaxWidth().thickPane(androidx.compose.ui.graphics.RectangleShape, Ink.base).drawBehind { drawLine(Ink.line, Offset(0f, size.height - 1), Offset(size.width, size.height - 1), 1.dp.toPx()) }
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).height(TypingAbove.HIGH).padding(horizontal = 24.dp, vertical = 12.dp).testTag("typing-above").onGloballyPositioned { typed.bar = it.boundsInWindow() }) {
         Row(Modifier.fillMaxSize().background(Ink.raised, RoundedCornerShape(27.dp)).border(2.dp, Ink.pandan, RoundedCornerShape(27.dp)).padding(start = 22.dp, end = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             typed.icon?.let { Icon(it, 20.dp, Ink.mute) }

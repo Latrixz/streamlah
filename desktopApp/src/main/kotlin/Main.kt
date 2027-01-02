@@ -137,6 +137,20 @@ fun main(args: Array<String>) {
             override fun appMovedToBackground(e: java.awt.desktop.AppForegroundEvent) {}
         })
     }
+    // The computer locked (Windows says so), or its screen or itself gone to sleep (a Mac): an open private space locks with it.
+    val dark = { scope.launch { store.screenLocked() }; Unit }
+    runCatching { java.awt.Desktop.getDesktop().addAppEventListener(object : java.awt.desktop.UserSessionListener {
+        override fun userSessionDeactivated(e: java.awt.desktop.UserSessionEvent) = dark()
+        override fun userSessionActivated(e: java.awt.desktop.UserSessionEvent) {}
+    }) }
+    runCatching { java.awt.Desktop.getDesktop().addAppEventListener(object : java.awt.desktop.ScreenSleepListener {
+        override fun screenAboutToSleep(e: java.awt.desktop.ScreenSleepEvent) = dark()
+        override fun screenAwoke(e: java.awt.desktop.ScreenSleepEvent) {}
+    }) }
+    runCatching { java.awt.Desktop.getDesktop().addAppEventListener(object : java.awt.desktop.SystemSleepListener {
+        override fun systemAboutToSleep(e: java.awt.desktop.SystemSleepEvent) = dark()
+        override fun systemAwoke(e: java.awt.desktop.SystemSleepEvent) {}
+    }) }
     if (link.isNotEmpty()) store.offer(link)
     // Windows' title bar and taskbar; the Mac dock takes its icon from the app bundle.
     // The one chosen (Settings › Appearance › App icon), or at Christmas the Reindeer: platform.showIcon sets it.

@@ -189,6 +189,17 @@ fun EpisodeLines(put: String?, plot: String?, hidden: Boolean, lines: Int, modif
     else Column(modifier, Arrangement.spacedBy(2.dp)) { EpisodePlot(put, false, 1); EpisodePlot(plot, hidden, lines) }
 }
 
+/** The day [e] came or comes out, since 1970: as its source says, else TMDB's or Kitsu's ([look]); null where none says, and of what is read. */
+private fun Store.dayOut(of: Title, e: Episode, look: EpisodeLook?): Int? = e.date?.let(::localDay) ?: if (of.read) null else (look?.aired ?: looks(of)?.of(e)?.aired)?.toInt()
+/** That day as its line says it: Yesterday, Tomorrow, "14 Jan 2027". */
+fun Store.outLine(of: Title, e: Episode, look: EpisodeLook?): String? = dayOut(of, e, look)?.let { putUpDay(it, localDay(platform.now())) }
+/**
+ * Whether [e] is still to come: no play sign on it and no download beside it. Pressed it still opens and held it still has all
+ * its choices, as a source can have one before the day TMDB says.
+ */
+fun Store.ahead(of: Title, e: Episode, look: EpisodeLook?): Boolean =
+    !of.read && (e.date?.let { it > platform.now() } ?: dayOut(of, e, look)?.let { it > localDay(platform.now()) } ?: false)
+
 /** When [at] was put up, as a chapter's line says it: Today, Yesterday, 3 days ago within a week, else "14 Dec 2026". */
 fun putUp(at: Long, now: Long): String = putUpDay(localDay(at), localDay(now))
 /** The same of a [day] since 1970 (TMDB's, which says no hour). */

@@ -11,11 +11,12 @@ class YouTubeSound(private val store: Store) : MusicSource {
     override suspend fun home() = emptyList<MusicShelf>()
     override suspend fun search(query: String) = MusicFound()
     override suspend fun page(item: MusicItem): MusicPage = throw MusicError(tr("Nothing found"))
-    override suspend fun stream(t: Song) = keep(t) ?: throw MusicError(tr("Nothing found"))
-    override suspend fun keep(t: Song): MusicStream? {
+    override suspend fun stream(t: Song) = at(t, store.music.tones.quality == SoundQuality.Saver) ?: throw MusicError(tr("Nothing found"))
+    override suspend fun keep(t: Song) = at(t, false)
+    private suspend fun at(t: Song, small: Boolean): MusicStream? {
         val u = watch(t.id)
         val sounds = store.links(directTitle(u, t.title), u).links.flatMap { it.audio }.map { it.url }.distinct()
-        return soundOf(sounds)?.let { MusicStream(it) }
+        return ((if (small) sounds.firstOrNull { Regex("[?&]itag=139(&|$)").containsMatchIn(it) } else null) ?: soundOf(sounds))?.let { MusicStream(it) }
     }
 
     companion object {

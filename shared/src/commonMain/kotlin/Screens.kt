@@ -96,7 +96,7 @@ fun HomeScreen(nav: Nav) {
     // Only the category's: films and dramas, anime, manga or novels.
     val media = store.prefs.mediaNow
     // Live TV is a film and drama thing: its row only there. Never in a private space: the playlists are the profile's, outside it.
-    val liveHere = store.prefs.liveHome && media == Media.Films && store.space == null
+    val liveHere = Feature.Live.on && store.prefs.liveHome && media == Media.Films && store.space == null
     val kept = remember(saved, tracked.all, tracked.hidden, media, store.prefs.placed) { store.watchingIn(media, false) }
     // New episodes of the person's shows (NewEpisodes.kt): the minute, again each minute, for what is out by now.
     var clock by remember { mutableLongStateOf(store.platform.now()) }
@@ -131,7 +131,11 @@ fun HomeScreen(nav: Nav) {
     val spot = wide && store.prefs.homeStyle == HomeStyle.Spotlight && store.platform.spotlights
     // There a row's posters, names under them and the next row's name below fit under the top, however low the window.
     val windowH = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toDp() }
-    val cardW = cardWidth(true).let { if (spot && windowH > 0.dp) minOf(it, (spotRowsRoom(windowH, store.platform.isTv) / 1.5f).coerceAtLeast(84.dp)) else it }
+    fun fits(w: Dp) = if (spot && windowH > 0.dp) minOf(w, (spotRowsRoom(windowH, store.platform.isTv) / 1.5f).coerceAtLeast(84.dp)) else w
+    val cardW = fits(cardWidth(true))
+    // Keep watching's own size on a TV: its posters', and where one was chosen its pictures' too, which are else always the same.
+    val watchW = fits(cardWidth(true) * (store.prefs.watchSizeOn(store.platform).toFloat() / store.prefs.posterSizeOn(store.platform)))
+    val watchBig = if (store.platform.isTv && store.prefs.posters.watchSize > 0) store.prefs.posters.watchSize / 100f else 1f
     val open: (Title) -> Unit = { nav.push(Screen.DetailsOf(it)) }
     val back = remember { FocusRequester() }
     val shown = remember(rows, store.prefs.banner, today) { if (store.prefs.banner) (today.map { it.title } + featured(rows)).distinctBy { it.key } else emptyList() }
@@ -245,8 +249,8 @@ fun HomeScreen(nav: Nav) {
                 // As posters where the person chose them, unless most of them are wide themselves (as any row's);
                 // manga, novels and audiobooks always so, as their covers are, and short dramas, made to be held upright.
                 val reading = media == Media.Manga || media == Media.Novels
-                val cards = store.prefs.cards(store.platform); val posters = reading || media == Media.Audiobooks || media == Media.Shorts || cards == WatchCards.Posters && !Shapes.row(watching.map { it.first.title })
-                val wideW = if (posters) cardW else if (store.platform.hasWindow && wide) 296.dp else if (wide) 206.dp else 190.dp.let { if (spot && !posters) minOf(it, cardW * 1.5f * 16f / 9f) else it }
+                val cards = store.prefs.cards(store.platform); val posters = reading || media == Media.Audiobooks || media == Media.Shorts || cards == WatchCards.Posters && !Shapes.row(watching.map { it.first.title }, asChosen = false)
+                val wideW = if (posters) watchW else if (store.platform.hasWindow && wide) 296.dp else if (wide) (206.dp * watchBig).let { if (spot && watchBig > 1f) minOf(it, maxOf(206.dp, watchW * 1.5f * 16f / 9f)) else it } else 190.dp.let { if (spot && !posters) minOf(it, cardW * 1.5f * 16f / 9f) else it }
                 val along = rememberAheadState(); Sideways(along, 82.dp) { Margins(edge, edge) { LazyRow(Modifier.focusRestorer(starts[0]).focusGroup(), along, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(watching.size, key = { watching[it].first.title.key }, contentType = { 0 }) { i ->
                         val (p, from) = watching[i]; val t = p.title; val id = " watching" + t.key
@@ -602,7 +606,8 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
     val bar = rememberNameBar(t, list)
     val scope = rememberCoroutineScope()
     val marks = store.marks(start)
-    fun keep(own: Title, list: List<Episode>, film: Boolean, art: String?) = askDownload(store, nav, own, listOf(((if (list.size == 1) place(list[0].season, list[0].number) ?: list[0].name else null) ?: counted(list.size, if (reading) "chapter" else "episode")) to list), film, art, reading, pool = if (film) emptyList() else episodes)
+    fun keep(own: Title, list: List<Episode>, film: Boolean, art: String?) = askDownload(store, nav, own, listOf(((if (list.size == 1) place(list[0].season, list[0].number) ?: list[0].name else null) ?: counted(list.size, if (reading) "chapter" else "episode")) to list), film, art, reading, // What is still to come isn't offered with the rest.
+        pool = if (film) emptyList() else episodes.filter { e -> e in list || !store.ahead(start, e, null) })
     // Its extension plays it itself (CloudStream's CustomMedia: a game): its own code opens what it shows, with no player
     // waiting on it, and nothing of the same name looked for in the other sources. What it gives to play after all plays.
     val ownPlay = d?.title?.type == OWN_PLAY
@@ -1086,7 +1091,7 @@ private fun EpisodeTile(of: Title, e: Episode, dense: Boolean, /** Its picture a
     // A thin line for how far; watched ones step back and carry a tick.
     val far = if (mark > 0f && !seen) Modifier.drawBehind { drawRoundRect(Ink.pandan, androidx.compose.ui.geometry.Offset(14.dp.toPx(), size.height - 7.dp.toPx()), androidx.compose.ui.geometry.Size((size.width - 28.dp.toPx()) * mark, 3.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())) } else Modifier
     if (dense) Box(modifier.pressable(14.dp, onLong = onLong, onClick = onClick).background(if (current) Ink.pandan else Ink.raised, shape).then(far).height(50.dp), Alignment.Center) {
-        Txt(shownNumber(e).orEmpty(), type.row.copy(color = if (current) Ink.on else if (seen) Ink.mute else Ink.ivory))
+        Txt(shownNumber(e).orEmpty(), type.row.copy(color = if (current) Ink.on else if (seen || LocalStore.current.ahead(of, e, look)) Ink.mute else Ink.ivory))
         if (seen && !current) Icon(Icons.check, 12.dp, Ink.pandan, Modifier.align(Alignment.TopEnd).padding(5.dp))
         if (!current) Box(Modifier.align(Alignment.BottomEnd).padding(5.dp)) { KeptMark(of, e) }
     } else {
@@ -1096,16 +1101,16 @@ private fun EpisodeTile(of: Title, e: Episode, dense: Boolean, /** Its picture a
     val kind = episodeKind(of, e)
     val plot = store.episodePlot(of, e)
     // When its source put it up, where it says (Discord, Lims: "Yesterday", or its date).
-    val put = e.date?.let { putUp(it, store.platform.now()) } ?: if (of.read) null else (look ?: store.looks(of)?.of(e))?.aired?.let { putUpDay(it.toInt(), localDay(store.platform.now())) }
+    val put = store.outLine(of, e, look); val ahead = mark == 0f && store.ahead(of, e, look)
     val plotLines = if (store.platform.isTv || LocalWide.current) 3 else 2
     Row(modifier.fillMaxHeight().pressable(14.dp, onLong = onLong, onClick = onClick).background(Ink.raised, shape).then(far).heightIn(min = if (look != null) 84.dp else 58.dp).padding(start = if (look != null) 6.dp else 16.dp, end = 16.dp, top = if (plot != null || put != null) 6.dp else 0.dp, bottom = if (plot != null || put != null) 8.dp else 0.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
         if (look != null) {
             // Lighter graphics: a plain cover in place of the blur, which a TV's processor paid for on every press.
             // The one to play next carries a play button on its picture; one seen, a tick in its corner.
             Box {
-                if (hidden && LocalStore.current.light) Box(Modifier.size(128.dp, 72.dp).background(Ink.base, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)), Alignment.Center) { if (!current) Icon(Icons.play, 18.dp, Ink.mute) }
-                else Box(if (hidden) Modifier.blur(16.dp).alpha(.7f) else Modifier) { EpisodePicture(of, look, 128.dp, stand) }
-                if (current) Box(Modifier.align(Alignment.Center).size(34.dp).background(Ink.pandan, androidx.compose.foundation.shape.CircleShape), Alignment.Center) { Icon(Icons.play, 16.dp, Ink.on, Modifier.offset(x = 1.dp)) }
+                if (hidden && LocalStore.current.light) Box(Modifier.size(128.dp, 72.dp).background(Ink.base, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)), Alignment.Center) { if (!current && !ahead) Icon(Icons.play, 18.dp, Ink.mute) }
+                else Box(if (hidden) Modifier.blur(16.dp).alpha(.7f) else Modifier) { EpisodePicture(of, look, 128.dp, stand, out = !ahead) }
+                if (current && !ahead) Box(Modifier.align(Alignment.Center).size(34.dp).background(Ink.pandan, androidx.compose.foundation.shape.CircleShape), Alignment.Center) { Icon(Icons.play, 16.dp, Ink.on, Modifier.offset(x = 1.dp)) }
                 else if (seen) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(20.dp).background(Ink.base.copy(alpha = .8f), androidx.compose.foundation.shape.CircleShape), Alignment.Center) { Icon(Icons.check, 12.dp, Ink.pandan) }
             }
             // The number above its name; alone where it has none.
@@ -1136,8 +1141,8 @@ private fun EpisodeTile(of: Title, e: Episode, dense: Boolean, /** Its picture a
                 EpisodeLines(put, plot, hidden, plotLines)
             }
         }
-        if (look == null) { if (current) Icon(Icons.play, 16.dp, Ink.pandan) else if (seen) Icon(Icons.check, 16.dp, Ink.pandan) }
-        if (onKeep == null) KeptMark(of, e) else Box(Modifier.offset(x = 10.dp).pressable(20.dp, onClick = onKeep).size(40.dp), Alignment.Center) {
+        if (look == null) { if (current && !ahead) Icon(Icons.play, 16.dp, Ink.pandan) else if (seen) Icon(Icons.check, 16.dp, Ink.pandan) }
+        if (onKeep == null || ahead) KeptMark(of, e) else Box(Modifier.offset(x = 10.dp).pressable(20.dp, onClick = onKeep).size(40.dp), Alignment.Center) {
             val store = LocalStore.current
             val there by remember(of.key, e.data) { derivedStateOf { store.downloads.of(of, e.data) != null } }
             if (there) KeptMark(of, e) else Icon(Icons.download, 17.dp, Ink.mute)
@@ -1183,18 +1188,18 @@ private fun EpisodeCard(of: Title, e: Episode, look: EpisodeLook?, stand: String
     // Over a picture, whatever the theme.
     val white = Color(0xFFF5F1E8); val dark = Color(0xFF0B0C0F)
     val score = store.episodeScore(of, e); val kind = episodeKind(of, e); val plot = store.episodePlot(of, e)
-    val put = e.date?.let { putUp(it, store.platform.now()) } ?: if (of.read) null else (look ?: store.looks(of)?.of(e))?.aired?.let { putUpDay(it.toInt(), localDay(store.platform.now())) }
+    val put = store.outLine(of, e, look); val ahead = mark == 0f && store.ahead(of, e, look)
     Box(modifier.size(w, h).pressable(14.dp, onLong = onLong, onClick = open).clip(shape).background(Color(0xFF1E2027))) {
         val pic = look?.picture
-        if (pic != null && !(hidden && store.light)) Box(if (hidden) Modifier.blur(16.dp) else Modifier) { Poster(of.copy(posterHeaders = null, name = ""), w, h, url = pic, radius = 0.dp) }
+        if (pic != null && !(hidden && store.light)) Box((if (hidden) Modifier.blur(16.dp) else Modifier).then(if (ahead) Modifier.alpha(.4f) else Modifier)) { Poster(of.copy(posterHeaders = null, name = ""), w, h, url = pic, radius = 0.dp) }
         else if (pic == null && stand != null) Box(Modifier.alpha(.4f)) { Poster(of.copy(posterHeaders = if (stand == of.poster) of.posterHeaders else null, name = ""), w, h, url = stand, radius = 0.dp) }
         Box(Modifier.fillMaxSize().drawBehind {
             drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(0f to dark.copy(alpha = 0f), .3f to dark.copy(alpha = .12f), 1f to dark.copy(alpha = .94f)))
             if (mark > 0f && !seen) drawRoundRect(accent, androidx.compose.ui.geometry.Offset(14.dp.toPx(), size.height - 7.dp.toPx()), androidx.compose.ui.geometry.Size((size.width - 28.dp.toPx()) * mark, 3.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
         })
-        if (current) Box(Modifier.align(Alignment.TopStart).padding(10.dp).size(34.dp).background(accent, androidx.compose.foundation.shape.CircleShape), Alignment.Center) { Icon(Icons.play, 16.dp, Ink.on, Modifier.offset(x = 1.dp)) }
+        if (current && !ahead) Box(Modifier.align(Alignment.TopStart).padding(10.dp).size(34.dp).background(accent, androidx.compose.foundation.shape.CircleShape), Alignment.Center) { Icon(Icons.play, 16.dp, Ink.on, Modifier.offset(x = 1.dp)) }
         else if (seen) Box(Modifier.align(Alignment.TopStart).padding(10.dp).size(26.dp).background(dark.copy(alpha = .7f), androidx.compose.foundation.shape.CircleShape), Alignment.Center) { Icon(Icons.check, 14.dp, white) }
-        if (pic == null && stand == null && !current) Icon(Icons.play, 26.dp, white.copy(alpha = .4f), Modifier.align(Alignment.Center).offset(y = (-24).dp))
+        if (pic == null && stand == null && !current && !ahead) Icon(Icons.play, 26.dp, white.copy(alpha = .4f), Modifier.align(Alignment.Center).offset(y = (-24).dp))
         val named = lookTitle(of, e, look)?.takeIf { !hidden }
         val number = shownNumber(e)?.let { tr("Episode {1}", it) }
         Column(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 14.dp, bottom = 13.dp), Arrangement.spacedBy(3.dp)) {
@@ -1207,7 +1212,7 @@ private fun EpisodeCard(of: Title, e: Episode, look: EpisodeLook?, stand: String
             if (plot != null && !(hidden && store.light)) Txt(plot, type.small.copy(color = white.copy(alpha = .75f), fontSize = 11.5.sp, lineHeight = 15.5.sp), if (hidden) Modifier.blur(5.dp) else Modifier, 2)
         }
         if (current) Box(Modifier.fillMaxSize().border(2.5.dp, accent, shape))
-        if (onKeep == null) Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) { KeptMark(of, e) }
+        if (onKeep == null || ahead) Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) { KeptMark(of, e) }
         else Box(Modifier.align(Alignment.TopEnd).padding(6.dp).pressable(20.dp, onClick = onKeep).size(40.dp).padding(4.dp).background(dark.copy(alpha = .62f), androidx.compose.foundation.shape.CircleShape), Alignment.Center) {
             val there by remember(of.key, e.data) { derivedStateOf { store.downloads.of(of, e.data) != null } }
             if (there) KeptMark(of, e) else Icon(Icons.download, 17.dp, white)
@@ -1226,7 +1231,8 @@ fun EpisodePicture(of: Title, look: EpisodeLook?, w: Dp, /** The show's own pict
         if (out) Icon(Icons.play, 18.dp, Ink.ivory)
     }
     else if (pic == null) Box(Modifier.size(w, h).background(Ink.ivory.copy(alpha = .07f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp)), Alignment.Center) { if (out) Icon(Icons.play, 18.dp, Ink.mute) }
-    else Poster(of.copy(posterHeaders = null, name = ""), w, h, url = pic, radius = 10.dp)
+    // Still to come, though TMDB has its picture already: dimmed as the others to come are, so it doesn't look ready to watch.
+    else Box(if (out) Modifier else Modifier.alpha(.4f)) { Poster(of.copy(posterHeaders = null, name = ""), w, h, url = pic, radius = 10.dp) }
 }
 
 /** An episode's own name beside its picture: its source's, else TMDB's (a pack's file names give way to TMDB's); null where it has only a number. */
@@ -1266,7 +1272,7 @@ fun SearchScreen(nav: Nav) {
     // Explore alone, or one source (chosen here, else the one in use), or many.
     val media = store.prefs.mediaNow
     // What Explore searches: the category's (TMDB's films and shows, AniList's anime…), else Explore's own choice; Music has none.
-    val explorable = if (media == Media.Music) null else if (store.prefs.categories) media.exploring else store.prefs.exploring
+    val explorable = if (media == Media.Music) null else if (store.prefs.categories) media.exploring else store.prefs.exploringNow
     val exploreOnly = nav.searchExplore && explorable != null
     val here = if (exploreOnly || !nav.searchHere) null else nav.searchOne?.let { id -> store.sources.firstOrNull { it.id == id } } ?: store.current
     // The category's sources, unless every one is asked; Music has none of its own here.
@@ -1424,16 +1430,16 @@ fun SearchScreen(nav: Nav) {
     val edge = if (wide) 28.dp else 20.dp
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Searched in one source, its own size.
-        val cardW = cardWidth(source = here?.id)
+        val card = gridCard(here?.id); val cardW = card.least
         // Streamlah TV: the box, a remote's own keys and what is suggested on the left, what is found on the right (design board tv-lite-search).
         // Without its keys (Settings › Appearance › Keys on the Search page), the page is the other app's, its box typed in with the system's keyboard or a remote app's.
         val tvKeys = Lite.on && store.prefs.orders.tvKeys
         val roomH = maxHeight
         // One source's page: as many across as fit (three at least on a phone), each widened to fill the row. Beside the keys, of what they leave.
         val across = maxWidth - edge * 2 - if (tvKeys) TV_KEYS_WIDTH + edge else 0.dp
-        fun fill(lying: Boolean) = filling(across, if (lying) wideCard(cardW) * .9f else cardW, 14.dp, if (wide) 1 else if (lying) 2 else 3)
+        fun fill(lying: Boolean) = filling(across, card, lying, if (wide) 1 else if (lying) 2 else 3)
         val (columns, eachW) = fill(false)
-        val box: @Composable (Modifier) -> Unit = { m -> Field(nav.query, if (here != null) tr("Search {1}", here.name) else if (all) tr("Search every source") else tr("Search {1}", media.label), m.onFocusChanged { inBox = it.hasFocus; if (!it.isFocused) quiet = false else if (quiet) quiet = false else if (!open && settled && !mouse) { open = true; pressed++ } }.focusProperties { canFocus = settled; if (lines.isNotEmpty() && !tvKeys) down = hint }, icon = Icons.search, onClear = { nav.query.setTextAndPlaceCursorAtEnd("") }, onPress = { if (!open) { open = true; pressed++ } }) { make(nav.query.text.toString().trim()) } }
+        val box: @Composable (Modifier) -> Unit = { m -> Field(nav.query, if (here != null) tr("Search {1}", here.name) else if (all) tr("Search every source") else tr("Search {1}", media.label), m.onFocusChanged { inBox = it.hasFocus; if (!it.isFocused) quiet = false else if (quiet) quiet = false else if (!open && settled && !mouse) { open = true; pressed++ } }.focusProperties { canFocus = settled; if (lines.isNotEmpty() && !tvKeys) down = hint }, icon = Icons.search, onClear = { nav.query.setTextAndPlaceCursorAtEnd("") }, busy = if (exploreOnly) xf?.busy == true else if (once) run?.busy == true else finder.busy, onPress = { if (!open) { open = true; pressed++ } }) { make(nav.query.text.toString().trim()) } }
         // What can be done with a search made before.
         fun recentMenu(q: String) = menuOf(q, null, listOf(Doing(tr("Search for it"), Icons.search) { make(q) }, Doing(tr("Put it in the box"), Icons.edit) { nav.query.setTextAndPlaceCursorAtEnd(q); first.requestFocus() },
             Doing(tr("Remove it"), Icons.close, danger = true) { store.forgetSearch(q) }, Doing(tr("Remove all searches"), Icons.bin, danger = true) { store.clearSearches() }), main = true, art = null)
@@ -1480,8 +1486,14 @@ fun SearchScreen(nav: Nav) {
             val titles = rememberTitles(run, xf.takeIf { asksExplore }, media, all, matching?.let { p -> searchNames(run?.arrivals?.filter { it.source == null }?.flatMap { it.items }.orEmpty().ifEmpty { p.items }) { store.explore.about(it)?.names.orEmpty() } }, aside)
             AsTheEndComes(list, run)
             // Laid out for wide pictures where most of what was found has them.
-            val lying = if (once) acrossIn(titles) else emptySet()
-            val oneLies = Shapes.most(if (here != null) results.singleOrNull()?.pager?.items.orEmpty() else emptyList())
+            val lyingNow = if (once) acrossIn(titles) else emptySet()
+            val oneFound = if (here != null) results.singleOrNull()?.pager?.items.orEmpty() else emptyList()
+            val oneNow = Shapes.most(oneFound)
+            // Or as chosen above them, where there are landscape pictures: for the source searched, or for the category.
+            val shapeOf = if (here != null) here.id else everywhereIn(media.takeIf { !all }); val shapeNow = if (here != null) oneNow else lyingNow.isNotEmpty()
+            val chose = store.acrossOf(shapeOf); val shape = chose ?: shapeNow
+            val lying = if (chose == null) lyingNow else if (chose) EVERY_PART else emptySet(); val oneLies = chose ?: oneNow
+            val shapes = Shapes.any(if (once) remember(titles) { titles.joined.titles.ifEmpty { titles.joined.besides }.take(24).map { it.title } } else oneFound)
             // The film series the words name, atop what was found ("marvel", "fast and furious").
             // Not with a filter it can't answer (a film series has no country, genre or language of its own), nor with Shows chosen.
             val sought = if (once) run?.query.orEmpty() else finder.query
@@ -1520,9 +1532,19 @@ fun SearchScreen(nav: Nav) {
                         // Taken away, the chip goes with the focus in it: Filters has it then, not the box.
                         if (!beside) for ((name, off) in inUse) key("off-$name") { Chip(name, true, after = Icons.close) { off(); ui.launch { filtersAt.take() } } }
                     }
+                    // One press, not a menu; chosen as it would be anyway, it goes by the pictures again.
+                    if (!bare && (once || here != null) && (shapes || shape && chose != null)) SlidingChoice(listOf(tr("Portrait posters"), tr("Landscape posters")), if (shape) 1 else 0, Modifier.testTag("shapes"), height = 36.dp) { i -> store.choseAcross(shapeOf, i == 1, (i == 1) == shapeNow) }
                     if (held > 0 && !bare) Chip(if (aside) tr("Hide them again") else tr("Show {1} left out by filters", held), aside) { aside = !aside }
+                    // Each title once: how many sources have been asked, and a way to ask those left where it stops at the best (a TV, mobile data), rather than only at the end of what was found.
+                    if (once && run != null && !bare && run.total > 1) {
+                        Txt(if (run.busy) tr("Searching {1} of {2} sources", run.answered, run.total) else if (run.waiting) tr("Searched {1} of {2} sources", run.answered, run.total)
+                            else if (run.failed > 0) tr("Searched {1} sources, {2} didn't answer", run.total, run.failed) else tr("Searched {1} sources", run.total),
+                            type.small, Modifier.align(Alignment.CenterVertically).padding(start = 8.dp))
+                        // It goes as it is pressed: the focus goes on to what was found, not to the box.
+                        if (run.waiting && !run.busy) Chip(tr("Search the rest"), false, Modifier.testTag("searchRest"), icon = Icons.search) { store.titles.more(); if (store.platform.keys) ui.launch { found.take() } }
+                    }
                     if (finder.query.isNotEmpty() && !exploreOnly && !once) Txt(
-                        if (finder.busy) tr("Searching  {1} of {2}", finder.answered, finder.total) else if (finder.total > 1) if (finder.failed > 0) tr("Searched {1} sources, {2} didn't answer", finder.total, finder.failed) else tr("Searched {1} sources", finder.total) else "",
+                        if (finder.busy) tr("Searching {1} of {2} sources", finder.answered, finder.total) else if (finder.total > 1) if (finder.failed > 0) tr("Searched {1} sources, {2} didn't answer", finder.total, finder.failed) else tr("Searched {1} sources", finder.total) else "",
                         type.small, Modifier.align(Alignment.CenterVertically).padding(start = 8.dp),
                     )
                 }
@@ -1701,7 +1723,11 @@ internal fun chooseStream(store: Store, nav: Nav, scope: kotlinx.coroutines.Coro
         tubes.forEach { v -> rows += v.name.let { if (it.contains("YouTube", true)) it else "$it  ·  YouTube" } to { nav.playTube(store, t, v) } }
         if (found.isEmpty() && tubes.isEmpty() && nav.sheet === sheet) { nav.sheet = null; nav.closedSheet++; store.notice = why ?: store.onlyTorrents(data) ?: store.scrapersWhy(data) ?: tr("Could not find streams") }
         // Torrents it gave that can't play here: said last, so that they aren't thought missing.
-        else store.leftOutOf(data).takeIf { it > 0 }?.let { n -> rows += tr("Torrents not shown ({1})", n) to { store.notice = store.leftOutWhy() } }
+        else {
+            // The add-ons that gave nothing, each with why (pressed, in full).
+            store.addonsSaid[data].orEmpty().forEach { a -> rows += a.name + "  ·  " + a.why.lineSequence().first() to { store.notice = a.name + "\n" + a.why + if (a.torrents > 0) "\n" + store.leftOutWhy() else "" } }
+            store.leftOutBeside(data).takeIf { it > 0 }?.let { n -> rows += tr("Torrents not shown ({1})", n) to { store.notice = store.leftOutWhy() } }
+        }
     }
     // Closed, or one picked: what is still being looked for isn't wanted.
     scope.launch { snapshotFlow { nav.sheet === sheet }.first { !it }; job.cancel() }
@@ -1729,8 +1755,10 @@ fun Nav.playWatched(store: Store, p: Progress, from: Pair<Tracker, Listed>?) {
 fun Nav.watchSheet(store: Store, p: Progress, from: Pair<Tracker, Listed>?, page: Boolean, gone: () -> Unit = {}) {
     val t = p.title
     // What is read is in chapters, as its card says, and out of Keep reading.
-    val where = if (t.read) p.number?.let { tr("Chapter {1}", it) } else place(p.season, p.number)
-    val out = if (t.read) tr("Remove from Keep reading") else tr("Remove from Keep watching")
+    val where = if (t.read || t.spoken) p.number?.let { tr("Chapter {1}", it) } else place(p.season, p.number)
+    // A novel's chapters kept as sound are in Keep reading too, where Audiobooks isn't shown.
+    val reading = t.read || t.spoken && store.mediaOf(p) == Media.Novels
+    val out = if (reading) tr("Remove from Keep reading") else tr("Remove from Keep watching")
     // Its picture with how far over the choices; going on is the big one, its page the plain one, taking it out in red.
     sheet = if (from != null) Sheet(t.name, listOfNotNull(where, tr("From {1}", from.first.label)).joinToString("  ·  "), listOf(
         (if (t.explored) detailsWord(t) else tr("Search")) to { playWatched(store, p, from) },
@@ -1745,9 +1773,9 @@ fun Nav.watchSheet(store: Store, p: Progress, from: Pair<Tracker, Listed>?, page
             if (p.caughtUp) null else (go to { playWatched(store, p, null) }) to Look.Primary,
             (detailsWord(t) to { push(Screen.DetailsOf(t)) }) to (if (p.caughtUp) Look.Primary else Look.Plain),
             (out to { gone(); store.forget(t) }) to Look.Danger,
-            if (page && store.saved.history.size > 1) ((if (t.read) tr("Clear all of Keep reading") else tr("Clear all of Keep watching")) to { clearWatching(store, store.mediaOf(p)) }) to Look.Danger else null,
+            if (page && store.saved.history.size > 1) ((if (reading) tr("Clear all of Keep reading") else tr("Clear all of Keep watching")) to { clearWatching(store, store.mediaOf(p)) }) to Look.Danger else null,
         )
-        Sheet(t.name, listOfNotNull(where, if (left > 0) tr("{1} min left", left) else null, if (t.ownBook) tr("Your books") else t.source.substringAfter('/')).joinToString("  ·  "), all.map { it.first }, watched = p, looks = { all[it].second })
+        Sheet(t.name, listOfNotNull(where, if (left > 0) tr("{1} min left", left) else null, if (t.ownBook) tr("Your books") else if (t.spoken) Media.Audiobooks.label else t.source.substringAfter('/')).joinToString("  ·  "), all.map { it.first }, watched = p, looks = { all[it].second })
     }
 }
 
@@ -1769,8 +1797,8 @@ fun WatchingScreen(s: Screen.Watching, nav: Nav) {
     val tracked = store.trackers.lists
     val all = remember(store.saved.history, tracked.all, tracked.hidden, s.media, store.prefs.placed) { store.watchingIn(s.media, true) }
     val reading = s.media == Media.Manga || s.media == Media.Novels
-    val cards = store.prefs.cards(store.platform); val posters = reading || s.media == Media.Audiobooks || s.media == Media.Shorts || cards == WatchCards.Posters && !Shapes.row(all.map { it.first.title })
-    val least = if (posters) cardWidth() else if (wide) 240.dp else 160.dp
+    val cards = store.prefs.cards(store.platform); val posters = reading || s.media == Media.Audiobooks || s.media == Media.Shorts || cards == WatchCards.Posters && !Shapes.row(all.map { it.first.title }, asChosen = false)
+    val card = gridCard()
     val first = remember { FocusRequester() }; val back = remember { FocusRequester() }
     val grid = rememberAheadGrid()
     if (store.platform.keys) LaunchedEffect(Unit) { if (s.opened == null || !back.take()) first.take() }
@@ -1784,7 +1812,7 @@ fun WatchingScreen(s: Screen.Watching, nav: Nav) {
             if (store.saved.history.isNotEmpty()) Row(Modifier.pressable(16.dp) { nav.clearWatching(store, s.media) }.padding(horizontal = 10.dp, vertical = 6.dp)) { Txt(tr("Clear all"), type.small) }
         }
         Txt(counted(all.size, "title"), type.small, Modifier.padding(start = edge, top = 4.dp, bottom = 8.dp))
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, least, 14.dp, if (wide || !posters) 1 else 3)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val (cols, w) = if (posters) filling(maxWidth - edge * 2, card, false, if (wide) 1 else 3) else filling(maxWidth - edge * 2, if (wide) 240.dp else 160.dp, 14.dp, 1)
         Margins(14.dp, 70.dp) { LazyVerticalGrid(
             GridCells.Fixed(cols), Modifier.fillMaxSize().scrollBar(grid), grid, PaddingValues(edge, 10.dp, edge, 60.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -1930,7 +1958,7 @@ private fun NamedBelow(name: String, content: @Composable () -> Unit) {
         if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Enter) hovered = true else if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Exit) hovered = false } } }) {
         content()
         if (lit && !LocalStore.current.platform.hasTouch && (hovered || LocalStore.current.prefs.focusNames || !LocalStore.current.platform.isTv)) Box(Modifier.align(Alignment.BottomCenter).layout { m, _ -> val p = m.measure(androidx.compose.ui.unit.Constraints())
-            layout(0, 0) { p.place(-p.width / 2, 6.dp.roundToPx()) } }.background(Ink.base.copy(alpha = .85f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp)) {
+            layout(0, 0) { p.place(-p.width / 2, 6.dp.roundToPx()) } }.thickPane(RoundedCornerShape(8.dp), Ink.base.copy(alpha = .85f)).padding(horizontal = 8.dp, vertical = 3.dp)) {
             Txt(name, type.small.copy(color = Ink.ivory, fontWeight = FontWeight.SemiBold), maxLines = 1)
         }
     }

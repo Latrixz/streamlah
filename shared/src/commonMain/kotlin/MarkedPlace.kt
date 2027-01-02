@@ -63,13 +63,13 @@ internal fun MarkedPlace(player: Player, title: Title, episode: Episode, opens: 
  * be kept (not one of the feed only swiped past); null otherwise.
  */
 @Composable
-internal fun KeepsPlace(player: Player, s: Screen.Play, playing: () -> Episode?) {
+internal fun KeepsPlace(player: CastAware, s: Screen.Play, playing: () -> Episode?) {
     val store = LocalStore.current
     val now = rememberUpdatedState(playing)
     LaunchedEffect(Unit) { while (true) { delay(10_000); if (player.playing) now.value()?.let { store.watchedIn(s, it, player.positionMs, player.durationMs) } } }
     DisposableEffect(Unit) {
         val keep = { if (player.showing) now.value()?.let { store.watchedIn(s, it, player.positionMs, player.durationMs) }; Unit }
-        store.placeNow = keep
-        onDispose { if (store.placeNow === keep) store.placeNow = null }
+        store.placeNow = keep; store.videoNow = player
+        onDispose { if (store.placeNow === keep) store.placeNow = null; if (store.videoNow === player) store.videoNow = null }
     }
 }

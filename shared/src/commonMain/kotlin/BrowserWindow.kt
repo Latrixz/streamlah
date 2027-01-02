@@ -576,7 +576,7 @@ private fun MarksPage(store: Store, nav: Nav, open: (String) -> Unit, openNew: (
     val type = LocalType.current; val wide = LocalWide.current
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .55f)).pressableBare { close() }, if (wide) Alignment.TopEnd else Alignment.BottomCenter) {
         Column(Modifier.clearOfTop().navigationBarsPadding().padding(if (wide) 16.dp else 0.dp).padding(top = if (wide) 96.dp else 40.dp).widthIn(max = 460.dp).fillMaxWidth().fillMaxHeight(if (wide) .86f else 1f)
-            .background(Ink.panel, RoundedCornerShape(24.dp)).border(1.dp, Ink.line, RoundedCornerShape(24.dp)).pressableBare {}.padding(14.dp), Arrangement.spacedBy(10.dp)) {
+            .floating(RoundedCornerShape(24.dp)).pressableBare {}.padding(14.dp), Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(tr("Bookmarks"), type.row, Modifier.weight(1f), 1)
                 Button(tr("Done")) { close() }

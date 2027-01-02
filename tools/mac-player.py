@@ -11,7 +11,7 @@ WANT = "Libmpv Libavcodec Libavdevice Libavformat Libavfilter Libavutil Libswres
 FRAMEWORKS = "AVFoundation CoreAudio AudioToolbox AudioUnit CoreVideo CoreFoundation CoreMedia Metal VideoToolbox OpenGL AppKit Cocoa IOKit IOSurface QuartzCore Security CoreGraphics CoreText MediaPlayer Foundation Carbon GameController CoreServices".split()
 LIBS = "bz2 iconv expat resolv xml2 z c++ objc".split()
 root = pathlib.Path(__file__).resolve().parent.parent
-out = root / "desktopApp/native/macos"; deps = root / ".deps/mpvkit-mac" / VERSION
+out = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else root / "desktopApp/native/macos"; deps = root / ".deps/mpvkit-mac" / VERSION
 stamp = out / "libmpv.version"
 # media-kit's libraries, which this replaces: taken away so only one mpv is beside the app.
 OLD = "libass libavcodec libavfilter libavformat libavutil libdav1d libfreetype libfribidi libharfbuzz libmbedcrypto libmbedtls libmbedx509 libpng16 libswresample libswscale libuchardet libxml2".split()
@@ -19,7 +19,9 @@ OLD = "libass libavcodec libavfilter libavformat libavutil libdav1d libfreetype 
 def get(url):
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "curl/8"})) as r: return r.read()
 
-if stamp.exists() and stamp.read_text().strip() == f"MPVKit {VERSION}" and (out / "libmpv.dylib").exists(): sys.exit(0)
+# Its libavfilter with the filters of Music's effects (tools/apple-avfilter.sh).
+MADE = f"MPVKit {VERSION}, sound effects 3"
+if stamp.exists() and stamp.read_text().strip() == MADE and (out / "libmpv.dylib").exists(): sys.exit(0)
 text = get(f"https://raw.githubusercontent.com/mpvkit/MPVKit/{VERSION}/Package.swift").decode()
 deps.mkdir(parents=True, exist_ok=True)
 for name in WANT:
@@ -34,7 +36,9 @@ for name in WANT:
         shutil.copytree(mac, deps / name, symlinks=True)
     print(name, len(data) // 1_000_000, "MB", flush=True)
 
+subprocess.run(["sh", str(root / "tools/apple-avfilter.sh"), "mac"], check=True)
 def archive(name):
+    if name == "Libavfilter": return root / ".deps/avfilter/macos/libavfilter.a"
     a = deps / name / f"lib{name}.a"
     return a if a.exists() else deps / name / f"{name}.framework" / name
 sdk = subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()
@@ -57,5 +61,5 @@ with tempfile.TemporaryDirectory() as t:
     out.mkdir(parents=True, exist_ok=True)
     for o in OLD: (out / f"{o}.dylib").unlink(missing_ok=True)
     shutil.copy2(made, out / "libmpv.dylib")
-stamp.write_text(f"MPVKit {VERSION}\n")
+stamp.write_text(MADE + "\n")
 print("libmpv.dylib", (out / "libmpv.dylib").stat().st_size // 1_000_000, "MB, MPVKit", VERSION)

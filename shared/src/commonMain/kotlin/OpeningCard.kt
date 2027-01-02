@@ -141,7 +141,7 @@ private const val MOST_PIECES = 12
 /** A stream as it is said while it opens: its name, and its quality where the name doesn't say it. */
 private fun saidOf(l: Stream) = listOfNotNull(l.name.trim().ifEmpty { null }, heightName(l.quality)?.takeIf { !l.name.contains(it, true) && !l.name.contains("${l.quality}p", true) }).joinToString(" · ")
 
-private fun Modifier.glassy(round: Int) = pointerInput(Unit) { detectTapGestures { } }.background(Color(0xF012141A), RoundedCornerShape(round.dp)).border(1.dp, Color.White.copy(alpha = .12f), RoundedCornerShape(round.dp))
+private fun Modifier.glassy(round: Int) = pointerInput(Unit) { detectTapGestures { } }.smokeGlass(RoundedCornerShape(round.dp), Color(0xF012141A), CARD_VEIL, Color.White.copy(alpha = .12f))
 
 /** The art, coming very slowly nearer (still on a TV, and with light graphics), dark only where the card is. */
 @Composable

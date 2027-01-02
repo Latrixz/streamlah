@@ -25,6 +25,18 @@ object OwnPictures : Fetcher.Factory<Uri> {
         if (!a.startsWith(BOOK_COVER) && !a.startsWith(SONG_ART) && !a.startsWith(OWN_PICK)) return null
         return Fetcher { bytes(a)?.let { b -> SourceFetchResult(ImageSource(Buffer().write(b), options.fileSystem), null, DataSource.DISK) as FetchResult } ?: throw IllegalStateException("No picture") }
     }
+    /** The headers a picture that shows by its address alone (what plays: Music's player, the lock screen) is asked for with, by its address: the last few. */
+    @kotlin.concurrent.Volatile private var asked: Map<String, Map<String, String>> = emptyMap()
+    fun asks(url: String, headers: Map<String, String>?) { if (!headers.isNullOrEmpty() && asked[url] != headers) asked = (asked.entries.map { it.key to it.value }.filter { it.first != url }.takeLast(7) + (url to headers)).toMap() }
+    fun headersOf(url: String): Map<String, String>? = asked[url]
+
+    /** Any picture's bytes, one's own or a site's (asked for with [headers]); null where it can't be had. */
+    suspend fun any(url: String, headers: Map<String, String>? = headersOf(url)): ByteArray? = try {
+        if (url.startsWith("own:")) bytes(url)
+        else if (!url.startsWith("http")) null
+        else store?.platform?.send(url, headers.orEmpty() + SignIns.of(url).orEmpty(), null)?.takeIf { it.ok && it.bytes.isNotEmpty() }?.bytes
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
+
     private suspend fun bytes(a: String): ByteArray? {
         val s = store ?: return null
         if (a.startsWith(OWN_PICK)) return (ChosenCover.now?.takeIf { it.first == a }?.second ?: s.saved.music.details.firstOrNull { it.art == a }?.picture)?.let { kotlin.io.encoding.Base64.decode(it) }

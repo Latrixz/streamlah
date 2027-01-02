@@ -30,6 +30,10 @@ class DownloadsTest {
     private val dir = File.createTempFile("down", "").let { it.delete(); it.mkdirs(); it }
     /** The saves whose link grows too old on the way. */
     @Volatile private var lapses = 0
+    /** Servers that are down: the line to them drops, whatever is there of it. */
+    @Volatile private var down = emptySet<String>()
+    /** What the system was told goes, null where nothing. */
+    private val told = java.util.Collections.synchronizedList(ArrayList<String?>())
     /** The saves, from the first, whose server never answers. */
     @Volatile private var mute = 0
     /** Android's leave to see videos: not given yet, given when asked, and how often it was asked for. */
@@ -42,6 +46,8 @@ class DownloadsTest {
             override suspend fun read(name: String) = files[name]
             override suspend fun write(name: String, text: String) { files[name] = text }
             override val metered get() = metered2
+            override fun busy(what: String?, part: Float) { told += what }
+            override suspend fun pace(stream: Stream, most: Int, bytes: Long): Pace? = if (stream.name in down) throw java.io.IOException("timeout") else Pace(1, 1, 0)
             override fun now() = if (clock > 0) clock else real.now()
             override fun places() = listOf(KeepPlace(dir.path + home, "Here", shared)) + more
             override fun pathNow(path: String) = if (home.isEmpty()) path else path.replace(Regex(Regex.escape(dir.path) + "/home\\d"), dir.path + home)
@@ -68,6 +74,7 @@ class DownloadsTest {
                 begun += "${stream.name} ${dir.takeLast(4)}"; names += name; fail?.let { throw it }
                 if (mute-- > 0) awaitCancellation()
                 if (stream.name.startsWith("X")) throw SaveError("refused", stale = true, code = 403)
+                if (stream.name in down) throw java.io.IOException("timeout")
                 if (lapses > 0) { lapses--; told(4, 10, .4f - lapses * .1f); delay(100); throw SaveError("too old", stale = true) }
                 if (steps.isEmpty()) told(5, 10, .5f) else for ((ms, b) in steps) { clock = ms; told(b, 1_000_000_000, b / 1e9f); delay(30) }; gates.getOrPut(dir) { CompletableDeferred() }.await()
                 // A Matroska one is the small video with subtitles inside it.
@@ -334,6 +341,36 @@ class DownloadsTest {
         val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
         lapses = 1; d.add(mine, listOf(e(1)), false, null, 0); until("again", 9000) { begun.size == 2 }
         assertEquals(listOf("A", "A"), begun.map { it.take(1) }); gates.values.forEach { it.complete(Unit) }; until("done") { d.all[0].state == Saved2.Done }
+    }
+    /** Stopped midway and its server gone since: resumed, it goes on with another, from nothing, rather than failing until it is deleted. */
+    @Test fun resumedWithItsServerGone() = on {
+        val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
+        d.add(mine, listOf(e(1)), false, null, 0); until("midway") { d.all[0].part == .5f }; d.pause(d.all[0].id); delay(100)
+        assertEquals("A", d.all[0].from); begun.clear(); down = setOf("A"); steps = listOf(0L to 1_000_000L)
+        d.resume(d.all[0].id); until("the other", 15000) { begun.any { it.startsWith("B") } }
+        assertEquals(listOf("A", "A", "B"), begun.map { it.take(1) }); until("from nothing") { d.all[0].part in .0001f..0.01f }
+        gates.values.forEach { it.complete(Unit) }; until("done") { d.all[0].state == Saved2.Done }; assertEquals("B", d.all[0].from)
+    }
+    /** No server answers (the line is down): what is there stays, to go on with. */
+    @Test fun keptWhileNoneAnswers() = on {
+        val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
+        d.add(mine, listOf(e(1)), false, null, 0); until("midway") { d.all[0].part == .5f }; d.pause(d.all[0].id); delay(100)
+        val kept = File(d.all[0].dir).also { it.mkdirs() }.resolve("video.part").also { it.writeText("half") }
+        begun.clear(); down = setOf("A", "B"); d.resume(d.all[0].id); until("failed", 30000) { d.all[0].state == Saved2.Failed }
+        assertTrue(begun.all { it.startsWith("A") }, "$begun"); assertTrue(kept.exists()); assertEquals(.5f, d.all[0].part); assertEquals("A", d.all[0].from)
+        // The line back: on from there, with the same.
+        down = emptySet(); begun.clear(); d.resume(d.all[0].id); until("on") { begun.size == 1 }; assertEquals("A", begun[0].take(1)); assertTrue(kept.exists())
+    }
+    /** From one to the next the system hears of no end: Android's service would stop, and may not begin again out of sight. */
+    @Test fun busyToTheLast() = on {
+        val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
+        s.setPrefs { it.copy(downloadsAtOnce = 1) }; told.clear()
+        d.add(mine, (1..3).map { e(it) }, false, null, 0)
+        for (n in 1..3) { until("$n begun") { begun.size == n }; if (n < 3) gates.getOrPut(d.all.first { it.data == "d$n" }.dir) { CompletableDeferred() }.complete(Unit) }
+        assertTrue(told.isNotEmpty() && null !in told, "$told")
+        gates.getOrPut(d.all.first { it.data == "d3" }.dir) { CompletableDeferred() }.complete(Unit); until("over") { told.last() == null }
+        // Held for Wi-Fi, nothing goes: the service isn't kept for it.
+        metered2 = true; d.add(mine, listOf(e(4)), false, null, 0); until("held") { d.all.any { it.why == "Waiting for Wi-Fi" } }; until("let go") { told.last() == null }
     }
     /** Servers that refuse their links at once aren't counted among those tried: the ninth has it. */
     @Test fun refusedArentCounted() = on {

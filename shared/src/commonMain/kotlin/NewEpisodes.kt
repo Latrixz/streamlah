@@ -177,9 +177,9 @@ class Arrivals(private val store: Store) {
 @Composable
 fun BannerTag(text: String, modifier: Modifier = Modifier) {
     val type = LocalType.current
-    Row(modifier.background(Color.Black.copy(alpha = .55f), RoundedCornerShape(12.dp)).padding(horizontal = 11.dp, vertical = 5.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-        Box(Modifier.size(7.dp).background(Ink.pandan, RoundedCornerShape(4.dp)))
-        Txt(text.uppercase(), type.small.copy(color = Ink.pandan, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = .8.sp), maxLines = 1)
+    Row(modifier.smokeGlass(RoundedCornerShape(12.dp), Color.Black.copy(alpha = .55f)).padding(horizontal = 11.dp, vertical = 5.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        Box(Modifier.size(7.dp).background(Ink.glow, RoundedCornerShape(4.dp)))
+        Txt(text.uppercase(), type.small.copy(color = Ink.glow, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = .8.sp), maxLines = 1)
     }
 }
 
@@ -194,7 +194,7 @@ fun NewSince(store: Store, nav: Nav, quiet: Boolean, modifier: Modifier) {
     if (all.isEmpty() || !quiet) return
     val type = LocalType.current
     LaunchedEffect(all) { delay(9000); a.said() }
-    Row(modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp).widthIn(max = 480.dp).fillMaxWidth().swipeAway(all) { a.said() }.background(Color(0xF71E2027), RoundedCornerShape(20.dp)).border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(20.dp)).padding(10.dp),
+    Row(modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp).widthIn(max = 480.dp).fillMaxWidth().swipeAway(all) { a.said() }.smokeGlass(RoundedCornerShape(20.dp), Color(0xF71E2027), CARD_VEIL, Color.White.copy(alpha = .16f)).padding(10.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Box(Modifier.size(40.dp).background(Ink.pandan, RoundedCornerShape(12.dp)), Alignment.Center) { Txt(all.size.toString(), type.label.copy(color = Ink.on, fontWeight = FontWeight.Black)) }
         Column(Modifier.weight(1f)) {

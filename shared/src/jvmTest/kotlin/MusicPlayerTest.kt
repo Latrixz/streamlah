@@ -65,6 +65,18 @@ class MusicPlayerTest {
         slow.found.getValue("1").complete(true); delay(600); time += 1_500; delay(300); assertEquals(4_500, heard.sum())
         p.stop(); assertEquals(0L, heard.last())
     }
+    /** Its address breaks in the middle: asked for again and on from there, once; broken again at once it goes on to the next. Heard on for a while, it may be asked for again. */
+    @Test fun brokenMidway() = run { p, out, slow ->
+        out.pos = 0; out.events!!.failed(null); delay(300)
+        assertEquals(listOf("u0" to 0L, "u0" to 50_000L), out.opened.toList()); assertNull(p.failed); assertEquals("0", p.now?.id); assertTrue(p.playing)
+        out.pos = 70_000; delay(400); out.events!!.failed(null); delay(300); assertEquals("u0" to 70_000L, out.opened.last()); assertEquals(3, out.opened.size)
+        slow.found.getValue("1").complete(true); out.events!!.failed(null); delay(400); assertEquals("u1" to 0L, out.opened.last()); assertEquals("1", p.now?.id)
+    }
+    /** Broken while paused: a new address, and still paused. */
+    @Test fun brokenPaused() = run { p, out, _ ->
+        p.pause(); delay(300); out.events!!.failed(null); delay(300)
+        assertEquals("u0" to 50_000L, out.opened.last()); assertFalse(out.going); assertFalse(p.playing); assertNull(p.failed)
+    }
     /** The sleep timer pauses at its time; turned off it doesn't; at the end of the song nothing follows. */
     @Test fun sleeps() = run { p, out, _ ->
         p.sleep(15); time = 14 * 60_000L; delay(400); assertTrue(p.playing); assertNotNull(p.sleepAt)
@@ -104,5 +116,49 @@ class MusicPlayerTest {
         // Pressed on before its turn was looked at.
         p.next(); p.next(); p.next(); delay(400); assertEquals("3", p.now?.id); assertTrue(said.isEmpty()); assertTrue(low > 0)
         p.play(listOf(first)); assertNull(p.queue.radio); inside.cancel()
+    }
+
+    private fun like(id: String) = Song(id, id, DeezerSongs.ID, "A")
+    /** A player whose [found] are like any last song, told when the test says so. */
+    private fun goingOn(found: List<Song>, f: suspend CoroutineScope.(MusicPlayer, Out, CompletableDeferred<Unit>, () -> Int, List<String>) -> Unit) = runBlocking {
+        val out = Out(); val said = mutableListOf<String>(); val inside = CoroutineScope(coroutineContext + Job()); val answer = CompletableDeferred<Unit>(); var asked = 0; var look: Job? = null
+        val has = object : MusicSource { override val id = "any"; override val name = "Any"; override suspend fun home() = emptyList<MusicShelf>(); override suspend fun search(query: String) = MusicFound(); override suspend fun page(item: MusicItem) = throw MusicError("")
+            override suspend fun stream(t: Song) = if ("no" in t.id) throw SongNotFound("none") else MusicStream("u" + t.id) }
+        val p = MusicPlayer(inside, { out }, { has }, { null }, {}, { said += it })
+        p.onLast = { if (look?.isActive != true) { asked++; val s = p.now!!; look = inside.launch { answer.await(); p.goesOn(s, found) } } }; p.looking = { look?.isActive == true }
+        try { f(p, out, answer, { asked }, said) } finally { inside.cancel() }
+    }
+    private val album = listOf(Song("a", "a", "any"), Song("b", "b", "any"))
+    private val MusicPlayer.ids get() = queue.songs.map { it.id }
+
+    /** At an album's last song, not before, songs like it are asked for, and readied to follow without a gap; what the person adds comes before them. */
+    @Test fun goesOnAfterLast() = goingOn(listOf(like("1"), like("2"))) { p, out, answer, asked, said ->
+        val from = MusicItem(MusicKind.Album, "al", "Album", "any"); answer.complete(Unit)
+        p.play(album, from = from); delay(200); assertEquals(0, asked()); assertEquals(listOf("a", "b"), p.ids)
+        p.next(); delay(200); assertEquals(listOf("a", "b", "1", "2"), p.ids); assertEquals("u1", out.readied); assertEquals(from, p.queue.from); assertEquals("b", p.queue.radio?.id)
+        p.add(listOf(Song("mine", "mine", "any"))); assertEquals(listOf("a", "b", "mine", "1", "2"), p.ids)
+        p.next(); p.next(); delay(200); assertEquals("1", p.now?.id); assertNull(p.queue.from); assertEquals(1, asked()); assertTrue(said.isEmpty())
+    }
+    /** Next pressed, or the song over, before they are found: waited for, and on to the first; paused meanwhile, it stays paused. */
+    @Test fun waitedFor() {
+        goingOn(listOf(like("1"))) { p, out, answer, _, _ -> p.play(album.take(1)); delay(150); p.next(); delay(100); assertEquals("a", p.now?.id); assertFalse(out.going); assertTrue(p.buffering); answer.complete(Unit); delay(150); assertEquals("1", p.now?.id); assertTrue(out.going) }
+        goingOn(listOf(like("1"))) { p, out, answer, _, _ -> p.play(album.take(1)); delay(150); out.going = false; out.events!!.ended(); delay(100); p.pause(); answer.complete(Unit); delay(150); assertEquals("1", p.now?.id); assertFalse(p.playing); assertFalse(out.going) }
+        goingOn(emptyList()) { p, out, answer, _, _ -> p.play(album.take(1)); delay(150); out.going = false; out.events!!.ended(); delay(100); answer.complete(Unit); delay(150); assertEquals("a", p.now?.id); assertFalse(p.playing); assertFalse(p.buffering) }
+        goingOn(emptyList()) { p, _, answer, _, _ -> p.play(album.take(1)); delay(150); p.next(); answer.complete(Unit); delay(150); assertNull(p.now) }
+    }
+    /** Not while it repeats, is to pause after this one, or its queue was cleared; Repeat all pressed at an album's end is the album alone. */
+    @Test fun endsWhereAsked() = goingOn(listOf(like("1"), like("2"))) { p, _, answer, asked, _ ->
+        answer.complete(Unit); p.repeat(Repeat.All); p.play(album, 1); delay(150); assertEquals(0, asked())
+        p.holdAfter = true; p.repeat(Repeat.Off); delay(100); assertEquals(0, asked())
+        p.hold(false); delay(100); assertEquals(listOf("a", "b", "1", "2"), p.ids)
+        p.repeat(Repeat.All); delay(50); assertEquals(listOf("a", "b"), p.ids); p.repeat(Repeat.Off); delay(100); assertEquals(4, p.ids.size)
+        val n = asked(); p.clearAfter(); delay(100); assertEquals(listOf("a", "b"), p.ids); assertEquals(n, asked())
+        p.play(listOf(Song("r", "r", "any", live = true))); delay(100); assertEquals(n, asked())
+    }
+    /** Nothing like it, or nothing like it that plays here: the search's other results follow, unsaid; without any it ends. */
+    @Test fun otherwise() {
+        goingOn(emptyList()) { p, out, answer, _, _ -> answer.complete(Unit); p.play(album.take(1), orElse = listOf(Song("x", "x", "any"))); delay(200); assertEquals(listOf("a", "x"), p.ids); assertEquals("ux", out.readied) }
+        goingOn((1..14).map { like("no$it") }) { p, out, answer, _, said -> answer.complete(Unit); p.play(album.take(1), orElse = listOf(Song("x", "x", "any"))); delay(300); assertEquals(listOf("a", "x"), p.ids); assertEquals("ux", out.readied); assertTrue(said.isEmpty()) }
+        goingOn((1..14).map { like("no$it") }) { p, out, answer, asked, said -> answer.complete(Unit); p.play(album.take(1)); delay(300); assertEquals(listOf("a"), p.ids); assertNull(out.readied); assertEquals(1, asked()); assertTrue(said.isEmpty()) }
     }
 }

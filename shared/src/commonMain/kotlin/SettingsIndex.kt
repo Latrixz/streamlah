@@ -50,6 +50,30 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Live to "Live TV on Home",
     Part.Live to "Shape of channels",
     Part.Live to "Channels in the row",
+    Part.Music to "Player's look",
+    Part.Music to "Change how music sounds",
+    Part.Music to "Equaliser and effects",
+    Part.Music to "Audio quality",
+    Part.Music to "Songs over Wi-Fi",
+    Part.Music to "Songs' quality",
+    Part.Music to "Songs over mobile data",
+    Part.Music to "Music sources",
+    Part.Music to "Order of music sources",
+    Part.Music to "Statistics",
+    Part.Music to "Import listening history",
+    Part.Music to "From song to song",
+    Part.Music to "Same volume for every song",
+    Part.Music to "Blend songs",
+    Part.Music to "Skip silence at the end",
+    Part.Music to "Keep playing similar songs",
+    Part.Music to "Leaving Streamlah",
+    Part.Music to "When Streamlah is swiped away",
+    Part.Music to "Song lyrics",
+    Part.Music to "Size of the lyrics",
+    Part.Music to "Lyrics in Latin letters",
+    Part.Music to "Translated lyrics",
+    Part.Music to "Translate into",
+    Part.Appearance to "Music player's look",
     Part.Watching to "History",
     Part.Watching to "Keep what I watch",
     Part.Watching to "Ask before moving my place",
@@ -65,6 +89,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Watching to "Update the library",
     Part.Watching to "Skip finished titles",
     Part.Watching to "Collections to update",
+    Part.Watching to "Unread count on Updates",
     Part.Watching to "Search",
     Part.Watching to "Suggest titles while I type",
     Part.Watching to "Clear my searches",
@@ -80,7 +105,11 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Backup to "Import a Nuvio collection",
     Part.Appearance to "Theme",
     Part.Appearance to "Your themes",
-    Part.Appearance to "Glass effect",
+    Part.Player to "Ambient light", Part.Appearance to "Ambient light", Part.Appearance to "Liquid glass",
+    Part.Ambient to "Look", Part.Ambient to "The light", Part.Ambient to "Brightness", Part.Ambient to "How far down", Part.Ambient to "Softness", Part.Ambient to "Drifting", Part.Ambient to "Its colours", Part.Ambient to "Richness", Part.Ambient to "Colour of the light",
+    Part.Ambient to "Try it with", Part.Ambient to "In the black bars", Part.Ambient to "Light in the black bars", Part.Ambient to "Fade at the edges", Part.Ambient to "How closely it follows the video", Part.Ambient to "Back to how it was",
+    Part.Glass to "Liquid glass", Part.Glass to "Glass in the video player", Part.Glass to "Look", Part.Glass to "The glass", Part.Glass to "Blur", Part.Glass to "Bending at the edges", Part.Glass to "Light on the edge", Part.Glass to "See-through", Part.Glass to "Its colours", Part.Glass to "Richness", Part.Glass to "Colour in the glass",
+    Part.Glass to "Movement", Part.Glass to "Liquid movement", Part.Glass to "Back to how it was", Part.Glass to "The Glass theme is on", Part.Glass to "Less see-through is on",
     Part.Appearance to "Light by day, dark at night",
     Part.Appearance to "Opening animation",
     Part.Appearance to "Snow at Christmas",
@@ -104,6 +133,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Appearance to "Title page",
     Part.Appearance to "Cards",
     Part.Appearance to "Poster size",
+    Part.Appearance to "Keep watching size",
+    Part.Appearance to "Search and Library size",
     Part.Appearance to "Corners",
     Part.Appearance to "Titles",
     Part.Appearance to "Keep watching",
@@ -131,6 +162,11 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Appearance to "Screen edges",
     Part.Appearance to "Clock on Home",
     Part.Appearance to "Screensaver",
+    Part.Appearance to "The TV's home screen",
+    Part.Appearance to "Keep watching",
+    Part.Appearance to "Library",
+    Part.Appearance to "New episodes",
+    Part.Appearance to "For you",
     Part.Appearance to "This device",
     Part.Appearance to "Graphics",
     Part.Appearance to "Hide the status bar",
@@ -161,6 +197,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Tabs to "A Home for each kind",
     Part.Tabs to "One Home for everything",
     Part.Tabs to "Explore",
+    Part.Tabs to "Library",
     Part.Tabs to "Kinds on Home's button",
     Part.Tabs to "Tabs",
     Part.Tabs to "Start on",
@@ -243,10 +280,25 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Services to "Your own AI",
     Part.Services to "On this device",
     Part.Models to "Models",
+    Part.MpvFiles to "Use them on this device",
+    Part.MpvFiles to "Add files",
+    Part.MpvFiles to "Files",
+    Part.MpvFiles to "What mpv said last time",
     Part.Network to "Secure DNS",
     Part.Network to "Proxy",
     Part.Network to "Where GitHub is blocked",
     Part.Network to "GitHub mirror",
+    Part.Features to "Everything",
+    Part.Features to "Just streaming",
+    Part.Features to "Watch and listen",
+    Part.Features to "Live TV",
+    Part.Features to "Music",
+    Part.Features to "Audiobooks",
+    Part.Features to "Readers",
+    Part.Features to "Manga",
+    Part.Features to "Novels",
+    Part.Features to "Web",
+    Part.Features to "Browser",
     Part.Advanced to "Finding faults",
     Part.Advanced to "Logs",
     Part.Advanced to "Space",
@@ -270,6 +322,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Space to "Unlock with face",
     Part.Space to "Unlock with fingerprint or face",
     Part.Space to "Lock when I leave the app",
+    Part.Space to "Lock when the screen locks",
     Part.Space to "Pause when I leave the app",
     Part.Space to "Change the password",
     Part.Space to "Move extensions in",
@@ -289,6 +342,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Playback",
     Part.Player to "Hardware decoding",
     Part.Player to "Built-in player",
+    Part.Player to "Your mpv files",
     Part.Player to "Remove mpv",
     Part.Player to "Read ahead",
     Part.Player to "Rewind buffer",
@@ -310,6 +364,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Where the buttons go",
     Part.Player to "Hold for twice the speed",
     Part.Player to "Show the picture's size",
+    Part.Player to "Ending time",
     Part.Player to "Previews on the timeline",
     Part.Player to "While a video opens",
     Part.Player to "Streams while it opens",
@@ -348,6 +403,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Surround sound",
     Part.Player to "Language",
     Part.Player to "Show them when a video has some",
+    Part.Player to "Use forced subtitles",
+    Part.Player to "Hide sound descriptions (SDH)",
     Part.Player to "Subtitle 2",
     Part.Player to "Timing",
     Part.Player to "Time them by speech",
@@ -372,6 +429,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "IntroDB key",
     Part.Player to "Send skip times",
     Part.Player to "Small window when I leave",
+    Part.Player to "Show videos in media controls",
     Part.Player to "Open the player",
     Part.Player to "Turn the phone with the video",
     Part.Player to "Time and battery",
@@ -409,6 +467,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Manga to "Pages",
     Part.Manga to "Page fit",
     Part.Manga to "Page turn",
+    Part.Manga to "Panel by panel",
+    Part.Manga to "The other panels",
     Part.Manga to "Look",
     Part.Manga to "Tint strength",
     Part.Manga to "Brightness",
@@ -446,8 +506,8 @@ val secondPlayerSettings = setOf("Built-in player", REMOVE_MPV)
 /** Only once the second player is downloaded. */
 const val REMOVE_MPV = "Remove mpv"
 /** Names a line is found by too, in any language: what is on it under its own name (the players), not translated. */
-val settingsAlso = mapOf("Built-in player" to listOf("mpv", "ExoPlayer"), "Models" to listOf("Qwen", "offline", "AI"), "On this device" to listOf("Qwen", "offline"),
-    "Subtitles" to listOf("OpenSubtitles", "SubDL", "SubSource"), "Torrents" to listOf("Real-Debrid", "AllDebrid", "TorBox"), "Catalogs in Explore" to listOf("Trakt", "Simkl", "TMDB", "AniList", "MyAnimeList"), "Explore and skip times" to listOf("TMDB", "IntroDB"), "Offer to skip intro, recap and credits" to listOf("AniSkip", "IntroDB"))
+val settingsAlso = mapOf("Your mpv files" to listOf("mpv.conf", "input.conf", "Lua", "script", "shader"), "Player's look" to listOf("theme", "record", "vinyl", "cassette"), "Music player's look" to listOf("vinyl", "cassette"), "Change how music sounds" to listOf("equalizer", "EQ", "bass", "effect"), "Equaliser and effects" to listOf("equalizer", "EQ", "bass", "slowed", "sped up", "reverb", "treble", "pitch", "semitone", "speed", "tempo", "faster", "slower", "karaoke"), "Ambient light" to listOf("ambient mode", "glow"), "Light in the black bars" to listOf("ambient", "glow"), "How closely it follows the video" to listOf("delay", "ambient"), "Liquid glass" to listOf("Glass effect"), "Built-in player" to listOf("mpv", "ExoPlayer"), "Models" to listOf("Qwen", "offline", "AI"), "On this device" to listOf("Qwen", "offline"),
+    "Subtitles" to listOf("OpenSubtitles", "SubDL", "SubSource"), "Torrents" to listOf("Real-Debrid", "AllDebrid", "TorBox"), "Catalogs in Explore" to listOf("Trakt", "Simkl", "TMDB", "AniList", "MyAnimeList", "MangaBaka"), "Explore and skip times" to listOf("TMDB", "IntroDB"), "Offer to skip intro, recap and credits" to listOf("AniSkip", "IntroDB"))
 /** Lines a TV hasn't: not offered by search there. */
 val notTvSettings = setOf("Snow at Christmas", "App icon")
 /** Lines only a TV has: not offered by search elsewhere. */
@@ -457,18 +517,41 @@ val keysOnlySettings = setOf("Changing channels", "Change channels like a TV", "
 /** Lines only from 1 to 25 December ([snowSeason]): not offered by search the rest of the year, as they aren't there. */
 val christmasSettings = setOf("Snow at Christmas", "Christmas touches")
 /** Player's lines only a touch screen has (its Touch tab). */
-val touchOnlySettings = setOf("Small window when I leave", "Open the player", "Turn the phone with the video", "Time and battery", "Swipe on the left", "Swipe on the right", "Double tap to move", "Double tap the middle to pause", "Hide everything in Shorts", "Swipe sideways to seek")
+val touchOnlySettings = setOf("Small window when I leave", "Show videos in media controls", "Open the player", "Turn the phone with the video", "Time and battery", "Swipe on the left", "Swipe on the right", "Double tap to move", "Double tap the middle to pause", "Hide everything in Shorts", "Swipe sideways to seek")
 /** The lines of Settings' own list that aren't a page of Settings, and what else each is found by: search shows the line itself. */
 val frontSettings = mapOf("Ask who's watching at the start" to listOf("profile"), "Add extensions" to listOf("A link, a short code, or search", "repo", "add-on"), "Discover" to listOf("directory"), "Installed" to listOf("extensions"),
     "Update extensions by themselves" to emptyList(), "Find sources added twice" to listOf("duplicate", "Added twice"), "Watch party" to emptyList(), "Version" to listOf("Check for updates"), "Developer" to emptyList())
 /** Whether a page has this line now: some come only with what is chosen above them, and search doesn't offer what isn't there. */
 fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean { val p = store.prefs; return when (part to name) {
-    Part.Appearance to "Glass effect" -> p.room != Room.Glass
+    Part.Music to "Songs over Wi-Fi", Part.Music to "Songs over mobile data" -> store.platform.hasMobile
+    Part.Music to "Songs' quality" -> !store.platform.hasMobile
+    Part.Music to "Leaving Streamlah", Part.Music to "When Streamlah is swiped away" -> store.platform.swipedAway
+    Part.Music to "Translate into" -> store.saved.music.under.meaning
+    Part.Appearance to "The TV's home screen", Part.Appearance to "Keep watching", Part.Appearance to "Library", Part.Appearance to "New episodes", Part.Appearance to "For you" -> store.platform.hasHomeRows
+    // The page itself is found by that name.
+    Part.Glass to "Liquid glass" -> false
+    Part.Glass to "The Glass theme is on" -> p.room == Room.Glass
+    Part.Glass to "Less see-through is on" -> (p.room == Room.Glass || p.glassy) && p.solid
+    Part.Glass to "Glass in the video player", Part.Glass to "Look", Part.Glass to "The glass", Part.Glass to "Light on the edge", Part.Glass to "See-through", Part.Glass to "Its colours", Part.Glass to "Colour in the glass" -> glassSet(p)
+    Part.Glass to "Blur", Part.Glass to "Richness" -> glassSet(p) && store.glassLiquid
+    Part.Glass to "Bending at the edges" -> glassSet(p) && store.glassLiquid && glassBends
+    Part.Glass to "Movement", Part.Glass to "Liquid movement" -> glassSet(p) && store.drifts
+    Part.Glass to "Back to how it was" -> glassSet(p) && p.lights.glass != GlassStyle()
+    Part.Ambient to "Look" -> !Lite.on
+    Part.Ambient to "The light", Part.Ambient to "How far down" -> pagesLit(p)
+    Part.Ambient to "Try it with" -> pagesLit(p) && store.rows.isNotEmpty()
+    Part.Ambient to "Drifting" -> pagesLit(p) && store.drifts
+    Part.Ambient to "Brightness", Part.Ambient to "Softness", Part.Ambient to "Its colours", Part.Ambient to "Richness", Part.Ambient to "Colour of the light" -> pagesLit(p) || p.lights.bars.on
+    Part.Ambient to "Fade at the edges" -> p.lights.bars.on
+    Part.Ambient to "How closely it follows the video" -> p.lights.bars.on && !store.glowStill
+    Part.Ambient to "Back to how it was" -> !Lite.on && p.lights.pages != PageLight() || p.lights.bars.on && p.lights.bars != BarLight(on = true)
+    Part.Player to "Show videos in media controls" -> store.platform.tellsWatching
     Part.Player to "Torrent details" -> store.torrents.withPeers
     Part.Player to "Show as it starts" -> p.startRating
     Part.Player to "Streams while it opens" -> p.orders.openingArt
     Part.Player to "Show details after" -> p.pauseDetails
     Part.Appearance to "Keys on the Search page" -> Lite.on
+    Part.Appearance to "Keep watching size", Part.Appearance to "Search and Library size" -> store.platform.isTv
     Part.Appearance to "Categories on Home" -> Lite.on && p.categories
     Part.Appearance to "Home style", Part.HomeRows to "Out today in the banner" -> !Lite.on
     Part.Downloads to "Add new songs by itself", Part.Downloads to "Folders to look in" -> store.ownSongs.files != null
@@ -476,9 +559,15 @@ fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean
     Part.Downloads to "Songs you removed" -> store.ownSongs.files != null && store.ownSongs.kept.removed.isNotEmpty()
     Part.Backup to "Books in the backup" -> store.ownBooks.books.isNotEmpty()
     Part.Player to "Video cache" -> store.platform.videoCache != null
+    // Only once a page that read it has something to show: the page says it.
+    Part.MpvFiles to "What mpv said last time" -> false
     Part.Player to "Clear video cache" -> store.platform.videoCache != null && p.videoCacheMb(store.platform.isTv) > 0
     Part.Live to "Channel numbers" -> store.surfs
+    Part.Tabs to "Library" -> !store.platform.mobile
+    Part.Appearance to "Music player's look" -> Feature.Music.on
+    Part.Features to "Audiobooks", Part.Features to "Readers", Part.Features to "Manga", Part.Features to "Novels", Part.Features to "Web", Part.Features to "Browser" -> !Lite.on
     Part.Watching to "Every kind in one Library" -> p.categories
+    Part.Watching to "Unread count on Updates" -> !Lite.on
     Part.Player to "Darkness" -> p.controlShade == Shade.Own
     Part.Player to "Streams in other languages or qualities" -> mineOf(p) != null
     Part.Player to "Intro and openings", Part.Player to "Recap", Part.Player to "Credits and endings" -> p.skips
@@ -490,6 +579,7 @@ fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean
     Part.Novels to "See-through background" -> p.ambience.clock.on && !p.bookPages
     Part.Manga to "See-through background" -> p.reader.clock.on
     Part.Manga to "Tint strength" -> p.reader.tint != PageTint.None
+    Part.Manga to "The other panels" -> p.reader.panels
     Part.Manga to "Translation", Part.Manga to "Translate into", Part.Manga to "Translate with" -> store.platform.readsPictures
     Part.Services to "Translation style" -> ownAiOf(p, store.saved.keys) != null
     Part.Space to "Locking", Part.Space to "What's in it", Part.Space to "Only in this space", Part.Space to "Speed videos start at", Part.Space to "Move NSFW titles in", Part.Space to "Move them in by themselves", Part.Space to "Choose titles to move in", Part.Space to "Move other titles out" -> store.space != null
@@ -506,3 +596,8 @@ fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean
     Part.Remote to "Add a TV or computer" -> !store.remoteHost.can
     else -> true
 } }
+
+/** Glass is on, so its page has its lines. */
+private fun glassSet(p: Prefs) = (p.room == Room.Glass || p.glassy) && !p.solid
+/** Pages are lit, so their light has its lines. */
+private fun pagesLit(p: Prefs) = !Lite.on && p.lights.pages.look != LightLook.Off

@@ -29,7 +29,11 @@ fun parseLyrics(text: String): Lyrics? {
 fun Lyrics.lineAt(ms: Long): Int = lines.indexOfLast { (at, _) -> at != null && at <= ms }
 
 /** Words LRCLIB has for a search: of which song, and whether each line says when it is sung. */
-@Immutable class WordsFound(val title: String, val artist: String?, val album: String?, val ms: Long, val text: String) { val timed get() = parseLyrics(text)?.timed == true }
+@Immutable class WordsFound(val title: String, val artist: String?, val album: String?, val ms: Long, val text: String) {
+    val words by lazy { parseLyrics(text) }; val timed get() = words?.timed == true
+    /** Its language, by its English name ([tongueOf]); null where that isn't sure. */ val tongue by lazy { words?.let(::tongueOf) }
+    val first by lazy { words?.let(::firstSung) }
+}
 
 /**
  * Words for songs: those the person chose or pasted ([own]), else the source's own (their server), else LRCLIB's (lrclib.net: open, no
@@ -111,23 +115,33 @@ class MusicFacts(private val platform: Platform) {
     private var last = 0L
     private val agent = mapOf("User-Agent" to "StreamLah/$APP_VERSION ( https://github.com/Latrixz/streamlah )", "Accept" to "application/json")
 
-    /** [s] with an album and its picture where it had none; null where nothing was found. */
-    suspend fun fill(s: Song): Song? = one.withLock {
+    /** [s] with an album and its picture where it had none; null where nothing was found. [folder]: what its file's folder is called, often its album: that one's where the song is on it. */
+    suspend fun fill(s: Song, folder: String? = null): Song? = one.withLock {
         if (s.live || s.art != null && s.album != null || s.artist == null) return null
         if (known.containsKey(s.key)) return known[s.key]
         val wait = 1100 - (platform.now() - last); if (wait > 0) kotlinx.coroutines.delay(wait)
         last = platform.now()
         val got = runCatching {
-            val q = encodePart("recording:\"${s.title.replace("\"", "")}\" AND artist:\"${s.artist.replace("\"", "")}\"")
-            val a = platform.send("https://musicbrainz.org/ws/2/recording/?query=$q&fmt=json&limit=15", agent, null, "GET")
-            if (!a.ok) return@runCatching null
-            val recordings = (Json.parseToJsonElement(a.text) as JsonObject)["recordings"] as? JsonArray ?: return@runCatching null
+            val about = "recording:\"${s.title.replace("\"", "")}\" AND artist:\"${s.artist.replace("\"", "")}\""
+            suspend fun ask(q: String): List<JsonObject>? {
+                suspend fun once() = platform.send("https://musicbrainz.org/ws/2/recording/?query=${encodePart(q)}&fmt=json&limit=15", agent, null, "GET")
+                // It is often too busy for a moment: asked twice more, a little later each time.
+                var a = once(); for (n in 1..2) if (a.code == 503) { kotlinx.coroutines.delay(2_000L * n); last = platform.now(); a = once() }
+                return if (!a.ok) null else ((Json.parseToJsonElement(a.text) as JsonObject)["recordings"] as? JsonArray)?.mapNotNull { it as? JsonObject }
+            }
+            // On the album it is said to be on, where that is known; of all it is on, else.
+            val on = (s.album ?: folder)?.replace("\"", "")?.trim()?.takeIf { it.isNotEmpty() }
+            fun JsonObject.onIt() = musicText("title").equals(on, true)
+            fun JsonObject.releases() = (this["releases"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            val there = on?.let { ask("$about AND release:\"$it\"") ?: return@runCatching null }?.filter { r -> r.releases().any { it.onIt() } }.orEmpty()
+            if (on != null && there.isEmpty()) { kotlinx.coroutines.delay(1100); last = platform.now() }
+            val recordings = there.ifEmpty { ask(about) ?: return@runCatching null }
             // By this very artist and of this very name, not another of the same words.
             fun JsonObject.by() = (this["artist-credit"] as? JsonArray)?.firstOrNull()?.let { it as? JsonObject }?.musicText("name")
-            val same = recordings.mapNotNull { it as? JsonObject }.filter { ((it["score"] as? JsonPrimitive)?.intOrNull ?: 0) >= 90 && it.by().equals(s.artist, true) && it.musicText("title").equals(s.title, true) }
+            val same = recordings.filter { ((it["score"] as? JsonPrimitive)?.intOrNull ?: 0) >= 90 && it.by().equals(s.artist, true) && it.musicText("title").equals(s.title, true) }
             // A live or other version says so in its disambiguation: the plain one first.
             val releases = same.filter { it.musicText("disambiguation") == null }.ifEmpty { same }
-                .flatMap { r -> (r["releases"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject } }
+                .flatMap { it.releases() }.let { all -> all.filter { it.onIt() }.ifEmpty { all } }
             // The album it first came out on: official, an album, not a compilation or a live one; the earliest.
             fun JsonObject.group() = this["release-group"] as? JsonObject
             fun JsonObject.plain() = musicText("status") == "Official" && group()?.musicText("primary-type") == "Album" && (group()?.get("secondary-types") as? JsonArray).isNullOrEmpty()

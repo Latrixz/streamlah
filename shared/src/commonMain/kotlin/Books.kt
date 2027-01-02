@@ -93,7 +93,11 @@ class BookPlayer(private val store: Store) : MusicSource {
             val d = if (here == null && (partial || episodes.size < 2)) runCatching { store.details(t) }.getOrNull() else null
             val all = here?.ifEmpty { null } ?: d?.episodes?.takeIf { it.isNotEmpty() }?.let { queue(it, it.firstOrNull { x -> x.data == e.data } ?: it.first()) } ?: episodes
             val at = all.indexOfFirst { it.data == e.data }.takeIf { it >= 0 } ?: 0
-            val cover = d?.title?.poster ?: t.poster ?: art
+            val told = d?.title?.takeIf { it.poster != null } ?: t
+            // The poster it shows with elsewhere; one its site gives only with headers is asked for with them on the lock screen too.
+            val cover = store.coverOf(t) ?: store.standInOf(t) ?: told.poster ?: art
+            told.poster?.let { OwnPictures.asks(it, told.posterHeaders); wholePicture(it)?.let { w -> OwnPictures.asks(w, told.posterHeaders) } }
+            coverNow = cover
             book = t; parts = all; kept = -1L; whose = by
             p.rateOf = { s -> if (s.source == Books.SOURCE) store.prefs.listenSpeed else 1f }
             p.stopping = ::save
@@ -101,6 +105,23 @@ class BookPlayer(private val store: Store) : MusicSource {
             p.open = true
             keep()
         }
+    }
+
+    private var coverNow: String? = null
+    /** More of [t]'s chapters were saved as sound: where it is the book playing, they take their places among its parts. */
+    fun joined(t: Title) {
+        val b = book ?: return
+        if (b.key != t.key || player.now?.source != Books.SOURCE) return
+        val all = store.downloads.spokenParts(b); val had = parts.mapTo(HashSet()) { it.data }
+        if (all.none { it.data !in had }) return
+        // A part whose file was taken away meanwhile stays until the book is played again.
+        val now = ArrayList(parts); val new = ArrayList<Pair<Int, Song>>()
+        for ((i, e) in all.withIndex()) if (e.data !in had) {
+            val before = all.subList(0, i).lastOrNull { x -> now.any { it.data == x.data } }
+            val at = if (before == null) 0 else now.indexOfFirst { it.data == before.data } + 1
+            now.add(at, e); new += at to song(b, e, at, coverNow)
+        }
+        parts = now; player.join(new)
     }
 
     private fun song(t: Title, e: Episode, i: Int, art: String?) = Song(e.data, partName(e, i), Books.SOURCE, artist = bookName(t.name), album = bookName(t.name), art = e.poster ?: art)

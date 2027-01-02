@@ -667,8 +667,8 @@ fun streamDetails(s: Stream): List<Pair<String, String>> = listOfNotNull(
 fun ListingScreen(s: Screen.Listing, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val edge = if (wide) 56.dp else 20.dp
-    val cardW = cardWidth(source = s.pager.items.firstOrNull()?.source); val grid = rememberAheadGrid()
-    val across = Shapes.row(s.pager.items); val least = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
+    val card = gridCard(s.pager.items.firstOrNull()?.source); val grid = rememberAheadGrid()
+    val across = Shapes.row(s.pager.items); val tall = if (across) .5625f else 1.5f
     val first = remember { FocusRequester() }; val back = remember { FocusRequester() }
     LaunchedEffect(grid, s.pager) {
         snapshotFlow { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to s.pager.items.size }.collect { (last, size) -> if (s.pager.failed == null && last >= size - 18) s.pager.next() }
@@ -677,7 +677,7 @@ fun ListingScreen(s: Screen.Listing, nav: Nav) {
     Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
         PageName(if (s.named) s.name else said(s.name), nav, Modifier.padding(horizontal = edge)); Txt(s.from, type.small, Modifier.padding(start = edge, top = 4.dp, bottom = 8.dp))
         // As many across as fit, each widened to fill the row: no gap left at its end.
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, least, 14.dp, if (wide || across) 1 else 3)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, card, across, if (wide || across) 1 else 3, 1f)
         Margins(14.dp, 70.dp) { LazyVerticalGrid(
             GridCells.Fixed(cols), Modifier.fillMaxSize().scrollBar(grid), grid, PaddingValues(edge, 10.dp, edge, 60.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -685,7 +685,7 @@ fun ListingScreen(s: Screen.Listing, nav: Nav) {
             val items = s.pager.items
             items(items.size, key = { items[it].url }, contentType = { 0 }) { i ->
                 val t = items[i]
-                PosterCard(t, w, if (s.opened == t.key) Modifier.focusRequester(back) else if (i == 0) Modifier.focusRequester(first) else Modifier, note = s.note?.invoke(t), tall = tall, keep = t.source != TRACKED) { s.opened = t.key; nav.openCatalogued(store, t) }
+                PosterCard(t, w, if (s.opened == t.key) Modifier.focusRequester(back) else if (i == 0) Modifier.focusRequester(first) else Modifier, note = s.note?.invoke(t), tall = tall, keep = t.source != TRACKED, whole = true, asks = false) { s.opened = t.key; nav.openCatalogued(store, t) }
             }
             if (s.pager.more && s.pager.failed == null) items(7, contentType = { 1 }) { Bone(Modifier.size(w, w * tall), 10.dp) }
             else if (items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }, contentType = { 2 }) {

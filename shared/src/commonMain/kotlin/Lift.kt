@@ -98,7 +98,7 @@ fun LiftLayer(l: Lifter, nav: Nav) {
         val tracked = remember(lift, lists, seen) { if (lift.tracked != null) listOf(lift.tracked).filter { (_, x) -> x.ref != null } else if (store.space != null || !seen.has(t)) emptyList() else completedOn(t, lists) }
         // What can be done with it, a line each, in cards of those that belong together.
         val saved = store.isSaved(t); val done = store.done(t) != null; val said = store.saidOf(t); val watched = done || seen.has(t)
-        val sharp = t.key !in store.saved.ownCovers
+        val sharp = t.coverKey !in store.saved.ownCovers
         val cards = listOf(
             listOfNotNull(
                 // Chosen, the Library's posters can be chosen with it, to be marked, moved or removed together.

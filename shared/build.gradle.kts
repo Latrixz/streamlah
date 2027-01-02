@@ -37,7 +37,9 @@ kotlin {
             val n = f.name.removeSuffix(".xcframework"); val s = f.resolve("ios-arm64_x86_64-simulator")
             // shaderc as an object of its own (tools/iphone-shaderc.sh ios-arm64_x86_64-simulator says why).
             val own = rootProject.file("iosApp/native/mpv-local/ios-arm64_x86_64-simulator/$n.o")
-            if (own.exists()) add(own.path) else if (s.resolve("lib$n.a").exists()) add(s.resolve("lib$n.a").path) else addAll(listOf("-F", s.path, "-framework", n))
+            // With the filters of Music's effects (tools/apple-avfilter.sh ios).
+            val more = rootProject.file(".deps/avfilter/ios-arm64_x86_64-simulator/libavfilter.a")
+            if (n == "Libavfilter" && more.exists()) add(more.path) else if (own.exists()) add(own.path) else if (s.resolve("lib$n.a").exists()) add(s.resolve("lib$n.a").path) else addAll(listOf("-F", s.path, "-framework", n))
         }
         listOf("AVFoundation", "AudioToolbox", "CoreAudio", "CoreVideo", "CoreMedia", "VideoToolbox", "Metal", "OpenGLES", "IOSurface", "QuartzCore", "Security").forEach { addAll(listOf("-framework", it)) }
         addAll(listOf("-lc++", "-lz", "-lbz2", "-lexpat", "-liconv", "-lresolv", "-lxml2"))
@@ -115,7 +117,7 @@ kotlin {
             implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
         }
         iosMain.dependencies { implementation("com.squareup.okio:okio:3.16.4"); implementation("org.jetbrains.compose.ui:ui-backhandler:1.12.2"); implementation("com.fleeksoft.ksoup:ksoup:0.2.6") }
-        jvmMain.dependencies { implementation("com.squareup.okhttp3:okhttp:5.3.2"); implementation("net.java.dev.jna:jna:5.19.1"); implementation("org.jmdns:jmdns:3.6.5"); implementation("org.bytedeco:tesseract:$tesseractVersion") }
+        jvmMain.dependencies { /* Windows' own voices kept as MP3 (Save as audio): LAME in Java, LGPL-2.1. */ implementation("de.sciss:jump3r:1.0.5"); implementation("com.squareup.okhttp3:okhttp:5.3.2"); implementation("net.java.dev.jna:jna:5.19.1"); implementation("org.jmdns:jmdns:3.6.5"); implementation("org.bytedeco:tesseract:$tesseractVersion") }
         // Tesseract's parts for this Mac in the tests only (TesseractTest), as Windows and Linux carry theirs.
         jvmTest.dependencies { for (a in listOf("tesseract:$tesseractVersion", "leptonica:$leptonicaVersion", "javacpp:$javacppVersion")) implementation("org.bytedeco:$a:macosx-arm64") }
     }

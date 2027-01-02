@@ -68,8 +68,8 @@ enum class Ctl(val word: String) {
     /** How fast it plays, named by its speed (1x), the card of speeds with 1x a tap away (asked on Discord: the bar's speed button was gone, and with it the way back to normal); before the picture's fit. */
     Speed("Speed");
     fun label(step: Int) = if (this == Rewind || this == Ahead) tr(word, step) else if (this == Skip) tr(word, SKIP_SECONDS) else tr(word)
-    /** Play, and More (which has everything not on a bar), are always somewhere. */
-    val kept get() = this == Play || this == More
+    /** Opens the player's panel, whose tabs have More among them. Episodes isn't one: a film has none. */
+    val opensPanel get() = this == Subtitles || this == Audio || this == Sources || this == Quality
     /** One of the choices drawn as the bar's own (a panel's, the picture's fit, Time by speech), named where names are on. */
     val choice get() = this == Episodes || this == Subtitles || this == Speech || this == Audio || this == Sources || this == Quality || this == More || this == Speed || this == Fit
     fun icon(step: Int): ImageVector = when (this) {
@@ -104,7 +104,7 @@ fun standardBars(k: BarsKind, minimal: Boolean, turn: Boolean, clock: Boolean = 
     }
 }
 
-/** The bars as they are drawn: each button on one only, only those this device has, Play and More always somewhere.
+/** The bars as they are drawn: each button on one only, only those this device has, Play always somewhere, and More unless it is hidden and another button opens its panel ([mayHide]).
  *  As kept, the bars are a phone's and a television's, and [computer] a computer's own (null: the app's): a computer's player is laid out
  *  so unlike a phone's (play and seeking on its bottom bar, not in the middle) that bars arranged on a Mac emptied a phone's middle (the owner). */
 @Immutable
@@ -112,6 +112,8 @@ data class Bars(val top: List<Ctl>, val middle: List<Ctl>, val bottom: List<Ctl>
     operator fun get(b: ControlBar) = when (b) { ControlBar.Top -> top; ControlBar.Middle -> middle; ControlBar.Bottom -> bottom; ControlBar.Off -> emptyList() }
     fun barOf(c: Ctl) = when (c) { in top -> ControlBar.Top; in middle -> ControlBar.Middle; in bottom -> ControlBar.Bottom; else -> ControlBar.Off }
     val all get() = top + middle + bottom
+    /** Whether [c] may be on no bar: not Play; More (jeckson, Discord: some don't need it) while another button opens the panel it is a tab of. */
+    fun mayHide(c: Ctl) = c != Ctl.Play && (c != Ctl.More || all.any { it.opensPanel })
     fun with(b: ControlBar, l: List<Ctl>) = when (b) { ControlBar.Top -> copy(top = l); ControlBar.Middle -> copy(middle = l); ControlBar.Bottom -> copy(bottom = l); ControlBar.Off -> this }
     /** [c] taken off its bar, and put at the end of [to] (or on none). */
     fun moved(c: Ctl, to: ControlBar) = Bars(top - c, middle - c, bottom - c, computer).let { if (to == ControlBar.Off) it else it.with(to, it[to] + c) }
@@ -150,7 +152,7 @@ private fun Bars.fitted(k: BarsKind, canFloat: Boolean): Bars {
     // Minimise is on the top bar only.
     if (Ctl.Minimise in b.middle || Ctl.Minimise in b.bottom) b = Bars(b.top + Ctl.Minimise, b.middle - Ctl.Minimise, b.bottom - Ctl.Minimise)
     if (Ctl.Play !in b.all) b = if (k == BarsKind.Touch) b.copy(middle = b.middle + Ctl.Play) else b.copy(bottom = listOf(Ctl.Play) + b.bottom)
-    if (Ctl.More !in b.all) b = b.copy(bottom = b.bottom + Ctl.More)
+    if (Ctl.More !in b.all && !b.mayHide(Ctl.More)) b = b.copy(bottom = b.bottom + Ctl.More)
     return b
 }
 
@@ -241,16 +243,41 @@ fun keyShadowOf(p: Prefs) = p.buttonGround == ButtonGround.Picture && when (p.co
 val LocalGround = staticCompositionLocalOf { ButtonGround.Picture }
 /** A soft shadow behind each button ([keyShadowOf]). */
 val LocalKeyShadow = staticCompositionLocalOf { false }
+/** Whether the player's buttons are glass where glass is on: Settings' small player says, as the app around it may be glass and the player not ([GlassStyle.player]). */
+private val LocalKeysLit = staticCompositionLocalOf { true }
 
 /** See-through glass behind a button or a run of them; nearly solid where nothing is to be see-through (Settings, Appearance). */
 @Composable
 fun Modifier.glass(shape: Shape = CircleShape): Modifier {
     val solid = LocalStore.current.prefs.solid
     // With the Glass look, lit as glass is. Never blurred: that would be done again with every frame of the video.
-    if (Ink.glass) return background(Color(0x6616181D), shape).background(Brush.verticalGradient(0f to Color(0x38FFFFFF), .45f to Color(0x0DFFFFFF), 1f to Color(0x1CFFFFFF)), shape)
-        .border(1.dp, Brush.verticalGradient(listOf(Color(0x80FFFFFF), Color(0x2EFFFFFF))), shape)
-    return background(Color(if (solid) 0xF01A1C22 else 0x6B16181DL), shape).border(1.dp, Color(0x2EFFFFFF), shape)
+    return smokeGlass(shape, Color(if (solid) 0xF01A1C22 else 0x6B16181DL), BUTTON_VEIL, Color(0x2EFFFFFF), lit = Ink.glass && LocalKeysLit.current)
 }
+
+/** How thick glass over a video is: a button's, a few words', and a card's with more to read. */
+internal const val BUTTON_VEIL = .42f
+internal const val WORDS_VEIL = .6f
+internal const val CARD_VEIL = .82f
+/** Over a page of words, which would be read through anything thinner. */
+internal const val PAGE_VEIL = .93f
+
+/**
+ * What lies over a video, or is dark on every theme (Discord, KnightX: they were black panes on glass): with glass on, a light grey smoke lit from the top with a bright rim,
+ * as the glass is set ([GlassDials]); else [plain], with [edge] around it. White words are read on it, so where there are words it never gets much clearer than [veil].
+ * [rim] off: a bar that goes from edge to edge of the screen. [lit]: whether it is glass.
+ */
+fun Modifier.smokeGlass(shape: Shape, plain: Color, veil: Float = WORDS_VEIL, edge: Color? = null, rim: Boolean = true, lit: Boolean = Ink.glass): Modifier {
+    if (!lit) return background(plain, shape).then(if (edge != null) Modifier.border(1.dp, edge, shape) else Modifier)
+    val d = Ink.glassAs.dials; val shine = d.rim / 50f
+    return background(smoke(d, veil), shape).background(Brush.verticalGradient(0f to Color(0x33FFFFFF), .45f to Color(0x0DFFFFFF), 1f to Color(0x1AFFFFFF)), shape)
+        .then(if (rim) Modifier.border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = (.5f * shine).coerceAtMost(1f)), Color.White.copy(alpha = (.18f * shine).coerceAtMost(1f)))), shape) else Modifier)
+}
+/** The smoke in it: with the glass's own colour where it has one. */
+internal fun smoke(d: GlassDials, veil: Float): Color {
+    val of = d.colour(Ink.pandan)?.let { mixed(SMOKE, it, .3f) } ?: SMOKE
+    return of.copy(alpha = if (veil <= BUTTON_VEIL) d.veil(veil) else if (d.clear <= 50) d.veil(veil) else veil * (1f - .2f * (d.clear - 50) / 50f))
+}
+private val SMOKE = Color(0xFF2C313C)
 
 /** A run of buttons: on one pill of glass where they are [Grouped][ButtonGround.Grouped]. */
 @Composable
@@ -304,7 +331,11 @@ private val screenBrush = Brush.linearGradient(listOf(Color(0xFF8FB7D9), Color(0
 
 /** The player as these settings make it, drawn small: its shading, what is behind its buttons, and each bar's buttons in their order. */
 @Composable
-fun ControlsPreview(p: Prefs, k: BarsKind, canFloat: Boolean, modifier: Modifier = Modifier) {
+fun ControlsPreview(p: Prefs, k: BarsKind, canFloat: Boolean, modifier: Modifier = Modifier) =
+    CompositionLocalProvider(LocalKeysLit provides p.lights.glass.player) { DrawnControls(p, k, canFloat, modifier) }
+
+@Composable
+private fun DrawnControls(p: Prefs, k: BarsKind, canFloat: Boolean, modifier: Modifier) {
     val type = LocalType.current; val wide = LocalWide.current
     val bars = barsOf(p, k, canFloat)
     val ground = p.buttonGround
@@ -344,7 +375,7 @@ fun ControlsPreview(p: Prefs, k: BarsKind, canFloat: Boolean, modifier: Modifier
             }
             if (bars.middle.isNotEmpty()) Row(Modifier.align(Alignment.Center).offset(y = (-6).dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 CompositionLocalProvider(LocalGround provides if (ground != ButtonGround.Picture) ButtonGround.Separate else ground) {
-                    for (c in bars.middle) if (c == Ctl.Play) Box(Modifier.size(42.dp).then(if (ground != ButtonGround.Picture) Modifier.glass() else Modifier.background(Color(0x66000000), CircleShape)), Alignment.Center) { Icon(PlayerIcons.pause, 20.dp, Color.White) }
+                    for (c in bars.middle) if (c == Ctl.Play) Box(Modifier.size(42.dp).then(if (ground != ButtonGround.Picture) Modifier.glass() else Modifier.smokeGlass(CircleShape, Color(0x66000000), BUTTON_VEIL, lit = Ink.glass && LocalKeysLit.current)), Alignment.Center) { Icon(PlayerIcons.pause, 20.dp, Color.White) }
                     else if (c == Ctl.Time || c == Ctl.Clock) Mark(c, 20.dp)
                     else Box(Modifier.size(32.dp).then(if (ground != ButtonGround.Picture) Modifier.glass() else Modifier), Alignment.Center) { if (shadow) KeyShadow(32.dp); Icon(c.icon(10), 16.dp, Color.White) }
                 }
@@ -370,7 +401,7 @@ fun ControlsTiles(now: ControlsKind, tv: Boolean, modifier: Modifier = Modifier,
         for (c in ControlsKind.entries) {
             if (tv && c == ControlsKind.Minimal) continue
             val on = c == now; val shape = RoundedCornerShape(14.dp)
-            Column(Modifier.weight(1f).pressable(14.dp) { set(c) }.background(Ink.base, shape).border(1.5.dp, if (on) Ink.pandan else Ink.line, shape).padding(8.dp), Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f).pressable(14.dp) { set(c) }.background(Ink.well, shape).border(1.5.dp, if (on) Ink.pandan else Ink.line, shape).padding(8.dp), Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.fillMaxWidth().height(66.dp).clip(RoundedCornerShape(9.dp)).background(Brush.linearGradient(listOf(Color(0xFF3B2A5A), Color(0xFF7A3B4A), Color(0xFF1D1A2A))))) {
                     val faint = Color.White.copy(alpha = .45f)
                     if (c != ControlsKind.Minimal) {
@@ -399,7 +430,7 @@ fun LazyListScope.buttonBars(p: Prefs, k: BarsKind, canFloat: Boolean, nav: Nav,
     heading(tr("Where the buttons go"))
     val bars = barsOf(p, k, canFloat)
     fun choose(c: Ctl) {
-        val places = (if (c == Ctl.Minimise) listOf(ControlBar.Top) else k.bars) + (if (c.kept) emptyList() else listOf(ControlBar.Off))
+        val places = (if (c == Ctl.Minimise) listOf(ControlBar.Top) else k.bars) + (if (bars.mayHide(c)) listOf(ControlBar.Off) else emptyList())
         nav.sheet = Sheet(c.label(p.step), tr("Which bar it is on"), places.map { b -> b.label to { set { q -> q.withBars(barsOf(q, k, canFloat).moved(c, b), k, canFloat) } } }, places.indexOf(bars.barOf(c)))
     }
     for (b in k.bars + ControlBar.Off) item("bar ${b.name}", SettingRow) {
@@ -408,6 +439,7 @@ fun LazyListScope.buttonBars(p: Prefs, k: BarsKind, canFloat: Boolean, nav: Nav,
     }
     aside(if (k == BarsKind.Desk) tr("Drag a button to move it along its bar; click it to choose its bar. Back and the title stay at the top. Those not shown are in More.")
         else tr("Hold a button to move it along its bar; press it to choose its bar. Back and the title stay at the top. Those not shown are in More."), top = 4.dp)
+    if (Ctl.More !in bars.all) bars.all.firstOrNull { it.opensPanel }?.let { aside(tr("More is hidden. To open it, press {1} and choose its tab.", it.label(p.step)), top = 4.dp) }
 }
 
 @Composable
@@ -435,7 +467,7 @@ private fun BarLine(bar: ControlBar, here: List<Ctl>, step: Int, arranges: Boole
                 Box(if (arranges) arranged(arr, c.name, here) else Modifier) {
                     val shape = RoundedCornerShape(12.dp)
                     Column(Modifier.width(w).height(74.dp).pressable(12.dp, onLong = { if (arranges) arr.hold(c.name) else choose(c) }) { if (moving == null) choose(c) else if (me) arr.done() else arr.moving = c.name }
-                        .background(Ink.base, shape).border(if (me) 2.dp else 1.dp, if (me) Ink.pandan else Ink.line, shape).padding(horizontal = 6.dp, vertical = 8.dp),
+                        .background(Ink.well, shape).border(if (me) 2.dp else 1.dp, if (me) Ink.pandan else Ink.line, shape).padding(horizontal = 6.dp, vertical = 8.dp),
                         Arrangement.spacedBy(5.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                         Icon(c.icon(step), 20.dp, if (bar == ControlBar.Off) Ink.mute else Ink.ivory)
                         Txt(c.label(step), type.small.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, color = if (bar == ControlBar.Off) Ink.mute else Ink.ivory), maxLines = 2)

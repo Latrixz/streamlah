@@ -332,7 +332,7 @@ internal fun Ivory(text: String, icon: ImageVector?, modifier: Modifier = Modifi
 internal fun goalLines(g: Goal, left: Int, reads: Boolean, today: Long, /** The week named beside it already. */ short: Boolean = false): List<Triple<String, String, Color>> = buildList {
     val seen = g.seenIn(mondayOf(today)); val behind = goalBehind(g, today)
     if (g.perWeek > 0) add(Triple(if (short) (if (reads) tr("{1} of {2} chapters", seen, g.perWeek) else tr("{1} of {2} episodes", seen, g.perWeek)) else if (reads) tr("This week: {1} of {2} chapters", seen, g.perWeek) else tr("This week: {1} of {2} episodes", seen, g.perWeek),
-        when { seen >= g.perWeek -> tr("Done for this week"); behind == 0 -> tr("On track"); else -> tr("{1} to catch up", behind) }, if (seen >= g.perWeek || behind == 0) Ink.pandan else Color(0xFFFF8A3D)))
+        when { seen >= g.perWeek -> tr("Done for this week"); behind == 0 -> tr("On track"); else -> tr("{1} to catch up", behind) }, if (seen >= g.perWeek || behind == 0) Ink.pandan else Ink.said(Color(0xFFFF8A3D))))
     if (g.by > 0) {
         val days = (g.by - today).toInt()
         add(Triple(if (reads) tr("Read it all by {1}", dayText(g.by.toInt())) else tr("Watch it all by {1}", dayText(g.by.toInt())),

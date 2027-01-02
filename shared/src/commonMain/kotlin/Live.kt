@@ -881,7 +881,7 @@ fun OpeningScreen(s: Screen.Opening, nav: Nav) {
             Txt(t.name, type.row.copy(color = Color.White, textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.widthIn(max = 420.dp), 2)
             Busy()
         }
-        if (!store.platform.isTv) Box(Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(16.dp, 12.dp).pressable(25.dp) { nav.leave(s) }.background(Color(0x80101216), RoundedCornerShape(25.dp)).size(50.dp), Alignment.Center) { Icon(Icons.back, 22.dp, Color.White) }
+        if (!store.platform.isTv) Box(Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(16.dp, 12.dp).pressable(25.dp) { nav.leave(s) }.smokeGlass(RoundedCornerShape(25.dp), Color(0x80101216), BUTTON_VEIL, lit = Ink.glass && store.prefs.lights.glass.player).size(50.dp), Alignment.Center) { Icon(Icons.back, 22.dp, Color.White) }
     }
 }
 

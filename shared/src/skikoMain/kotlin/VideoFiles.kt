@@ -62,6 +62,10 @@ class VideoFiles(private val dir: Path, private val files: FileSystem, private v
         for (name in all.keys.filter { ownerOf(it) in owners }) forget(name)
         if (lastUsed.keys.removeAll { o -> o in owners && all.keys.none { ownerOf(it) == o } }) keepUsed(now())
     }
+    override fun drop(owner: String, before: Long) = guard.hold {
+        look()
+        for (name in all.keys.filter { ownerOf(it) == owner }) { val w = all[name] ?: continue; w.stretches.removeAll { it.used < before && gone(it) }; if (w.stretches.isEmpty()) all.remove(name) }
+    }
     private fun forget(name: String) { val w = all[name] ?: return; w.stretches.removeAll { gone(it) }; if (w.stretches.isEmpty()) all.remove(name) }
     override fun dropPiece(name: String) = guard.hold { look(); forget(name) }
     override fun used(): Long = guard.hold { look(); size }

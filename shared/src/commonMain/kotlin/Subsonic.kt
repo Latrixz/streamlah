@@ -9,7 +9,7 @@ import kotlinx.serialization.json.*
  * password as Jellyfin is. Each ask carries the name and a token (md5 of the password and a salt), not the password; a
  * server that can't check tokens (one signing in through LDAP) is asked with the password in hex instead, as the API says.
  */
-class Subsonic(private val platform: Platform, override val name: String, address: String, private val user: String, private val password: String, override val id: String) : MusicSource {
+class Subsonic(private val platform: Platform, override val name: String, address: String, private val user: String, private val password: String, override val id: String, /** How good a song is asked for: under the best, the server makes it smaller as it sends it. */ private val quality: () -> SoundQuality = { SoundQuality.Best }) : MusicSource {
     override val playsFirst get() = 0
     private val base = address.trimEnd('/').let { if ("://" in it) it else "https://$it" }
     private var plain = false
@@ -101,7 +101,7 @@ class Subsonic(private val platform: Platform, override val name: String, addres
         MusicKind.Stations -> throw MusicError(tr("The source failed"))
     }
 
-    override suspend fun stream(t: Song) = MusicStream(address("stream", "id=${encodePart(t.id)}"))
+    override suspend fun stream(t: Song) = MusicStream(address("stream", "id=${encodePart(t.id)}" + when (quality()) { SoundQuality.Best -> ""; SoundQuality.Balanced -> "&maxBitRate=192&estimateContentLength=true"; SoundQuality.Saver -> "&maxBitRate=96&estimateContentLength=true" }))
     override suspend fun keep(t: Song) = MusicStream(address("download", "id=${encodePart(t.id)}"))
     override suspend fun played(t: Song) { runCatching { ask("scrobble", "id=${encodePart(t.id)}&submission=true") } }
 

@@ -90,7 +90,7 @@ fun PlayerSettings(nav: Nav) {
                     Group.Playing -> {
                         if (!pinned) item("preview") { PlayerPreview(p, store.platform.isTv, Modifier.padding(bottom = 4.dp)) }
                         heading(tr("When it starts"))
-                        switch(tr("Play the next episode by itself"), p.autoNext, icon = Icons.next, hue = Hue.green) { it.copy(autoNext = !it.autoNext) }
+                        switch(tr("Play the next episode by itself"), p.autoNext, tr("Shorts always go on to the next episode"), icon = Icons.next, hue = Hue.green) { it.copy(autoNext = !it.autoNext) }
                         switch(tr("Start videos paused"), p.orders.startPaused, tr("A video waits on its first picture until you play it. The episodes after it play on"), icon = Icons.pause, hue = Hue.blue) { it.copy(orders = it.orders.copy(startPaused = !it.orders.startPaused)) }
                         switch(tr("Skip filler episodes"), p.skipFiller, tr("In anime, the next episode and Up next go past filler and recaps. Mixed ones are played; one you choose always is."), icon = Icons.ahead, hue = Hue.amber) { it.copy(skipFiller = !it.skipFiller) }
                         choice(tr("Ask if I'm still watching"), stillAskChoices, p.stillAsk, { if (it == 0) tr("Off") else tr("After {1}", counted(it, "episode")) },
@@ -119,6 +119,8 @@ fun PlayerSettings(nav: Nav) {
                                 }
                             }
                         }
+                        item("mpv files", SettingRow) { Pick(tr("Your mpv files"), false, value = if (store.ownMpv.on && store.ownMpv.files.isNotEmpty()) tr("On") else tr("Off"), note = Part.MpvFiles.about, modifier = mark("mpv files"), lead = tile(Icons.paper, Hue.slate)) { opened = "mpv files"; nav.openSetting(Part.MpvFiles) } }
+                        item("ambient", SettingRow) { Pick(tr("Ambient light"), false, value = if (p.lights.bars.on) tr("On") else tr("Off"), note = tr("A glow of the picture in a video's black bars"), modifier = mark("ambient"), lead = tile(Icons.rainbow, Hue.violet)) { opened = "ambient"; nav.barLight = true; nav.openSetting(Part.Ambient) } }
                         if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + readAheadSizes(store.platform.buffers, p.buffer), p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video."), icon = Icons.pulse, hue = Hue.amber) { x -> set { it.copy(buffer = x) } }
                         // Kept of what was played, a megabyte a second at most: no more than the most read ahead this device allows.
                         val behinds = listOf(0, -1) + listOf(15, 30, 120, 300, 600).filter { it <= (store.platform.buffers.lastOrNull() ?: 0) }
@@ -127,7 +129,7 @@ fun PlayerSettings(nav: Nav) {
                             about = tr("Keeps what was just played, so going back plays at once instead of loading again. More takes memory. From the next video."), icon = Icons.rewind, hue = Hue.teal) { x -> set { it.copy(keepBehind = x) } }
                         store.platform.videoCache?.let { cache ->
                             choice(tr("Video cache"), VIDEO_CACHES, p.videoCacheMb(store.platform.isTv), { if (it == 0) tr("Off") else if (it < 1000) "$it MB" else "${it / 1000} GB" },
-                                about = tr("Keeps streamed video on this device, so going back or opening it again doesn't load it again. An episode's is deleted once you finish it; the rest after 3 days. From the next video."),
+                                about = tr("Keeps streamed video on this device, so going back or opening it again doesn't load it again. An episode's is deleted once you finish it or go to another, a stream's once you change it; the rest after {1} days. From the next video.", p.videoKeptMs() / 86_400_000),
                                 icon = Icons.box, hue = Hue.blue) { x -> set { it.copy(turning = it.turning.copy(videoCache = x)) } }
                             if (p.videoCacheMb(store.platform.isTv) > 0) item("Clear video cache", SettingRow) {
                                 var used by remember { mutableStateOf<Long?>(null) }
@@ -148,6 +150,7 @@ fun PlayerSettings(nav: Nav) {
                         heading(tr("On screen"))
                         choice(tr("Picture"), Fit.entries, p.fit, { it.label }, icon = Icons.fit, hue = Hue.slate) { x -> set { it.copy(fit = x) } }
                         switch(tr("Show the picture's size"), p.sizeMark, tr("Such as 1080p, above the timeline"), icon = Icons.tv, hue = Hue.amber) { it.copy(sizeMark = !it.sizeMark) }
+                        switch(tr("Ending time"), p.orders.endsAt, tr("When what is playing will finish, above the timeline"), icon = Icons.clock, hue = Hue.teal) { it.copy(orders = it.orders.copy(endsAt = !it.orders.endsAt)) }
                         if (previewsHere) switch(tr("Previews on the timeline"), p.previews, tr("A picture of the moment under the mouse or finger. Not over mobile data"), icon = Icons.picture, hue = Hue.blue) { it.copy(previews = !it.previews) }
                         item("While a video opens", SettingRow) { OpeningChoice(p.orders.openingArt, Modifier) { x -> set { it.copy(orders = it.orders.copy(openingArt = x)) } } }
                         if (p.orders.openingArt) switch(tr("Streams while it opens"), p.openingStreams, tr("Which stream is being tried. Off, none is named until it plays"), icon = PlayerIcons.streams, hue = Hue.slate) { it.copy(openingStreams = !it.openingStreams) }
@@ -156,8 +159,10 @@ fun PlayerSettings(nav: Nav) {
                         if (p.pauseDetails) choice(tr("Show details after"), PAUSE_WAITS, p.orders.pauseAfter, { if (it < 60) tr("{1} seconds", it) else minutesWord(it / 60) },
                             about = tr("How long the picture stays clear once you pause"), icon = Icons.pause, hue = Hue.blue) { x -> set { it.copy(orders = it.orders.copy(pauseAfter = x)) } }
                         switch(tr("Age rating as it starts"), p.startRating, tr("For a few seconds at the top, where the title has one"), icon = Icons.lock, hue = Hue.red) { it.copy(startRating = !it.startRating) }
-                        if (p.startRating) choice(tr("Show as it starts"), listOf(false, true), p.startAdvice, { if (it) tr("What is in it") else tr("Age rating") },
-                            about = tr("What is in it: violence, nudity, profanity and the like, and how much, from IMDb's parents guide. The age rating where IMDb has none"), icon = Icons.info, hue = Hue.red) { x -> set { it.copy(startAdvice = x) } }
+                        // The age rating alone, else what is in it in one of its looks; null is the rating.
+                        if (p.startRating) choice(tr("Show as it starts"), listOf(null) + AdviceLook.entries, p.orders.adviceLook.takeIf { p.startAdvice }, { it?.label ?: tr("Age rating") },
+                            about = tr("List or Dots: violence, nudity, profanity and the like, and how much, from IMDb's parents guide. The age rating where IMDb has none"), icon = Icons.info, hue = Hue.red) { x ->
+                            set { it.copy(startAdvice = x != null, orders = it.orders.copy(adviceLook = x ?: AdviceLook.List)) } }
                     }
                     // How the controls look (PlayerLook.kt): the app's, Minimal's or the person's own buttons on each bar, the shading behind them, glass behind the buttons.
                     Group.Controls -> {
@@ -241,7 +246,7 @@ fun PlayerSettings(nav: Nav) {
                             fun tap(l: String) = set { soundTapped(it, l) }
                             Column(Modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(18.dp)).padding(12.dp), Arrangement.spacedBy(10.dp)) {
                                 Txt(tr("Tap once for first, again for second"), settingNote(type), Modifier.padding(start = 4.dp), 2)
-                                LanguageCards(shown, chosen, CardPick.Two, none = tr("As the video has it"), onNone = { set { it.copy(audio = null, audioToo = null) } }) { tap(it) }
+                                LanguageCards(shown, chosen, CardPick.Two, none = tr("As the video has it"), onNone = { set { it.copy(audio = null, audioToo = null, subtitles = it.subtitles.copy(knows = null)) } }) { tap(it) }
                                 Pick(tr("More languages"), false, icon = Icons.forward) { moreLanguages(shown) { tap(it) } }
                             }
                         }
@@ -249,6 +254,8 @@ fun PlayerSettings(nav: Nav) {
                     }
                     Group.Subtitles -> {
                         switch(tr("Show them when a video has some"), p.showSubtitles, tr("Turning them off while watching lasts until the app closes"), icon = Icons.captions, hue = Hue.amber) { it.copy(showSubtitles = !it.showSubtitles) }
+                        switch(tr("Use forced subtitles"), p.subtitles.forced, tr("With sound in your language, only signs and foreign lines. With any other sound, full subtitles"), icon = Icons.globe, hue = Hue.blue) { it.copy(subtitles = it.subtitles.copy(forced = !it.subtitles.forced)) }
+                        switch(tr("Hide sound descriptions (SDH)"), p.subtitles.noSounds, tr("Leaves out what is written for the hard of hearing, like [door slams] and JOHN:"), icon = Icons.mic, hue = Hue.teal) { it.copy(subtitles = it.subtitles.copy(noSounds = !it.subtitles.noSounds)) }
                         heading(tr("Language"))
                         item("subtitle languages", SettingRow) {
                             val shown = (commonLanguages.take(if (LocalWide.current) 9 else 6) + p.subtitleLang).distinct()
@@ -291,6 +298,7 @@ fun PlayerSettings(nav: Nav) {
                     }
                     Group.Touch -> {
                         if (store.platform.canFloat) switch(tr("Small window when I leave"), p.floatAway, tr("The video goes on over other apps"), icon = Icons.float, hue = Hue.violet) { it.copy(floatAway = !it.floatAway) }
+                        if (store.platform.tellsWatching) switch(tr("Show videos in media controls"), p.orders.videoCard, tr("Off, only music and audiobooks show there. Earbuds still control videos"), icon = Icons.bell, hue = Hue.teal) { it.copy(orders = it.orders.copy(videoCard = !it.orders.videoCard)) }
                         // Issue 32: one who watches standing has it open so every time; the rotate button still turns it.
                         choice(tr("Open the player"), listOf(null, Way.Tall, Way.Wide), p.turning.opens, { when (it) { null -> tr("As the video has it"); Way.Tall -> tr("Portrait"); Way.Wide -> tr("Landscape") } }, icon = Icons.phone, hue = Hue.blue) { x -> set { it.copy(turning = it.turning.copy(opens = x)) } }
                         switch(tr("Turn the phone with the video"), p.turn, icon = Icons.turn, hue = Hue.blue) { it.copy(turning = it.turning.copy(withVideo = !it.turn)) }
@@ -431,7 +439,7 @@ internal fun readAheadSizes(offered: List<Int>, chosen: Int) = if (chosen <= 0) 
 internal fun soundTapped(p: Prefs, l: String): Prefs {
     val now = soundLanguages(p).distinctBy(::languageOf)
     val next = if (now.any { languageOf(it) == l }) now.filter { languageOf(it) != l } else now.take(1) + l
-    return p.copy(audio = next.getOrNull(0), audioToo = next.getOrNull(1))
+    return p.copy(audio = next.getOrNull(0), audioToo = next.getOrNull(1), subtitles = p.subtitles.copy(knows = null))
 }
 
 /** While a video opens: the title's picture and logo, or straight into the player ([Orders.openingArt]); each drawn small above the switch. */
@@ -460,6 +468,6 @@ internal fun OpeningChoice(art: Boolean, modifier: Modifier, set: (Boolean) -> U
                 }
             }
         } }
-        SlidingChoice(listOf(tr("Title's picture"), tr("Player")), if (art) 0 else 1, ground = Ink.base, quiet = true) { set(it == 0) }
+        SlidingChoice(listOf(tr("Title's picture"), tr("Player")), if (art) 0 else 1, ground = Ink.well, quiet = true) { set(it == 0) }
     }
 }

@@ -93,11 +93,12 @@ class CloudMusic(private val store: Store, val source: Source) : MusicSource {
             albums = related.filter { it.kind == MusicKind.Album }, playlists = related.filter { it.kind != MusicKind.Album }, banner = d.background)
     }
 
-    override suspend fun stream(t: Song): MusicStream {
+    override suspend fun stream(t: Song) = at(t, store.music.tones.quality)
+    private suspend fun at(t: Song, good: SoundQuality): MusicStream {
         val links = store.links(title(t.id, t.title, t.art), t.id).links
-        val l = links.filter { !it.drm && !it.torrent }.maxByOrNull { it.quality } ?: throw MusicError(tr("No streams found"))
+        val l = good.of(links.filter { !it.drm && !it.torrent }.sortedByDescending { it.quality }.distinctBy { it.quality }) ?: throw MusicError(tr("No streams found"))
         return MusicStream(l.url, l.headers)
     }
 
-    override suspend fun keep(t: Song) = stream(t)
+    override suspend fun keep(t: Song) = at(t, SoundQuality.Best)
 }

@@ -61,13 +61,13 @@ object Dictionary {
         }
         throw NoSuchWord()
     }
-    /** [m] in the language [to]; null where it couldn't be translated. */
+    /** [m] in the language [to], as it is where that says it the same; null where it couldn't be translated. */
     suspend fun into(p: Platform, m: WordMeaning, to: String, keeps: Boolean): WordMeaning? {
         val key = "$to${translatorMark()}|${m.tongue}|${m.word}|${m.of.orEmpty()}"
         had(p, key)?.let { return it }
         val flat = m.kinds.flatMap { listOf(it.name) + it.says }
         val said = translateAll(p, flat, to, "en") ?: return null
-        if (said == flat) return null
+        if (said == flat) return m
         var i = 0
         return m.copy(kinds = m.kinds.map { k -> k.copy(name = said[i++], says = k.says.map { said[i++] }) }).also { if (keeps) keep(p, key, it) }
     }

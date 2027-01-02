@@ -67,7 +67,7 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
         was.release()
         now = to
         looks?.let(to::look); font?.let(to::subFont); to.upscaleBy(upscaleStrength); if (shaders.isNotEmpty()) to.upscale(shaders); to.compare(compared); if (muted) to.mute(true); if (silent) to.hush(true)
-        if (speed != 1f) to.changeSpeed(speed); if (delay != 0L) to.delaySubtitles(delay)
+        if (speed != 1f) to.changeSpeed(speed); if (delay != 0L) to.delaySubtitles(delay); if (soundDelayMs != 0L) to.delaySound(soundDelayMs)
         opened?.let { o ->
             if (o.held && !going) to.ready(o.stream, o.subtitles, o.software, o.maxHeight, o.others) else to.open(o.stream, o.subtitles, at, o.software, o.maxHeight, o.others)
             // Its tracks once the other has read them: by name, as their ids are each player's own.
@@ -114,6 +114,9 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
     override fun selectHeight(height: Int) = now.selectHeight(height)
     override fun changeSpeed(to: Float) = now.changeSpeed(to)
     override fun delaySubtitles(ms: Long) { delay = ms; now.delaySubtitles(ms) }
+    override var soundDelayMs = 0L; private set
+    override fun delaySound(ms: Long) { soundDelayMs = ms; now.delaySound(ms) }
+    override val delaysSound get() = now.delaysSound
     override fun look(prefs: Prefs) { looks = prefs; now.look(prefs) }
     override fun subFont(f: SubFont?) { font = f; now.subFont(f) }
     override fun upscale(shaders: List<String>) { this.shaders = shaders; now.upscale(shaders) }
@@ -142,6 +145,9 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
     override fun preview(ms: Long) { (now as? Previews)?.preview(ms) }
     override fun ready() = (now as? Previews)?.ready() ?: true
     override suspend fun frame(path: String) = (now as? TakesFrames)?.frame(path) ?: false
+    override suspend fun glance() = now.glance()
+    override fun startNote() = now.startNote()
+    override val ownBars get() = now.ownBars
     override fun listen(ear: Ear?) = now.listen(ear)
     override suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear) = now.hearAhead(fromMs, toMs, ear)
     override suspend fun subtitleFile() = now.subtitleFile()

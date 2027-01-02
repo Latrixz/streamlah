@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -19,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -32,9 +34,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.width
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -46,14 +52,20 @@ import kotlinx.coroutines.flow.map
  * which play whole in the app's player where YouTube's don't; a title that has none is passed over. Nothing of it is kept as watched.
  */
 
-/** Which titles' trailers. */
-enum class TrailerList(val word: String) { Soon("Coming soon"), Cinemas("In cinemas"), Films("Trending films"), Shows("Trending shows"); val label get() = tr(word) }
+/** Which titles' trailers: films' and shows' (TMDB's lists), or anime's ([anime]: AniList's). */
+enum class TrailerList(val word: String, val anime: Boolean = false) {
+    Soon("Coming soon"), Cinemas("In cinemas"), Films("Trending films"), Shows("Trending shows"), AnimeSoon("Coming soon", true), AnimeAiring("Airing now", true), AnimeTrending("Trending", true);
+    val label get() = tr(word)
+    /** Those it is chosen among. */
+    val beside get() = entries.filter { it.anime == anime }
+}
 
-/** A title of a [TrailerList], with the day it comes or came out (days since 1970) and its wide picture. */
-@Immutable class ToTrail(val title: Title, val day: Long?, val art: String?)
+/** A title of a [TrailerList], with the day it comes or came out (days since 1970) and its wide picture; an anime's trailer is YouTube's video [tube], and [told] what is known of it. */
+@Immutable class ToTrail(val title: Title, val day: Long?, val art: String?, val tube: String? = null, val told: Details? = null)
 
 /** One that plays: what is known of it, and its trailer's files, found at [at]. */
-@Stable class Trailing(val of: ToTrail, val details: Details?, val video: String, links: List<Stream>, at: Long) { var links = links; var at = at; val title get() = of.title }
+@Stable class Trailing(val of: ToTrail, val details: Details?, val video: String, links: List<Stream>, at: Long) { var links = links; var at = at; val title get() = of.title
+    /** Played by YouTube's own player ([TubeTurn]), which it lets apps show: its video there. */ val tube get() = of.tube }
 
 /** What the feed goes through: [list]'s titles whose trailers play, looked for a few ahead of the one shown. */
 @Stable class TrailerFeed(private val store: Store, first: TrailerList, private var from: ToTrail?) {
@@ -96,7 +108,7 @@ enum class TrailerList(val word: String) { Soon("Coming soon"), Cinemas("In cine
     }
 
     /** [x] with its trailer; null for one that has none. [chosen]: opened by the person, so what else plays of it here is taken too. */
-    private suspend fun trailing(x: ToTrail, chosen: Boolean): Trailing? = try {
+    private suspend fun trailing(x: ToTrail, chosen: Boolean): Trailing? = if (x.tube != null) { if (store.platform.playsTube && store.trailers.embeds(x.tube)) Trailing(x, x.told, "", emptyList(), store.platform.now()) else null } else try {
         withTimeout(25_000) {
             val d = store.known(x.title) ?: store.details(x.title)
             val imdb = (d.ids["imdb"] ?: store.idsOf(x.title, d, x.title.isFilm)["imdb"])?.takeIf { it.startsWith("tt") }
@@ -126,10 +138,10 @@ private fun aboutLine(t: Trailing, today: Long) = listOfNotNull(outLine(t.of, to
 
 /** Explore's row of them: wide pictures to press, each with when it is out; See all opens the feed at its first. */
 @Composable
-fun TrailersRow(all: List<ToTrail>, edge: Dp, nav: Nav, onFocus: (Title) -> Unit) {
+fun TrailersRow(all: List<ToTrail>, edge: Dp, nav: Nav, list: TrailerList = TrailerList.Soon, onFocus: (Title) -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val tv = store.platform.isTv; val r = store.prefs.corners.dp.dp
     val today = dayNow(store.platform.now()); val drag = rememberLazyListState(); val w = if (LocalWide.current) 248.dp else 216.dp
-    fun open(x: ToTrail?) { nav.leftFrom = x?.let { "trailer " + it.title.key }; nav.push(Screen.Trailers(TrailerFeed(store, TrailerList.Soon, x))) }
+    fun open(x: ToTrail?) { nav.leftFrom = x?.let { "trailer " + it.title.key }; nav.push(Screen.Trailers(TrailerFeed(store, list, x))) }
     Column(Modifier.padding(bottom = 22.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = edge, end = edge - 10.dp, bottom = 8.dp).height(32.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) { Txt(tr("Trailers"), type.row, Modifier.weight(1f)); SeeAll { open(null) } }
         Margins(edge, edge, snapped = tv) { LazyRow(Modifier.mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -138,7 +150,7 @@ fun TrailersRow(all: List<ToTrail>, edge: Dp, nav: Nav, onFocus: (Title) -> Unit
                 Column(Modifier.width(w).then(if (tv) Modifier else Modifier.pressable(r) { open(x) })) {
                     Box((if (tv) Modifier.leftFrom(nav, "trailer " + x.title.key).pressable(r, onFocus = { onFocus(x.title) }) { open(x) } else Modifier).semantics { contentDescription = said }.size(w, w * .5625f).clip(RoundedCornerShape(r)).background(Ink.raised), Alignment.Center) {
                         coil3.compose.AsyncImage(x.art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        Box(Modifier.size(42.dp).background(Color.Black.copy(alpha = .55f), CircleShape), Alignment.Center) { Icon(Icons.play, 17.dp, Color.White, Modifier.offset(x = 1.dp)) }
+                        Box(Modifier.size(42.dp).smokeGlass(CircleShape, Color.Black.copy(alpha = .55f), BUTTON_VEIL), Alignment.Center) { Icon(Icons.play, 17.dp, Color.White, Modifier.offset(x = 1.dp)) }
                     }
                     Txt(x.title.name, type.label, Modifier.padding(top = 9.dp), 1)
                     outLine(x, today)?.let { Txt(it, type.small, Modifier.padding(top = 1.dp), 1) }
@@ -163,11 +175,24 @@ fun TrailersScreen(s: Screen.Trailers, nav: Nav) {
     DisposableEffect(Unit) { store.platform.keepAwake(true); onDispose { store.platform.keepAwake(false); player.release() } }
     LaunchedEffect(on, feed.list, feed.failed) { feed.at = on; feed.want(on + 4) }
     fun turn(by: Int) { val to = pager.targetPage + by; if (to in 0 until pager.pageCount) scope.launch { if (store.light) pager.scrollToPage(to) else pager.animateScrollToPage(to) } }
+    // YouTube's player, for those that are its: one for them all, told the next one's video.
+    val tubes = remember { TubeTurn(store) { nav.open(store, tr("Trailer"), it) } }
+    DisposableEffect(tubes) { onDispose { tubes.close() } }
+    val covers = nav.sheet != null || nav.saveTo != null || nav.link != null || nav.party != null
+    LaunchedEffect(tubes.player, covers) { tubes.player?.covered(covers) }
+    LaunchedEffect(tubes, feed.muted) { tubes.mute(feed.muted) }
     // The one shown, opened; the one before it stops at once.
     var fails by remember { mutableIntStateOf(0) }; var opened by remember { mutableStateOf<Trailing?>(null) }
     LaunchedEffect(now, player) {
         val t = now ?: return@LaunchedEffect
         paused = false; stirred++
+        if (t.tube != null) {
+            player.pause(); opened = null
+            when (tubes.play(t.tube!!, feed.muted)) { TubeTurn.End.Ended -> fails = 0; TubeTurn.End.Failed -> if (++fails > 2) return@LaunchedEffect }
+            snapshotFlow { nav.sheet == null && nav.saveTo == null && !pager.isScrollInProgress }.first { it }
+            turn(1); return@LaunchedEffect
+        }
+        tubes.stop()
         val links = feed.links(t); if (links.isEmpty()) return@LaunchedEffect
         val most = if (store.platform.metered || store.platform.lowMemory) 480 else if (store.platform.hasWindow || tv) 1080 else 720
         player.mute(feed.muted); player.open(ranked(links, most).first(), emptyList(), 0, false, most, links); opened = t
@@ -175,7 +200,7 @@ fun TrailersScreen(s: Screen.Trailers, nav: Nav) {
     LaunchedEffect(player, feed.muted) { player.mute(feed.muted) }
     // At its end, or where it won't play, the next: but not on and on where none does (no connection).
     LaunchedEffect(player, now) {
-        if (now == null) return@LaunchedEffect
+        if (now == null || now.tube != null) return@LaunchedEffect
         // Its own end, not the one before's still told.
         snapshotFlow { opened === now && player.failure == null && !player.ended }.first { it }
         snapshotFlow { if (player.failure != null) 2 else if (player.showing && player.ended) 1 else 0 }.first { it > 0 }.let { how ->
@@ -186,8 +211,8 @@ fun TrailersScreen(s: Screen.Trailers, nav: Nav) {
     }
     // Under another app, or a page of its own, it waits.
     val life = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(player) { life.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) }.distinctUntilChanged().collect { up -> if (!up) player.pause() else if (!paused && !player.going && !player.ended && now != null) player.play() } }
-    fun hold() { if (player.going) { player.pause(); paused = true } else { player.play(); paused = false }; stirred++ }
+    LaunchedEffect(player) { life.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) }.distinctUntilChanged().collect { up -> tubes.away(!up); if (now?.tube != null) return@collect; if (!up) player.pause() else if (!paused && !player.going && !player.ended && now != null) player.play() } }
+    fun hold() { if (now?.tube != null) { scope.launch { tubes.toggle() }; return }; if (player.going) { player.pause(); paused = true } else { player.play(); paused = false }; stirred++ }
     fun details(t: Trailing) = nav.push(Screen.DetailsOf(t.title))
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { e ->
         if (e.type != KeyEventType.KeyDown || nav.sheet != null) return@onPreviewKeyEvent false
@@ -211,21 +236,25 @@ fun TrailersScreen(s: Screen.Trailers, nav: Nav) {
     }) {
         val full = maxWidth > maxHeight || tv; val tall = maxHeight; val w = maxWidth
         // Its words stay while something is done, and while it is paused; upright they always do.
-        LaunchedEffect(stirred, full, paused) { awake = true; if (full && !paused) { delay(4_500); awake = false } }
+        LaunchedEffect(stirred, full, paused, now?.tube) { awake = true; if (full && !paused && now?.tube == null) { delay(4_500); awake = false } }
         // The page that looks has its place for a key: with one of its own the pager went along with it to the end, past every trailer found.
-        VerticalPager(pager, Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = if (full) 0.dp else 58.dp), userScrollEnabled = !store.platform.hasWindow, beyondViewportPageCount = 1, key = { feed.ready.getOrNull(it)?.title?.key ?: " next $it" }) { i ->
+        // A short swipe turns it, also where a slow device saw little of it: not half a page as a pager's own.
+        VerticalPager(pager, Modifier.fillMaxSize(), flingBehavior = PagerDefaults.flingBehavior(pager, snapPositionalThreshold = .1f), contentPadding = PaddingValues(bottom = if (full) 0.dp else 58.dp), userScrollEnabled = !store.platform.hasWindow, beyondViewportPageCount = 1, key = { feed.ready.getOrNull(it)?.title?.key ?: " next $it" }) { i ->
             val t = feed.ready.getOrNull(i)
             Box(Modifier.fillMaxSize().background(Color(0xFF0B0C0F))) {
                 if (t == null) Looking(feed) else {
                     // Once it is opened: what the player shows before that is still the last one's.
                     val here = i == on && opened === t
-                    if (full) FullTrailer(t, here, player, Modifier.clickable(remember { MutableInteractionSource() }, null, enabled = !tv) { if (store.platform.hasWindow) hold() else if (awake) awake = false else stirred++ })
-                    else UprightTrailer(t, here, player, w, tall - 58.dp, feed, paused, nav, { hold() }) { details(t) }
+                    // YouTube's player in its page, as the app's own: a swipe that begins on it is the feed's, a press its own.
+                    val tube = tubes.player?.takeIf { i == on && t.tube != null }?.let { it to (tubes.shown == t.tube) }
+                    if (t.tube != null && full) SideTrailer(t, tube, tubePlace(w, tall), nav, if (i == on) Modifier.focusRequester(ring) else Modifier) { details(t) }
+                    else if (full) FullTrailer(t, here, player, Modifier.clickable(remember { MutableInteractionSource() }, null, enabled = !tv) { if (store.platform.hasWindow) hold() else if (awake) awake = false else stirred++ })
+                    else UprightTrailer(t, here, player, tube, w, tall - 58.dp, feed, paused, nav, { hold() }) { details(t) }
                 }
             }
         }
         val shown by animateFloatAsState(if (!full || awake) 1f else 0f, tween(if (awake) 180 else 700))
-        if (full && now != null) FullWords(now, feed.ready.getOrNull(on + 1), player, feed, ring, nav, shown, { turn(1) }) { details(now) }
+        if (full && now != null && now.tube == null) FullWords(now, feed.ready.getOrNull(on + 1), player, feed, ring, nav, shown, { turn(1) }) { details(now) }
         // The way back, whose trailers, and the sound: over all of them.
         if (shown > .01f) Row(Modifier.fillMaxWidth().graphicsLayer { alpha = shown }.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(horizontal = if (full) 28.dp else 16.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             BackKey(nav)
@@ -245,8 +274,8 @@ private fun Looking(feed: TrailerFeed) = Column(Modifier.fillMaxSize().padding(4
 /** Whose trailers these are, pressed for another list. */
 @Composable
 private fun ListChip(feed: TrailerFeed, nav: Nav, modifier: Modifier = Modifier) = Row(modifier.pressable(22.dp) {
-    nav.sheet = Sheet(tr("Trailers"), null, TrailerList.entries.map { l -> l.label to { feed.choose(l) } }, feed.list.ordinal)
-}.background(Color.Black.copy(alpha = .45f), RoundedCornerShape(22.dp)).height(44.dp).padding(start = 18.dp, end = 14.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Txt(feed.list.label, LocalType.current.label.copy(color = ON_ART), maxLines = 1); Icon(Icons.down, 14.dp, ON_ART) }
+    nav.sheet = Sheet(tr("Trailers"), null, feed.list.beside.map { l -> l.label to { feed.choose(l) } }, feed.list.beside.indexOf(feed.list))
+}.smokeGlass(RoundedCornerShape(22.dp), Color.Black.copy(alpha = .45f)).height(44.dp).padding(start = 18.dp, end = 14.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Txt(feed.list.label, LocalType.current.label.copy(color = ON_ART), maxLines = 1); Icon(Icons.down, 14.dp, ON_ART) }
 
 @Composable
 private fun SoundKey(feed: TrailerFeed) = DarkKey(if (feed.muted) Icons.mute else Icons.sound, if (feed.muted) tr("Unmute") else tr("Mute")) { feed.muted = !feed.muted }
@@ -261,7 +290,7 @@ private fun DarkKey(icon: ImageVector, tip: String, modifier: Modifier = Modifie
 private fun TrailerPicture(t: Trailing, here: Boolean, player: Player, modifier: Modifier) {
     val store = LocalStore.current
     Box(modifier.background(Color.Black), Alignment.Center) {
-        coil3.compose.AsyncImage(t.details?.background ?: t.of.art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        coil3.compose.AsyncImage(t.details?.background ?: t.of.art, null, Modifier.fillMaxSize(), contentScale = if (t.tube != null) ContentScale.Crop else ContentScale.Fit)
         if (here) {
             val seen by animateFloatAsState(if (player.showing) 1f else 0f, tween(if (store.light) 0 else 350))
             store.platform.Video(player, Modifier.fillMaxSize().graphicsLayer { alpha = seen })
@@ -277,22 +306,26 @@ private fun Along(player: Player, modifier: Modifier) {
 
 /** On a phone held upright: the whole picture a little above the middle, and under it what it is. */
 @Composable
-private fun UprightTrailer(t: Trailing, here: Boolean, player: Player, w: Dp, h: Dp, feed: TrailerFeed, paused: Boolean, nav: Nav, hold: () -> Unit, details: () -> Unit) {
+private fun UprightTrailer(t: Trailing, here: Boolean, player: Player, tube: Pair<TubePlayer, Boolean>?, w: Dp, h: Dp, feed: TrailerFeed, paused: Boolean, nav: Nav, hold: () -> Unit, details: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val today = dayNow(store.platform.now())
     Colours(t.title, w, h)
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = .35f), .55f to Color.Black.copy(alpha = .6f), 1f to Color.Black.copy(alpha = .88f))))
     Column(Modifier.fillMaxSize()) {
         Spacer(Modifier.height(h * .2f + 24.dp))
-        Box(Modifier.fillMaxWidth().height(w * .5625f).clickable(remember { MutableInteractionSource() }, null, onClick = hold), Alignment.Center) {
-            TrailerPicture(t, here, player, Modifier.fillMaxSize())
-            if (here && paused) Box(Modifier.size(58.dp).background(Color.Black.copy(alpha = .55f), CircleShape), Alignment.Center) { Icon(Icons.play, 24.dp, Color.White, Modifier.offset(x = 1.dp)) }
-            if (here) Along(player, Modifier.align(Alignment.BottomStart).fillMaxWidth())
+        Box(Modifier.fillMaxWidth().height(w * .5625f)) {
+            Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null, onClick = hold), Alignment.Center) {
+                TrailerPicture(t, here, player, Modifier.fillMaxSize())
+                if (here && paused) Box(Modifier.size(58.dp).smokeGlass(CircleShape, Color.Black.copy(alpha = .55f), BUTTON_VEIL), Alignment.Center) { Icon(Icons.play, 24.dp, Color.White, Modifier.offset(x = 1.dp)) }
+                if (here) Along(player, Modifier.align(Alignment.BottomStart).fillMaxWidth())
+            }
+            tube?.let { TubeIn(it, w) }
         }
         Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp).padding(top = 18.dp)) {
             Txt(t.title.name, type.title.copy(color = ON_ART), maxLines = 2)
             Txt(aboutLine(t, today), type.small.copy(color = ON_ART.copy(alpha = .9f), fontSize = 13.5.sp), Modifier.padding(top = 6.dp), 2)
             t.details?.plot?.takeIf { it.isNotBlank() }?.let { Txt(it, type.body.copy(color = ON_ART.copy(alpha = .72f)), Modifier.padding(top = 9.dp), 3) }
             Row(Modifier.padding(top = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { TrailerKeys(t, nav, Modifier, details) }
+            if (t.tube != null) Txt(tr("Played by YouTube"), type.small.copy(color = ON_ART.copy(alpha = .6f)), Modifier.padding(top = 14.dp), 1)
         }
     }
 }
@@ -303,6 +336,31 @@ private fun RowScope.TrailerKeys(t: Trailing, nav: Nav, entry: Modifier, details
     Ivory(tr("Details"), null, entry, over = true, onClick = details)
     DarkKey(if (kept) Icons.bookmark else Icons.plus, if (kept) tr("In Library") else tr("Save to"), lit = kept) { nav.saveTo = t.title }
     if (shareable(store, t.title)) DarkKey(Icons.share, tr("Share")) { shareTitle(store, nav, t.title) }
+}
+
+/** Where YouTube's player is on a page [w] by [h] that lies, or a computer's: at the left, its words beside it. */
+private fun tubePlace(w: Dp, h: Dp): DpRect {
+    val across = minOf((w - 76.dp) * .64f, (h - 96.dp) * 16f / 9f); val high = across * .5625f; val top = maxOf(72.dp, (h - high) / 2)
+    return DpRect(28.dp, top, 28.dp + across, top + high)
+}
+/** YouTube's player where its page's picture is, nothing of the app's on it; aside, by more than [w], until it has this one's video. */
+@Composable
+private fun TubeIn(tube: Pair<TubePlayer, Boolean>, w: Dp) = Box(Modifier.fillMaxSize().clipToBounds()) { tube.first.Page(Modifier.absoluteOffset(x = if (tube.second) 0.dp else w * 2).fillMaxSize().background(Color.Black).testTag("tube")) }
+/** A trailer YouTube plays, lying or on a computer: its picture where the player comes ([at]), what it is and its buttons beside it, never on it. */
+@Composable
+private fun SideTrailer(t: Trailing, tube: Pair<TubePlayer, Boolean>?, at: DpRect, nav: Nav, entry: Modifier, details: () -> Unit) {
+    val store = LocalStore.current; val type = LocalType.current; val today = dayNow(store.platform.now()); val low = at.height < 320.dp
+    Box(Modifier.fillMaxSize()) {
+        coil3.compose.AsyncImage(t.of.art, null, Modifier.absoluteOffset(at.left, at.top).size(at.width, at.height).background(Color.Black), contentScale = ContentScale.Crop)
+        tube?.let { Box(Modifier.absoluteOffset(at.left, at.top).size(at.width, at.height)) { TubeIn(it, at.right * 2) } }
+        Column(Modifier.fillMaxSize().absolutePadding(left = at.right + 24.dp, right = 24.dp, top = at.top, bottom = 12.dp).focusGroup()) {
+            Txt(t.title.name, type.title.copy(color = ON_ART, fontSize = if (low) 21.sp else 30.sp, lineHeight = if (low) 25.sp else 35.sp), maxLines = if (low) 2 else 3)
+            Txt(aboutLine(t, today), type.small.copy(color = ON_ART.copy(alpha = .9f)), Modifier.padding(top = 6.dp), 2)
+            t.details?.plot?.takeIf { it.isNotBlank() }?.let { Txt(it, type.body.copy(color = ON_ART.copy(alpha = .78f)), Modifier.padding(top = 8.dp), if (low) 3 else 8) }
+            Row(Modifier.padding(top = if (low) 12.dp else 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { TrailerKeys(t, nav, entry, details) }
+            Txt(tr("Played by YouTube"), type.small.copy(color = ON_ART.copy(alpha = .6f)), Modifier.padding(top = 12.dp), 1)
+        }
+    }
 }
 
 /** Lying, on a computer or a TV: the trailer fills the screen, whole. */

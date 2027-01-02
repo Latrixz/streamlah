@@ -39,6 +39,15 @@ class MusicSavedTest {
         assertEquals(listOf("Mine", null), Saved(music = c).shelf().merged(Saved(music = a).shelf()).music.words.map { it.text })
     }
 
+    /** What is shown under the lines: synced, turned off again too, and in a backup, where those here stay. */
+    @Test fun under() {
+        val a = MusicSaved(under = LyricsShown(latin = true, meaning = true)); val b = MusicSaved().taking(musicChanges("p", MusicSaved(), a)); assertEquals(a.under, b.under)
+        val sent = musicChanges("p", a, MusicSaved()); assertEquals(setOf("SLmT|p"), sent.keys); assertEquals(LyricsShown(), b.taking(sent).under)
+        val text = kotlinx.serialization.json.Json.encodeToString(Backup.serializer(), Backup(saved = Saved(music = a))); val back = parseBackup(text)!!.saved
+        assertEquals(a.under, Saved().shelf().merged(back.shelf()).music.under)
+        assertEquals(LyricsShown(latin = true), Saved(music = MusicSaved(under = LyricsShown(latin = true))).shelf().merged(back.shelf()).music.under)
+    }
+
     @Test fun backup() {
         val here = Saved(music = MusicSaved(liked = listOf(song(1)), lists = listOf(OwnPlaylist("x", "Mine", listOf(song(2))))))
         val text = kotlinx.serialization.json.Json.encodeToString(Backup.serializer(), Backup(saved = Saved(music = MusicSaved(liked = listOf(song(5)), lists = listOf(OwnPlaylist("x", "Mine", listOf(song(3))), OwnPlaylist("y", "Theirs")), following = listOf(MusicItem(MusicKind.Artist, "a", "A", "audius"))))))

@@ -100,7 +100,7 @@ fun UpscaleHintCard(hint: UpscaleHint, modifier: Modifier, /** The controls are 
                     onDragCancel = { dragging = false; drag = Offset.Zero },
                 ) { change, by -> change.consume(); drag += by }
             }
-            .width(300.dp).background(Ink.base, RoundedCornerShape(18.dp)).padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 16.dp)) {
+            .width(300.dp).thickPane(RoundedCornerShape(18.dp), Ink.base).padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(tr("Make it sharper?"), type.row, Modifier.weight(1f).padding(top = 10.dp))
                 PlayerKey(Icons.close, tr("Close"), 36) { hint.close() }

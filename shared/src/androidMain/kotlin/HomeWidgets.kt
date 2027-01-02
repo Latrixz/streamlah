@@ -72,9 +72,9 @@ object HomeWidgets {
         }
     }
 
-    private suspend fun fetch(c: Context, t: Title, url: String, w: Int, h: Int): Bitmap? = runCatching {
+    internal suspend fun fetch(c: Context, t: Title, url: String, w: Int, h: Int, /** Its corners; 0 square. */ radius: Float = w * .07f): Bitmap? = runCatching {
         val r = SingletonImageLoader.get(c).execute(ImageRequest.Builder(c).poster(t, url).size(Size(w, h)).allowHardware(false).build())
-        (r as? SuccessResult)?.image?.toBitmap()?.let { rounded(it, w, h) }
+        (r as? SuccessResult)?.image?.toBitmap()?.let { rounded(it, w, h, radius) }
     }.getOrNull()
 
     /** [b] filling [w]×[h], its middle kept, with round corners (the home screen can't round a picture before Android 12). */
@@ -114,7 +114,7 @@ object HomeWidgets {
     private fun musicArt(c: Context, url: String?) = scope.launch {
         val f = File(dir(c), MUSIC_ART)
         if (url == null) { f.delete(); launch(Dispatchers.Main) { musicChanged(c) }; return@launch }
-        val b = runCatching { (SingletonImageLoader.get(c).execute(ImageRequest.Builder(c).data(url).size(Size(256, 256)).allowHardware(false).build()) as? SuccessResult)?.image?.toBitmap() }.getOrNull()
+        val b = runCatching { (SingletonImageLoader.get(c).execute(ImageRequest.Builder(c).poster(Title("", url, "music", url)).size(Size(256, 256)).allowHardware(false).build()) as? SuccessResult)?.image?.toBitmap() }.getOrNull()
         if (artFor != url) return@launch
         if (b == null) f.delete() else runCatching { File(dir(c), "$MUSIC_ART.part").also { p -> p.outputStream().use { rounded(b, 256, 256, 40f).compress(Bitmap.CompressFormat.PNG, 100, it) }; p.renameTo(f) } }
         launch(Dispatchers.Main) { musicChanged(c) }

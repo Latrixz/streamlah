@@ -138,7 +138,7 @@ fun StatsCard(place: StatsPlace, stats: TorrentStats?, waiting: Boolean, small: 
             TorrentCard(stats, waiting, seen, if (byHand) !place.whole else small, side)
             if (place.told) Txt(
                 when (seen) { Seen.Phone -> tr("Hold and drag to move it"); Seen.Desk -> tr("Drag to move it"); Seen.Tv -> tr("Hold OK on its button to move it") },
-                type.small.copy(color = Color.White, fontSize = type.small.fontSize * seen.scale), Modifier.widthIn(max = seen.width).background(Color(0xD90E1014), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 7.dp), 3)
+                type.small.copy(color = Color.White, fontSize = type.small.fontSize * seen.scale), Modifier.widthIn(max = seen.width).smokeGlass(RoundedCornerShape(12.dp), Color(0xD90E1014)).padding(horizontal = 12.dp, vertical = 7.dp), 3)
         }
     }, Modifier.fillMaxSize().padding(top = platform.topBar).safeDrawingPadding().onGloballyPositioned { top = it.boundsInRoot().top }) { all, c ->
         val card = all.first().measure(c.copy(minWidth = 0, minHeight = 0))

@@ -176,7 +176,7 @@ internal class AndroidMpv private constructor(private val h: Long, private val s
     override fun shaders(glsl: List<String>) {
         runCatching {
             shaderDir.mkdirs()
-            val paths = glsl.map { g -> File(shaderDir, "${g.hashCode().toUInt()}-${g.length}.glsl").also { if (!it.isFile) it.writeText(g) }.path }
+            val paths = glsl.map { g -> if (ownShader(g)) g else File(shaderDir, "${g.hashCode().toUInt()}-${g.length}.glsl").also { if (!it.isFile) it.writeText(g) }.path }
             set("glsl-shaders", paths.joinToString(":"))
         }
     }
@@ -193,11 +193,14 @@ internal class AndroidMpv private constructor(private val h: Long, private val s
      */
     private inline fun quickly(f: () -> Unit) { val l = alive.readLock(); if (l.tryLock()) try { if (!ended) synchronized(refs) { f() } } finally { l.unlock() } }
     private fun show(r: Long) { MpvJni.wid(h, r); MpvJni.setAsync(h, "force-window", "yes"); MpvJni.setAsync(h, "vo", "gpu") }
+    @Volatile private var on: Surface? = null; @Volatile private var room = 0 to 0
+    override suspend fun glance(): IntArray? = on?.let { s -> glanceAt(room.first, room.second) { b, done, h -> if (s.isValid) android.view.PixelCopy.request(s, b, done, h) else done.onPixelCopyFinished(-1) } }
     /** Drawn on [s] from now. */
-    fun attach(s: Surface) = quickly { shown = MpvJni.ref(s).also { refs += it }; if (going) show(shown) }
-    fun sized(w: Int, t: Int) = quickly { size = "${w}x$t"; if (going) MpvJni.setAsync(h, "android-surface-size", size!!) }
+    fun attach(s: Surface) = quickly { on = s;  shown = MpvJni.ref(s).also { refs += it }; if (going) show(shown) }
+    fun sized(w: Int, t: Int) = quickly { room = w to t; size = "${w}x$t"; if (going) MpvJni.setAsync(h, "android-surface-size", size!!) }
     /** The surface is going: drawn nowhere until another comes; it plays on, its sound too. */
     fun detach() = quickly {
+        on = null
         if (shown == 0L) return@quickly
         shown = 0L; size = null
         if (going) { MpvJni.setAsync(h, "vo", "null"); MpvJni.setAsync(h, "force-window", "no"); MpvJni.wid(h, 0) }
@@ -285,6 +288,7 @@ internal fun MpvSurface(player: MpvVideo, modifier: Modifier, zoom: Zoom) {
 
 actual class MpvImage
 actual fun dropImage(i: MpvImage) {}
+actual fun MpvImage.glance(ratio: Float): IntArray? = null
 actual fun MpvImage.bitmap(): androidx.compose.ui.graphics.ImageBitmap = error("mpv draws its own pictures on Android")
 actual class Signal { private val s = Semaphore(0); actual fun wake() { s.release() }; actual fun await() { s.acquire(); s.drainPermits() } }
 actual fun inThread(name: String, f: () -> Unit): Running { val t = Thread(f, name).apply { isDaemon = true; start() }; return object : Running { override fun join(ms: Long) = t.join(ms) } }

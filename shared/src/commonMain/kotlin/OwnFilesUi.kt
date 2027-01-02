@@ -12,7 +12,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -23,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -72,7 +80,7 @@ internal fun BooksShelf(nav: Nav, edge: Dp) {
         }
     }
     val holders = remember(store.sync.state.kits) { store.nearby.holders() }
-    BoxWithConstraints(Modifier.fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, cardWidth(), 14.dp, if (wide) 1 else 3)
+    BoxWithConstraints(Modifier.fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, gridCard(), false, if (wide) 1 else 3)
     Margins(14.dp, 70.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); LazyVerticalGrid(GridCells.Fixed(cols), Modifier.scrollBar(barred), barred, contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         own.adding?.let { (i, n) -> item(key = " adding", span = { GridItemSpan(maxLineSpan) }) { Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) { Busy(); Txt(tr("Adding {1} of {2}", i, n), type.label) } } }
         itemsIndexed(books, key = { _, b -> b.id }) { i, b ->
@@ -160,6 +168,11 @@ fun FoundMusicScreen(screen: Screen.FoundMusic, nav: Nav) {
     // A remote's focus comes in on the page's button; not moved again as the looking ends unless it was on what went.
     FirstFocus(first, busy)
     val list = rememberLazyListState()
+    val words = rememberTextFieldState(); var opened by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    // A folder alone at the top is open as the page comes.
+    val open = opened?.toSet() ?: own.tree.singleOrNull()?.opened().orEmpty()
+    val asks = words.text.toString().trim()
+    val lines = remember(own.tree, open, asks) { if (asks.isEmpty()) own.tree.lines(open) else own.tree.finding(asks) }
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { val middle = centred(780.dp, edge); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(list), list, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 190.dp)) { grouped(10.dp) {
         when {
             why != null -> {
@@ -191,10 +204,10 @@ fun FoundMusicScreen(screen: Screen.FoundMusic, nav: Nav) {
                     for ((k, n) in skipped) item(contentType = SettingRow) { Pick(k.label, false, value = "$n") { nav.push(Screen.FoundMusic(k.name)) } }
                 }
                 if (own.folders.isNotEmpty() || files.adds) heading(tr("Folders to look in"))
-                items(own.folders, key = { "f" + it.id }, contentType = { SettingRow }) { f ->
-                    val on = f.id !in own.kept.out
-                    Pick(f.name, on, value = if (on) tr("On") else tr("Off"), note = if (!f.there) tr("Not here now") else null, turns = !f.own) { if (f.own) nav.sheet = folderMenu(store, nav, f, on) else own.lookIn(f.id, !on) }
-                }
+                // Searched once there are more than are seen at a glance.
+                if (own.tree.sumOf { 1 + it.many } > 5) item(key = "search folders") { Field(words, tr("Search folders"), Modifier.fillMaxWidth(), icon = Icons.search) {} }
+                if (lines.isEmpty() && own.tree.isNotEmpty()) aside(tr("Nothing found"))
+                items(lines, key = { "f" + it.node.key }, contentType = { SettingRow }) { l -> FolderRow(l, own, l.node.key in open, { o -> opened = (if (o) open + l.node.opened() else open - l.node.key).toList() }) { f -> nav.sheet = folderMenu(store, nav, f, own.rules.looksIn(l.node.key)) } }
                 if (files.adds) item(contentType = SettingRow) { Pick(tr("Add a folder"), false, icon = Icons.plus) { own.addFolder() } }
                 heading(tr("From now on"))
                 item(contentType = SettingRow) { AddsSongsItself() }
@@ -225,7 +238,37 @@ fun FoundMusicScreen(screen: Screen.FoundMusic, nav: Nav) {
 /** The songs the person removed, as [Screen.FoundMusic] shows them. */
 const val REMOVED_SONGS = "removed"
 
-private fun folderMenu(store: Store, nav: Nav, f: VideoFolder, on: Boolean) = menuOf(f.name, null, listOf(Doing(if (on) tr("Don't look in it") else tr("Look in it"), if (on) Icons.viewOff else Icons.view) { store.ownSongs.lookIn(f.id, !on) }, Doing(tr("Take it off the list"), Icons.bin, danger = true) {
+/**
+ * One folder of Find my music: pressed it opens, and its switch turns it off with all in it; one with none in it is a switch whole.
+ * On a remote or keyboard OK is the switch, Right opens it and Left closes it. [menu]: one the person added can be taken off the list.
+ */
+@Composable
+private fun FolderRow(l: FolderLine, own: OwnSongs, open: Boolean, opens: (Boolean) -> Unit, menu: (VideoFolder) -> Unit) {
+    val type = LocalType.current; val n = l.node; val rules = own.rules; val on = rules.looksIn(n.key); val end = LocalEnd.current
+    val holds = n.inside.isNotEmpty() && l.at.isEmpty(); val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val added = n.root?.takeIf { it.own }; val set = { own.lookIn(n.key, !on) }
+    val unlike = remember(n, rules) { n.unlike(rules) }
+    val note = listOfNotNull(l.at.ifEmpty { null }, if (n.root?.there == false) tr("Not here now") else null,
+        if (on || n.inside.isEmpty()) counted(n.songs, "song") else tr("Off, and folders added later too"), if (on && n.many > 0) counted(n.many, "folder") else null,
+        if (unlike > 0) (if (on) tr("{1} inside off", unlike) else tr("{1} inside on", unlike)) else null).joinToString(" · ")
+    var keyed by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().onPreviewKeyEvent { e ->
+        val into = if (rtl) Key.DirectionLeft else Key.DirectionRight; val outOf = if (rtl) Key.DirectionRight else Key.DirectionLeft
+        when {
+            e.key == into && holds && !open || e.key == outOf && holds && open -> { if (e.type == KeyEventType.KeyDown) opens(!open); true }
+            else -> { if (e.type == KeyEventType.KeyDown) keyed = true; false }
+        }
+    }.semantics { stateDescription = if (on) tr("On") else tr("Off") }.pressable(14.dp, inside = end?.ring, onLong = added?.let { f -> { menu(f) } }) { if (holds && !keyed) opens(!open) else set(); keyed = false }
+        .background(Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(start = 16.dp + 24.dp * minOf(l.deep, 5), end = 16.dp, top = 11.dp, bottom = 11.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Icon(if (!holds) Icons.folder else if (open) Icons.down else if (rtl) Icons.back else Icons.forward, 18.dp, Ink.mute)
+        Column(Modifier.weight(1f)) { Txt(n.label, settingName(type).let { if (on) it else it.copy(color = Ink.mute) }, maxLines = 2); Txt(note, settingNote(type), Modifier.padding(top = 3.dp), 2) }
+        if (added != null) Box(Modifier.size(36.dp).pointerInput(added) { detectTapGestures { menu(added) } }.semantics { contentDescription = tr("More") }, Alignment.Center) { Icon(Icons.dots, 18.dp, Ink.mute) }
+        // Its own press, for a finger or a mouse, where the line opens the folder.
+        Toggle(on, Modifier.pointerInput(n.key, on) { detectTapGestures { set() } })
+    }
+}
+
+private fun folderMenu(store: Store, nav: Nav, f: VideoFolder, on: Boolean) = menuOf(f.name, null, listOf(Doing(if (on) tr("Don't look in it") else tr("Look in it"), if (on) Icons.viewOff else Icons.view) { store.ownSongs.lookIn(folderKey(f.id), !on) }, Doing(tr("Take it off the list"), Icons.bin, danger = true) {
     nav.sheet = Sheet(tr("Take {1} off the list?", f.name), tr("Its songs leave Streamlah. The files stay where they are"), listOf(tr("Keep it") to {}, tr("Take it off the list") to { store.ownSongs.forgetFolder(f.id) }))
 }), art = signArt(Icons.folder))
 

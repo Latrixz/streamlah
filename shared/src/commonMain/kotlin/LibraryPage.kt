@@ -41,7 +41,6 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
     val mine = store.saved.collections
     // Its collections: those holding something of its kind, an empty one made in it (or before collections kept a kind) and the one chosen.
     val mineHere = if (own == null) mine else mine.filter { c -> c.id == nav.shelfUnder || c.isOf(own) { store.prefs.mediaOfTitleAlways(it, store.source(it.source)) } }
-    val shown = nav.shelfUnder?.let { id -> mineHere.firstOrNull { it.id == id } }
     // Everything saved anywhere (My list and the collections, but those hidden from All), and by category ([Media]).
     val every = remember(store.saved.library, mine, own, store.prefs.placed) { outOfHidden(libraryAll(store), mine).filter(ofOwn) }
     // Shelves the person hid ([LibraryShelvesPanel]): a kind's titles are out of All with it; the one that is open stays till it is left.
@@ -54,30 +53,41 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
     }
     LibraryOpens(nav)
     // Its kind's chip alone, empty where nothing of it is saved yet; the shelf on it where no other is chosen (a collection deleted).
-    val kinds = if (own == null) sorted.filter { !offShelf("media:" + it.first.name) } else listOf(own to all)
-    val elsewhere = nav.shelfUnder.let { it == DONE_SHELF || it == BOOKS_SHELF || it?.startsWith("tracker:") == true }
-    val kind = if (own != null && shown == null && !elsewhere) own else nav.shelfUnder?.takeIf { it.startsWith("media:") }?.let { Media.of(it.removePrefix("media:")) }
-    val list = shown?.items?.filter { store.opensHere(it) && ofOwn(it) } ?: kind?.let { k -> kinds.firstOrNull { it.first == k }?.second } ?: all
-    // A tracker's lists: "tracker:<id>", then which kind and which shelf.
-    val lists = store.trackers.lists
-    val on = nav.shelfUnder?.takeIf { it.startsWith("tracker:") }?.split(':')?.let { p -> Tracker.entries.firstOrNull { it.id == p.getOrNull(1) }?.takeIf { it in store.trackers.shown }?.let { t -> Triple(t, p.getOrNull(2), p.getOrNull(3)) } }
+    val hidesMain = mainOff(order, own, mineHere)
+    val kinds = if (own == null) sorted.filter { !offShelf("media:" + it.first.name) } else if (hidesMain) emptyList() else listOf(own to all)
     // Completed: what the profile finished, films and shows ([Saved.done]).
     val finished = store.completed { ofOwn(it) }
-    val atDone = nav.shelfUnder == DONE_SHELF
     // The person's own EPUB books, in All's Library and Novels' own.
-    val atBooks = nav.shelfUnder == BOOKS_SHELF
     val takesBooks = store.ownBooks.can && (own == null || own == Media.Novels)
     val books = remember(store.ownBooks.books, store.saved.profile, takesBooks) { if (takesBooks) store.ownBooks.of(store.profile.id).size else 0 }
-    val onAll = !atDone && !atBooks && shown == null && on == null && (kind == null || kinds.none { it.first == kind })
     val trackers = store.trackers.shown.keys.sortedBy { it.ordinal }
+    // All hidden (or a kind's own tab), what is in no collection that shows has a shelf of its own, so nothing saved seems lost.
+    val loose = remember(all, mineHere, hidesMain) { if (hidesMain) looseOf(all, mineHere) else emptyList() }
+    // The shelves that show, in the person's own order; as it was before they had one: kinds, Completed, Your books, trackers, collections.
+    val ids = shelvesInOrder(order, mine, kinds.map { "media:" + it.first.name } + listOfNotNull(DONE_SHELF.takeIf { (finished.isNotEmpty() || nav.shelfUnder == it) && !offShelf(it) }, BOOKS_SHELF.takeIf { (books > 0 || nav.shelfUnder == it) && !offShelf(it) }) +
+        trackers.map { "tracker:" + it.id }.filter { !offShelf(it) } + mineHere.filter { !it.away || it.id == nav.shelfUnder }.map { it.id } + listOfNotNull(LOOSE_SHELF.takeIf { loose.isNotEmpty() }), own)
+    // The one open. With All hidden, what would open it (nothing chosen, a collection deleted) opens the first that shows.
+    val at = nav.shelfUnder.let { a -> if (!hidesMain || a != null && (a in ids || a.startsWith("tracker:") && a.split(':').take(2).joinToString(":") in ids)) a else ids.firstOrNull() }
+    val shown = at?.let { id -> mineHere.firstOrNull { it.id == id } }
+    val atLoose = hidesMain && at == LOOSE_SHELF
+    val elsewhere = at.let { it == DONE_SHELF || it == BOOKS_SHELF || it?.startsWith("tracker:") == true }
+    val kind = if (own != null && shown == null && !elsewhere && !atLoose) own else at?.takeIf { it.startsWith("media:") }?.let { Media.of(it.removePrefix("media:")) }
+    val list = shown?.items?.filter { store.opensHere(it) && ofOwn(it) } ?: loose.takeIf { atLoose } ?: kind?.let { k -> kinds.firstOrNull { it.first == k }?.second } ?: all
+    // A tracker's lists: "tracker:<id>", then which kind and which shelf.
+    val lists = store.trackers.lists
+    val on = at?.takeIf { it.startsWith("tracker:") }?.split(':')?.let { p -> Tracker.entries.firstOrNull { it.id == p.getOrNull(1) }?.takeIf { it in store.trackers.shown }?.let { t -> Triple(t, p.getOrNull(2), p.getOrNull(3)) } }
+    // Pressed, a tracker's shelf asks for its lists; come to by itself, here.
+    if (on != null && at != nav.shelfUnder) LaunchedEffect(at) { lists.pull() }
+    val atDone = at == DONE_SHELF; val atBooks = at == BOOKS_SHELF
+    val onAll = !atDone && !atBooks && !atLoose && shown == null && on == null && (kind == null || kinds.none { it.first == kind })
     // My list's All, or a category of it: its posters, or as a planner, the switch at the chips' end. 
-    val planId = when { shown != null || on != null || atDone || atBooks || list.isEmpty() -> null; onAll -> MY_PLAN; kind != null -> "$MY_PLAN:${kind.name}"; else -> null }
+    val planId = when { shown != null || on != null || atDone || atBooks || atLoose || list.isEmpty() -> null; onAll -> MY_PLAN; kind != null -> "$MY_PLAN:${kind.name}"; else -> null }
     val planner = planId != null && !store.myPlan(planId).grid
     val reading = list.any { it.forReading }
     // How what is open shows, and changing it, where it can be either.
     val planned = if (shown != null) !shown.grid && list.isNotEmpty() else planner; val either = (shown?.id?.takeIf { list.isNotEmpty() } ?: planId)
     // Posters chosen to be done with at once (Select: Discord, anandver): their keys, null when not choosing. Left on another shelf; Back stops it.
-    var picked by remember(nav.shelfUnder) { mutableStateOf<Set<String>?>(null) }
+    var picked by remember(at) { mutableStateOf<Set<String>?>(null) }
     store.platform.BackHandler(picked != null) { picked = null }
     val pickable = !planned && list.isNotEmpty() && (shown != null || !elsewhere)
     val mine0 = shown == null && on == null && !atDone && !atBooks
@@ -87,47 +97,47 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
         val made = Doing(tr("New collection"), Icons.plus, 2) { nav.naming = Naming() }.takeIf { !wide }
         val kept = Doing(tr("Bookmarks"), Icons.bookmarks) { nav.shelf = BOOKMARKS_SHELF }.takeIf { !wide && nav.marksTucked }
         val choose = Doing(tr("Select"), Icons.selectAll) { picked = emptySet() }.takeIf { pickable }
-        val order = if (!wide || list.isEmpty()) null else if (planned) nav.planning?.takeIf { it.sortBy != null }?.let { n -> Doing(tr("Sort"), sortIcon, value = n.sort?.label ?: tr("Your own order")) { sortSheet(nav, n) } }
+        val order = if (!wide && !atLoose || list.isEmpty()) null else if (planned) nav.planning?.takeIf { it.sortBy != null }?.let { n -> Doing(tr("Sort"), sortIcon, value = n.sort?.label ?: tr("Your own order")) { sortSheet(nav, n) } }
             else if (reading) null else Doing(tr("Order"), sortIcon, value = (store.prefs.librarySort.takeIf { it in watchSorts } ?: LibrarySort.Saved).label) { watchSheet(store, nav) }
         // Which shelves show and their order; inside a private space, titles brought in from outside.
         val which = Doing(tr("Shelves of the Library"), Icons.lines, 2) { nav.libraryShelves = true }
+        // A TV's own category, pressed, chooses another: hidden, from here.
+        val other = Doing(tr("Categories"), Icons.library, 2) { kindSheet(store, nav) }.takeIf { hidesMain && own != null && store.platform.isTv }
         val bring = Doing(tr("Choose titles to move in"), Icons.lock, 2) { nav.bringingIn = true }.takeIf { store.space != null }
         val import = Doing(tr("Import EPUB books"), Icons.book, 2) { importBooks(store) }.takeIf { takesBooks }
         if (shown != null) {
             val c = shown
             val all0 = listOf(Doing(tr("Add titles"), Icons.plus) { nav.addingTo = c.id }.takeIf { wide }, choose, order, kept, Doing(tr("Fill it"), Icons.sparkle) { fillSheet(store, nav, c) }, Doing(tr("Goal"), Icons.clock) { nav.goalFor = c.id }, Doing(tr("Rename"), Icons.edit, 2) { nav.naming = Naming(c.id) },
-                Doing(tr("Export or import"), Icons.elsewhere, 2) { exportSheet(store, nav, c.label, c.items.filter(store::opensHere), c.id) }, hideDoing(store, c), which, bring, made, Doing(tr("Delete"), Icons.bin, danger = true) { deleteCollection(store, nav, c) })
+                Doing(tr("Export or import"), Icons.elsewhere, 2) { exportSheet(store, nav, c.label, c.items.filter(store::opensHere), c.id) }, hideDoing(store, c), which, other, bring, made, Doing(tr("Delete"), Icons.bin, danger = true) { deleteCollection(store, nav, c) })
             nav.sheet = menuOf(c.label, aboutCollection(c, list.size), all0, art = titlesArt(list))
         } else if (mine0) {
-            val name = if (onAll) tr("My list") else kind?.label ?: tr("My list")
-            nav.sheet = menuOf(name, counted(list.size, "title"), listOf(choose, order, kept, which, bring, made, import,
+            val name = if (atLoose) tr("Not in a collection") else if (onAll) tr("My list") else kind?.label ?: tr("My list")
+            nav.sheet = menuOf(name, counted(list.size, "title"), listOf(choose, order, kept, which, other, bring, made, import,
                 Doing(tr("Export or import"), Icons.elsewhere, 2) { exportSheet(store, nav, name, list, null, kind?.takeIf { it == Media.Manga || it == Media.Novels }) }), art = titlesArt(list))
-        } else if (atBooks) nav.sheet = menuOf(tr("Your books"), counted(books, "book"), listOf(import, kept, which, made), art = signArt(Icons.book))
-        else nav.sheet = menuOf(tr("Library"), null, listOf(kept, which, made), art = null)
+        } else if (atBooks) nav.sheet = menuOf(tr("Your books"), counted(books, "book"), listOf(import, kept, which, other, made), art = signArt(Icons.book))
+        else nav.sheet = menuOf(tr("Library"), null, listOf(kept, which, other, made), art = null)
     }
     if (under) { val now = rememberUpdatedState(menu); val has = menu != null; DisposableEffect(has) { nav.libraryMenu = if (has) { { now.value?.invoke() } } else null; onDispose { nav.libraryMenu = null } } }
     // Under the Wheel: Select and the same menu, beside the tabs (Done while choosing).
     if (under) WheelSides(nav, Tab.Library, if (picked != null) Side(Icons.check, tr("Done"), lit = true) { picked = null } else Side(Icons.selectAll, tr("Select")) { picked = emptySet() }.takeIf { pickable },
         menu?.let { m -> Side(Icons.dots, tr("More options")) { m() } }, on = libraryPart(nav) == LibraryPart.Mine)
     // What a remote was on is gone with the first title put in, or the last taken out: on what is there now.
-    if (wide && store.platform.keys) { var had by remember { mutableStateOf(nav.shelfUnder to list.isEmpty()) }; LaunchedEffect(nav.shelfUnder, list.isEmpty()) { val now = nav.shelfUnder to list.isEmpty(); if (now.first == had.first && now != had) { kotlinx.coroutines.delay(80); nav.entry.take() }; had = now } }
+    if (wide && store.platform.keys) { var had by remember { mutableStateOf(Triple(nav.shelfUnder, at, list.isEmpty())) }; LaunchedEffect(nav.shelfUnder, at, list.isEmpty()) { val now = Triple(nav.shelfUnder, at, list.isEmpty()); if (now.first == had.first && now != had) { kotlinx.coroutines.delay(80); nav.entry.take() }; had = now } }
     Column(if (under) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
         // The shelves as words, the one open bright over a line of the accent and saying how many it holds: All, the categories (their marks in
         // their colours, as people missed them), Completed once there is any, the trackers, the collections. Updates and Bookmarks are keys above ([UpdatesAndBookmarks]).
-        val doneShown = finished.isNotEmpty() || atDone
         val shelves: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
-            if (own == null) item(key = " all") { ShelfWord(tr("All"), onAll, count = all.size) { nav.shelf = null } }
-            // In the person's own order, as it was before they had one: kinds, Completed, Your books, trackers, collections.
-            val byKind = kinds.associateBy { "media:" + it.first.name }; val byTracker = trackers.associateBy { "tracker:" + it.id }; val byId = mineHere.filter { !it.away || it.id == shown?.id }.associateBy { it.id }
-            val ids = byKind.keys + listOfNotNull(DONE_SHELF.takeIf { doneShown && !offShelf(it) }, BOOKS_SHELF.takeIf { (books > 0 || atBooks) && !offShelf(it) }) + byTracker.keys.filter { !offShelf(it) } + byId.keys
-            for (id in shelvesInOrder(order, mine, ids.toList())) item(key = if (id == DONE_SHELF || id == BOOKS_SHELF) " $id" else id) {
+            if (own == null && !hidesMain) item(key = " all") { ShelfWord(tr("All"), onAll, Modifier.leftFrom(nav, "shelf $ALL_SHELF", menu = true), count = all.size, onLong = if (mineHere.none { !it.away }) null else ({ nav.leftFrom = "shelf $ALL_SHELF"; plainShelfSheet(store, nav, ALL_SHELF, tr("All")) })) { nav.shelf = null } }
+            val byKind = kinds.associateBy { "media:" + it.first.name }; val byTracker = trackers.associateBy { "tracker:" + it.id }; val byId = mineHere.associateBy { it.id }
+            for (id in ids) item(key = if (id == DONE_SHELF || id == BOOKS_SHELF || id == LOOSE_SHELF) " $id" else id) {
                 val c = byId[id]; val t = byTracker[id]; val k = byKind[id]
                 when {
                     c != null -> ShelfWord(c.label, shown?.id == c.id, Modifier.leftFrom(nav, "shelf " + c.id, menu = true), count = c.items.count { store.opensHere(it) && ofOwn(it) }, onLong = { nav.leftFrom = "shelf " + c.id; collectionSheet(store, nav, c) }) { nav.shelf = c.id }
                     t != null -> ShelfWord(t.label, on?.first == t, Modifier.leftFrom(nav, "shelf $id", menu = true), onLong = { nav.leftFrom = "shelf $id"; plainShelfSheet(store, nav, id, t.label) }) { if (on?.first == t) lists.pull(true) else { nav.shelf = id; lists.pull() } }
-                    k != null -> { val (m, titles) = k; ShelfWord(m.label, on == null && kind == m, Modifier.leftFrom(nav, "shelf " + m.name, menu = true), count = titles.size, mark = m, onLong = { if (titles.isNotEmpty()) { nav.leftFrom = "shelf " + m.name; categorySheet(store, nav, m, titles, own == null) } }) {
+                    k != null -> { val (m, titles) = k; ShelfWord(m.label, on == null && kind == m, Modifier.leftFrom(nav, "shelf " + m.name, menu = true), count = titles.size, mark = m, onLong = { if (titles.isNotEmpty()) { nav.leftFrom = "shelf " + m.name; categorySheet(store, nav, m, titles, if (own == null) id else mainShelf(own).takeIf { mineHere.any { c -> !c.away } }) } }) {
                         // A TV's own category, open already: pressed, another is chosen (Streamlah TV had a pill of them here).
                         if (own != null && on == null && shown == null && !elsewhere && store.platform.isTv) { nav.leftFrom = "shelf " + m.name; kindSheet(store, nav) } else nav.shelf = id } }
+                    id == LOOSE_SHELF -> ShelfWord(tr("Not in a collection"), atLoose, Modifier.leftFrom(nav, "shelf $id", menu = true), count = loose.size, onLong = { nav.leftFrom = "shelf $id"; plainShelfSheet(store, nav, null, tr("Not in a collection")) }) { nav.shelf = LOOSE_SHELF }
                     id == DONE_SHELF -> ShelfWord(tr("Completed"), atDone, if (atDone && finished.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier.leftFrom(nav, "shelf $id", menu = true), count = finished.size, onLong = { nav.leftFrom = "shelf $id"; plainShelfSheet(store, nav, id, tr("Completed")) }) { nav.shelf = DONE_SHELF }
                     else -> ShelfWord(tr("Your books"), atBooks, if (atBooks && books == 0) Modifier.focusRequester(nav.entry) else Modifier, count = books) { nav.shelf = BOOKS_SHELF }
                 }
@@ -161,19 +171,19 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
             ViewRow(true, { store.pickView(id, it) }, sort.label.takeIf { !reading }, { watchSheet(store, nav) }.takeIf { !reading })
         }
         // Where it holds manga or novels: Update, what it shows only, and its order, as Mihon's library has them; pulled down, it is updated.
-        if (reading) LibraryTools(nav, list, onAll, edge, own)
         val arranged = if (!reading) watchSorted(list, store.prefs.librarySort) else arrangedLibrary(store, list)
+        if (reading) LibraryTools(nav, list, onAll, edge, own, arranged.size)
         picked?.let { p -> PickBar(store, nav, shown, onAll, arranged, p, { picked = it }, Modifier.padding(start = edge, end = edge, top = 4.dp, bottom = 4.dp)) }
         fun toggle(t: Title) { picked = picked?.let { if (t.key in it) it - t.key else it + t.key } }
         val (pulls, pullMark) = rememberPull(store.updating != null) { if (reading) store.scope.launch { store.updateLibrary(true, list.takeIf { !onAll }, own) } }
         if (list.isEmpty()) Empty(if (shown != null) tr("Titles you save to {1} show up here.", shown.label) else tr("Titles you save show up here."), Modifier.padding(start = edge, end = edge, top = 8.dp))
         else if (arranged.isEmpty()) Txt(tr("Nothing here matches what you chose to show"), type.body, Modifier.padding(start = edge, end = edge, top = 12.dp), 3)
         // As many across as fit (three at least on a phone), each widened to fill the row: no gap beside them.
-        else BoxWithConstraints(Modifier.fillMaxWidth()) { val across = !reading && Shapes.most(arranged); val (cols, w) = filling(maxWidth - edge * 2, if (across) wideCard(cardWidth()) * .9f else cardWidth(), 14.dp, if (wide) 1 else if (across) 2 else 3)
+        else BoxWithConstraints(Modifier.fillMaxWidth()) { val across = !reading && Shapes.most(arranged); val (cols, w) = filling(maxWidth - edge * 2, gridCard(), across, if (wide) 1 else if (across) 2 else 3)
         Margins(14.dp, 70.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
             // Put in another order, or narrowed, it starts at its top: kept where it was, the grid would go after the poster that
             // was first, wherever the new order put it, and the same order looked different each time (Discord: "Sorting manga is not correct").
-            val order = store.prefs.librarySort to store.prefs.libraryOnly
+            val order = store.prefs.librarySort to LibraryOnly.entries.map(store.prefs::narrowed)
             var was by remember { mutableStateOf(order) }
             LaunchedEffect(order) { if (order != was) { was = order; barred.scrollToItem(0) } }
             LazyVerticalGrid(GridCells.Fixed(cols), Modifier.then(if (reading) pulls else Modifier).scrollBar(barred), barred, contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -237,7 +247,7 @@ private fun CompletedShelf(nav: Nav, all: List<Done>, edge: Dp) {
             Txt(sort.label, type.small.copy(color = Ink.ivory), maxLines = 1); Icon(Icons.down, 14.dp, Ink.ivory.copy(alpha = .7f))
         }
     }
-    BoxWithConstraints(Modifier.fillMaxWidth()) { val across = Shapes.most(remember(shown) { shown.take(12).map { it.title } }); val (cols, w) = filling(maxWidth - edge * 2, if (across) wideCard(cardWidth()) * .9f else cardWidth(), 14.dp, if (wide) 1 else if (across) 2 else 3)
+    BoxWithConstraints(Modifier.fillMaxWidth()) { val across = Shapes.most(remember(shown) { shown.take(12).map { it.title } }); val (cols, w) = filling(maxWidth - edge * 2, gridCard(), across, if (wide) 1 else if (across) 2 else 3)
     Margins(14.dp, 70.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); LazyVerticalGrid(GridCells.Fixed(cols), Modifier.scrollBar(barred), barred, contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         items(shown, key = { it.title.key }) { x ->
             val day = dayText(localDay(x.at))
@@ -255,8 +265,8 @@ internal fun libraryAll(store: Store) = (store.saved.library + store.saved.colle
 /** A shelf's Hide: it leaves the Library's shelves, and its titles All ([hideShelf]). */
 private fun hideShelfDoing(store: Store, nav: Nav, id: String) = Doing(tr("Hide this shelf"), Icons.viewOff, 2) { hideShelf(store, nav, id) }
 /** Completed's or a tracker's, held: hidden, or all the shelves put in order. */
-internal fun plainShelfSheet(store: Store, nav: Nav, id: String, name: String) {
-    nav.sheet = menuOf(name, null, listOf(hideShelfDoing(store, nav, id), Doing(tr("Shelves of the Library"), Icons.lines, 2) { nav.libraryShelves = true }), art = signArt(Icons.library))
+internal fun plainShelfSheet(store: Store, nav: Nav, /** Null where it can't be hidden. */ id: String?, name: String) {
+    nav.sheet = menuOf(name, null, listOf(id?.let { hideShelfDoing(store, nav, it) }, Doing(tr("Shelves of the Library"), Icons.lines, 2) { nav.libraryShelves = true }), art = signArt(Icons.library))
 }
 private fun collectionSheet(store: Store, nav: Nav, c: OwnList) {
     nav.sheet = menuOf(c.label, counted(c.items.size, "title"), listOf(Doing(tr("Rename"), Icons.edit, 2) { nav.naming = Naming(c.id) }, hideDoing(store, c), hideShelfDoing(store, nav, c.id), Doing(tr("Shelves of the Library"), Icons.lines, 2) { nav.libraryShelves = true }, Doing(tr("Delete"), Icons.bin, danger = true) { deleteCollection(store, nav, c) }), art = titlesArt(c.items.filter(store::opensHere)))
@@ -277,8 +287,8 @@ private fun kindSheet(store: Store, nav: Nav) {
     nav.sheet = Sheet(tr("Categories"), null, all.map { m -> m.label to { nav.shelf = null; store.useMedia(m) } }, chosen = all.indexOf(store.prefs.mediaNow))
 }
 
-private fun categorySheet(store: Store, nav: Nav, k: Media, titles: List<Title>, /** One of several kinds side by side. */ hides: Boolean) {
-    nav.sheet = menuOf(k.label, counted(titles.size, "title"), listOf(hideShelfDoing(store, nav, "media:" + k.name).takeIf { hides }, Doing(tr("Shelves of the Library"), Icons.lines, 2) { nav.libraryShelves = true }, Doing(tr("Remove all from My list"), Icons.bin, danger = true) {
+private fun categorySheet(store: Store, nav: Nav, k: Media, titles: List<Title>, /** What hides it, where it can be. */ hides: String?) {
+    nav.sheet = menuOf(k.label, counted(titles.size, "title"), listOf(hides?.let { hideShelfDoing(store, nav, it) }, Doing(tr("Shelves of the Library"), Icons.lines, 2) { nav.libraryShelves = true }, Doing(tr("Remove all from My list"), Icons.bin, danger = true) {
         nav.sheet = Sheet(tr("Remove {1} from My list?", counted(titles.size, "title")), tr("They leave Keep watching too. Those in a collection stay there."), listOf(tr("Keep them") to {}, tr("Remove them") to { store.unsave(titles); store.leaveWatching(titles) }))
     }), art = titlesArt(titles))
 }
@@ -441,7 +451,7 @@ private fun ColumnScope.TrackerShelves(nav: Nav, t: Tracker, kindWord: String?, 
     // Pulled down, or its chip pressed again: asked now.
     val (pulls, pullMark) = rememberPull(busy) { lists.pull(true) }
     if (shown.isEmpty()) Txt(if (busy) tr("One moment") else if (t in lists.failed) tr("{1} can't be reached", t.label) else tr("Nothing is on your {1} lists yet.", t.label), type.body, Modifier.padding(horizontal = edge), 3)
-    else BoxWithConstraints(Modifier.fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, cardWidth(), 14.dp, if (LocalWide.current) 1 else 3)
+    else BoxWithConstraints(Modifier.fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, gridCard(), false, if (LocalWide.current) 1 else 3)
     Margins(14.dp, 70.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); LazyVerticalGrid(GridCells.Fixed(cols), Modifier.then(pulls).scrollBar(barred), barred, contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         items(shown, key = { it.title.key }) { x ->
             PosterCard(x.title, w, if (x === shown[0]) Modifier.focusRequester(nav.entry) else Modifier, progress = if (x.total != null && x.seen != null && x.shelf != OnList.Completed) (x.seen.toFloat() / x.total).coerceIn(0f, 1f) else null,

@@ -129,6 +129,8 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
     /** What went wrong, or null. */
     /** Never from a private space: what plays there would be told the room, and the friends asked. */
     var hushed: () -> Boolean = { false }
+    /** A code of friends listening together, entered where a watch party's goes. */
+    var toMusic: (String) -> Unit = {}
     suspend fun start(name: String, avatar: Int): String? { if (hushed()) return tr("Not in the private space: lock it first"); val (c, k) = PartyClient.create(platform, server) ?: return PartyProblem.Offline.words; enter(c, name, avatar, k); hosted(c); return null }
     /** The frame and moving picture worn here, as the room is told them. */
     var look = PartyLook(); private set
@@ -142,12 +144,12 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
     fun earned(id: String) { client?.earned(id) }
     /** A party started here, by its code (frames count them). */
     var hosted: (String) -> Unit = {}
-    suspend fun join(raw: String, name: String, avatar: Int): String? { if (hushed()) return tr("Not in the private space: lock it first"); val c = partyCode(raw) ?: return PartyProblem.Unknown.words; if (c == code) return null; return when (PartyClient.exists(platform, c, server)) { true -> { enter(c, name, avatar, secret = secretFor(c)); null }; false -> PartyProblem.Unknown.words; null -> PartyProblem.Offline.words } }
+    suspend fun join(raw: String, name: String, avatar: Int): String? { if (hushed()) return tr("Not in the private space: lock it first"); val c = partyCode(raw) ?: return PartyProblem.Unknown.words; if (c == code) return null; return when (PartyClient.kind(platform, c, server)) { "music" -> { toMusic(c); null }; "watch" -> { enter(c, name, avatar, secret = secretFor(c)); null }; "" -> PartyProblem.Unknown.words; else -> PartyProblem.Offline.words } }
     /**
      * The same secret for the same room each time this device comes into it (the last 30 rooms): the room knows a device by it,
      * so one the host put out stays out, rather than coming back as someone new by entering the code again.
      */
-    private suspend fun secretFor(code: String): String = withContext(Dispatchers.Default) {
+    internal suspend fun secretFor(code: String): String = withContext(Dispatchers.Default) {
         val all = platform.read("party-secrets.json")?.let { runCatching { Json.decodeFromString<Map<String, String>>(it) }.getOrNull() }.orEmpty()
         all[code] ?: PartyClient.newSecret().also { s -> platform.write("party-secrets.json", Json.encodeToString((all - code).entries.toList().takeLast(29).associate { it.key to it.value } + (code to s))) }
     }

@@ -56,7 +56,7 @@ fun Store.titleLink(t: Title): TitleLink {
 /** The title a link says, on a source of this device's; null where it has none of them. */
 fun Store.linkedHere(l: TitleLink): Title? {
     if (l.url.isEmpty()) return null
-    if (l.source == TMDB || l.source == ANILIST) return l.title()
+    if (l.source == TMDB || l.source == ANILIST || l.source == BAKA) return l.title()
     if (l.byId) return byIdHere(l.media()).firstOrNull()?.let { l.title(it.url, it.source) }
     if (l.site != null) return servers.firstOrNull { it.kind == ServerKind.Website && it.address.trimEnd('/') == l.site.trimEnd('/') }?.let { l.title(on = it.sourceId) }
     // Two extensions may each have a source of that name: the one it was sent from first.

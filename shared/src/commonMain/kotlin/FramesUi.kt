@@ -170,7 +170,7 @@ private fun BoxScope.FrameDetails(me: Profile, k: FrameKind, facts: FrameFacts, 
         // Above the keyboard while the tips' email is typed, and scrolled where it is taller than what is left.
         .navigationBarsPadding().imePadding().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 36.dp, bottom = 28.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         Box(Modifier.padding(36.dp), Alignment.Center) { FramePreview(me, k, if (k.team) 96.dp else 120.dp, true) }
-        Txt(capitals(k.rarity.label), type.small.copy(color = k.rarity.hue(), letterSpacing = 1.2.sp), Modifier.background(k.rarity.hue().copy(alpha = .15f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 3.dp))
+        Txt(capitals(k.rarity.label), type.small.copy(color = Ink.said(k.rarity.hue()), letterSpacing = 1.2.sp), Modifier.background(k.rarity.hue().copy(alpha = .15f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 3.dp))
         Txt(k.label, type.title.copy(textAlign = TextAlign.Center), maxLines = 2)
         Txt(k.how, type.body.copy(textAlign = TextAlign.Center), maxLines = 3)
         val c = facts.count(k)
@@ -221,7 +221,7 @@ fun SupportBox(modifier: Modifier = Modifier, wide: Boolean = false) {
         Txt(tr("A tip gets you the Supporter frame, and three get you Seraph. Put your code in the tip's message so it comes to this profile."), type.body, maxLines = 5)
     }
     val acts: @Composable ColumnScope.() -> Unit = {
-        code?.let { Row(Modifier.fillMaxWidth().background(Ink.base, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        code?.let { Row(Modifier.fillMaxWidth().background(Ink.well, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Txt(tr("Your code"), type.small, Modifier.weight(1f)); Txt(it, type.row.copy(color = Ink.pandan, letterSpacing = 1.5.sp)) } }
         Button(tr("Open the tip page"), Icons.coffee, Look.Primary, Modifier.fillMaxWidth()) { store.platform.openPage(TIP_PAGE) }
         if (!claiming) Txt(tr("Already tipped? Use the email you tipped with"), type.small.copy(color = Ink.pandan), Modifier.pressable(8.dp) { claiming = true }.padding(vertical = 4.dp), 2)
@@ -263,11 +263,11 @@ fun BoxScope.NewFrameCard(nav: Nav) {
     fun later() = store.frames.told(listOf(k.id))
     store.platform.BackHandler(true) { later() }
     Box(Modifier.matchParentSize().background(Brush.radialGradient(listOf(Color(0x40FFC850), Color(0xEB060709)))).clickable(null, null) {})
-    Column(Modifier.align(Alignment.Center).padding(20.dp).widthIn(max = 420.dp).fillMaxWidth().background(Ink.panel, RoundedCornerShape(28.dp)).border(1.dp, Ink.line, RoundedCornerShape(28.dp))
+    Column(Modifier.align(Alignment.Center).padding(20.dp).widthIn(max = 420.dp).fillMaxWidth().floating(RoundedCornerShape(28.dp))
         .padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 22.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
         if (untold.size > 1) Txt(tr("{1} of {2}", 1, untold.size), type.small, Modifier.align(Alignment.End))
         Box(Modifier.padding(40.dp), Alignment.Center) { FramePreview(me, k, if (k.team) 104.dp else 132.dp, true) }
-        Txt(capitals(if (k.picture) tr("New moving picture") else tr("New frame")), type.small.copy(color = Color(0xFFFFB14A), letterSpacing = 1.6.sp))
+        Txt(capitals(if (k.picture) tr("New moving picture") else tr("New frame")), type.small.copy(color = Ink.warn, letterSpacing = 1.6.sp))
         Txt(k.label, type.hero.copy(textAlign = TextAlign.Center), maxLines = 2)
         Txt(if (store.frames.putOn == k.id) tr("You're now wearing it.") else "✓ " + k.how, type.body.copy(textAlign = TextAlign.Center), maxLines = 3)
         Spacer(Modifier.height(10.dp))

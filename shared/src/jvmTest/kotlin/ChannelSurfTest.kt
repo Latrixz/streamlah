@@ -28,6 +28,13 @@ class ChannelSurfTest {
         val l = parseM3u("#EXTM3U\n#EXTINF:-1 tvg-chno=\"12\",One\nhttps://tv/1.m3u8\n#EXTINF:-1,Two\nhttps://tv/2.m3u8\n#EXTINF:-1 channel-number=\"7\",Three\nhttps://tv/3.m3u8", "f", "F")
         assertEquals(listOf("12", null, "7"), l.map { it.number })
     }
+    /** A favourite taken out by a slip and put back has its place again, whatever else went or came meanwhile; a new one goes to the end. */
+    @Test fun backWhereItWas() {
+        val was = listOf("a", "b", "c", "d")
+        for (k in was) assertEquals(was, backIn(was - k, k, was))
+        assertEquals(listOf("b", "d", "x"), backIn(listOf("d", "x"), "b", was)); assertEquals(listOf("b", "c", "d"), backIn(listOf("b", "d"), "c", was))
+        assertEquals(was + "x", backIn(was, "x", was)); assertEquals(listOf("x"), backIn(emptyList(), "x", was))
+    }
     /** A list of 30,000 numbered, and the one beside each of a hundred found: nowhere near a wait. */
     @Test fun thirtyThousand() {
         val many = List(30_000) { ch("Channel $it") }; val t = System.nanoTime()

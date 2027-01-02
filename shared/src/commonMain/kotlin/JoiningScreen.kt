@@ -178,7 +178,7 @@ private val joinHues = listOf(Color(0xFF5B34C9), Color(0xFFC0283F), Color(0xFF16
 private fun JoinStep(icon: ImageVector, name: String, detail: String?, step: JoinStage, last: Boolean = false, /** Said in place of its sign. */ instead: String? = null) {
     val type = LocalType.current
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-        Box(Modifier.size(36.dp).background(Ink.base, CircleShape), Alignment.Center) { Icon(icon, 18.dp, if (step == JoinStage.Waiting) Ink.mute else Ink.ivory) }
+        Box(Modifier.size(36.dp).background(Ink.well, CircleShape), Alignment.Center) { Icon(icon, 18.dp, if (step == JoinStage.Waiting) Ink.mute else Ink.ivory) }
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             Txt(name, type.label.copy(color = if (step == JoinStage.Waiting) Ink.mute else Ink.ivory), maxLines = 2)
             detail?.let { Txt(it, type.small, maxLines = 2) }

@@ -32,6 +32,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import kotlin.io.encoding.Base64
 
 /*
@@ -70,15 +74,54 @@ fun openBookmark(b: Bookmark): Screen = when {
 
 /**
  * Kept, or taken away where one already is at that place; what was done said over the page, a press on it adding a note.
- * Its picture made as it is kept ([BookmarkPictures]): of [page], a manga page's file, where it was on screen; or [player]'s frame.
+ * Its picture made as it is kept, but in a private space (the picture would lie in the app's files unsealed) ([BookmarkPictures]): of [page], a manga page's file, where it was on screen; or [player]'s frame.
  */
 fun markHere(store: Store, nav: Nav, b: Bookmark, page: String? = null, player: Player? = null) {
     when (store.toggleBookmark(b)) {
         true -> { val key = store.bookmarkKeyOf(b); store.tell(tr("Bookmarked. Press here to add a note"), Icons.bookmark) { nav.noting = key }
-            store.scope.launch { runCatching { if (!page.isNullOrEmpty()) BookmarkPictures.ofPage(store.platform, key, page, b.within) else if (player != null) BookmarkPictures.ofFrame(store.platform, key, player) } } }
-        false -> { store.notice = tr("Bookmark removed"); val key = store.bookmarkKeyOf(b); store.scope.launch { BookmarkPictures.forget(store.platform, key) } }
-        null -> store.notice = tr("Bookmarks aren't kept in a private space")
+            if (store.space == null) store.scope.launch { runCatching { if (!page.isNullOrEmpty()) BookmarkPictures.ofPage(store.platform, key, page, b.within) else if (player != null) BookmarkPictures.ofFrame(store.platform, key, player) } } }
+        false -> { store.notice = tr("Bookmark removed"); store.forgetBookmarkPicture(store.bookmarkKeyOf(b)) }
     }
+}
+
+/**
+ * A chapter bookmarked in Mihon (or an episode in Aniyomi), as a bookmark here: at its start, as theirs are of the whole chapter. What opens
+ * it is made as the manga host gives it, without its date: by that it is known for one whose title's page wasn't seen yet ([settledBookmarks]).
+ */
+internal fun broughtBookmark(t: Title, c: MihonBackup.Chapter, at: Long, now: Long): Bookmark {
+    val o = buildJsonObject { put("url", c.url); put("name", c.name); put("number", c.number.toDouble()); put("scanlator", c.by) }
+    return Bookmark(t, o.toString(), c.name.ifBlank { null }, null, MangaParts.numberOf(o)?.takeIf { it == kotlin.math.floor(it) }?.toInt(), at = at, changed = now)
+}
+private fun brought(b: Bookmark) = chapterAddress(b.data) != null && runCatching { "date" !in Json.parseToJsonElement(b.data).jsonObject }.getOrDefault(false)
+/**
+ * [all] with those a backup brought ([broughtBookmark]) under [pre] (a profile's title) as the title's own chapters, now that they are known
+ * ([episodes]): the reader's key is lit at them then, and takes them away. One the person kept at the same place since stays instead. Null where nothing changes.
+ */
+internal fun settledBookmarks(all: Map<String, Bookmark>, pre: String, episodes: List<Episode>, now: Long): Map<String, Bookmark>? {
+    val waiting = all.filter { (k, b) -> k.startsWith(pre) && brought(b) }
+    if (waiting.isEmpty()) return null
+    val byAddress = HashMap<String, Episode>(); for (e in episodes) chapterAddress(e.data)?.let { byAddress.getOrPut(it) { e } }
+    val out = LinkedHashMap(all); var moved = false
+    for ((k, b) in waiting) {
+        val e = byAddress[chapterAddress(b.data)] ?: continue
+        val x = b.copy(data = e.data, name = e.name, season = e.season, number = e.number, changed = maxOf(now, b.changed + 1))
+        val key = pre + bookmarkPlace(x)
+        if (key == k) continue
+        out.remove(k); if (key !in out) out[key] = x; moved = true
+    }
+    return if (moved) out else null
+}
+
+/** Those of [came] that aren't a chapter's start [there] already has: kept by the same address, one as a backup says it and one as its source does. */
+internal fun startsOnce(came: Map<String, Bookmark>, there: Map<String, Bookmark>): Map<String, Bookmark> {
+    fun start(b: Bookmark) = if (b.page == 0 && b.ms < 1000 && b.mark == null) chapterAddress(b.data)?.let { b.title.key + "|" + it } else null
+    val had = there.values.mapNotNullTo(HashSet(), ::start)
+    return came.filterValues { b -> start(b)?.let { it !in had } != false }
+}
+/** [came] and [there] as one: a chapter's start in both once, the one there, or the one with a note where only that has one. */
+internal fun joinedBookmarks(came: Map<String, Bookmark>, there: Map<String, Bookmark>): Map<String, Bookmark> {
+    val noted = startsOnce(came.filter { (k, b) -> b.note.isNotEmpty() && there[k]?.note.isNullOrEmpty() }, there.filterValues { it.note.isNotEmpty() })
+    return startsOnce(came - noted.keys, there + noted) + startsOnce(there, noted) + noted
 }
 
 /** What takes [b] away says. */
@@ -90,7 +133,7 @@ fun bookmarkSheet(store: Store, nav: Nav, key: String, b: Bookmark, open: () -> 
     nav.sheet = menuOf(bookmarkWhere(b).ifEmpty { b.title.name }, dayText(localDay(b.at)), listOf(
         Doing(tr("Open"), if (b.video) Icons.play else Icons.book) { open() },
         Doing(if (b.note.isEmpty()) tr("Add a note") else tr("Edit note"), Icons.edit) { nav.noting = key },
-        Doing(removes(b), Icons.bin, danger = true) { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) } },
+        Doing(removes(b), Icons.bin, danger = true) { store.removeBookmark(key); store.forgetBookmarkPicture(key) },
     ), main = true, over = b.title.name, note = b.note.ifEmpty { b.words }?.ifBlank { null }) {
         if (b.novel) posterArt(b.title)() else BookmarkPicture(key, b, Modifier.size(w, h).graphicsLayer { clip = true; shape = RoundedCornerShape(if (b.video) 12.dp else 8.dp) }, timed = false)
     }
@@ -100,7 +143,7 @@ fun bookmarkSheet(store: Store, nav: Nav, key: String, b: Bookmark, open: () -> 
 @Composable
 fun BoxScope.NotePanel(key: String, nav: Nav, slide: Modifier) {
     val store = LocalStore.current; val type = LocalType.current
-    val b = store.saved.bookmarks[key]
+    val b = store.bookmarked[key]
     fun close() { if (nav.noting == key) { nav.noting = null; nav.closedSheet++ } }
     val note = remember { TextFieldState().apply { b?.note?.takeIf { it.isNotEmpty() }?.let { setTextAndPlaceCursorAtEnd(it) } } }
     val field = remember { FocusRequester() }
@@ -111,7 +154,7 @@ fun BoxScope.NotePanel(key: String, nav: Nav, slide: Modifier) {
         if (b != null) Txt(b.title.name + "  ·  " + bookmarkWhere(b), type.small, Modifier.padding(horizontal = 24.dp), 2)
         Field(note, tr("Your note"), Modifier.padding(horizontal = 24.dp).fillMaxWidth().focusRequester(field), ImeAction.Done, ground = Ink.line) { done() }
         Button(tr("Save"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }
-        Button(removes(b), null, Look.Danger, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) }; close() }
+        Button(removes(b), null, Look.Danger, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { store.removeBookmark(key); store.forgetBookmarkPicture(key); close() }
     }
 }
 
@@ -148,12 +191,12 @@ private val PICTURED_CARD = 180.dp
 
 /**
  * A bookmark's picture, as this device keeps it; a manga page's fetched again where it was kept on another device (pictures don't sync),
- * the title's poster meanwhile and where there is none (a video's kept elsewhere). A video's time over it.
+ * the title's poster meanwhile and where there is none (a video's kept elsewhere, any in a private space). A video's time over it.
  */
 @Composable
 private fun BookmarkPicture(key: String, b: Bookmark, modifier: Modifier, /** A video's time over it. */ timed: Boolean = true) {
     val store = LocalStore.current; val type = LocalType.current; val context = LocalPlatformContext.current
-    val path = remember(key) { BookmarkPictures.path(store.platform, key) }
+    val path = remember(key, store.space == null) { if (store.space == null) BookmarkPictures.path(store.platform, key) else null }
     val made = BookmarkPictures.made[key] ?: 0
     val there by produceState(false, path, made) { value = path != null && withContext(Dispatchers.Default) { store.platform.fileThere(path) } }
     LaunchedEffect(key, there) { if (!there && b.manga) { delay(400); BookmarkPictures.fetch(store, key, b) } }

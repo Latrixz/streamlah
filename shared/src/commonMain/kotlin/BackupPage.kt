@@ -58,14 +58,14 @@ fun PasswordCard(pass: TextFieldState) {
     val type = LocalType.current
     val shape = RoundedCornerShape(20.dp)
     Column(Modifier.fillMaxWidth().background(Ink.raised, shape).padding(12.dp), Arrangement.spacedBy(10.dp)) {
-        Field(pass, tr("Password (optional)"), Modifier.fillMaxWidth(), ImeAction.Done, hidden = true, ground = Ink.base) {}
+        Field(pass, tr("Password (optional)"), Modifier.fillMaxWidth(), ImeAction.Done, hidden = true, ground = Ink.well) {}
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val with = @Composable { m: Modifier -> Side(tr("With a password"), tr("Sign-ins to trackers, media servers and subtitle sites, debrid keys and friends come back too."), Color(0xFF5FE3B5), pass.text.isNotEmpty(), m) }
+            val with = @Composable { m: Modifier -> Side(tr("With a password"), tr("Sign-ins to trackers, media servers and subtitle sites, debrid keys and friends come back too."), Ink.good, pass.text.isNotEmpty(), m) }
             val without = @Composable { m: Modifier -> Side(tr("Without one"), tr("You sign in again after restoring, and your friends add you again. It still holds your keys for services: keep it to yourself."), Ink.ivory, pass.text.isEmpty(), m) }
             if (maxWidth >= 520.dp) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(10.dp)) { with(Modifier.weight(1f).fillMaxHeight()); without(Modifier.weight(1f).fillMaxHeight()) }
             else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { with(Modifier.fillMaxWidth()); without(Modifier.fillMaxWidth()) }
         }
-        Txt(tr("A forgotten password can't be got back."), settingNote(type).copy(color = Color(0xFFFFB14A)), Modifier.padding(start = 4.dp, bottom = 2.dp), 2)
+        Txt(tr("A forgotten password can't be got back."), settingNote(type).copy(color = Ink.warn), Modifier.padding(start = 4.dp, bottom = 2.dp), 2)
     }
 }
 
@@ -73,7 +73,7 @@ fun PasswordCard(pass: TextFieldState) {
 private fun Side(title: String, text: String, hue: Color, now: Boolean, modifier: Modifier) {
     val type = LocalType.current
     val shape = RoundedCornerShape(14.dp)
-    Column(modifier.background(Ink.base, shape).border(1.dp, if (now) hue.copy(alpha = .35f) else Color.Transparent, shape).padding(12.dp)) {
+    Column(modifier.background(Ink.well, shape).border(1.dp, if (now) hue.copy(alpha = .35f) else Color.Transparent, shape).padding(12.dp)) {
         Txt(title, type.small.copy(color = hue, fontWeight = FontWeight.Bold, fontSize = 13.sp), maxLines = 2)
         Txt(text, settingNote(type), Modifier.padding(top = 3.dp), 5)
     }

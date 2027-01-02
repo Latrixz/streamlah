@@ -18,7 +18,7 @@ class NamesakeTest {
         val uk = """{"id":237243,"name":"Big Brother","original_name":"Big Brother","first_air_date":"2023-10-08","origin_country":["GB"]}"""
         val cn = """{"id":218642,"name":"My Senior Brother is Too Steady","original_name":"师兄啊师兄","first_air_date":"2023-01-19","origin_country":["CN"]}"""
         val near = """{"id":79514,"name":"What's Wrong with My Big Brother","first_air_date":"2018-04-04","origin_country":["CN"]}"""
-        fun season(name: String) = """{"season/1":{"episodes":[{"episode_number":1,"name":"$name 1","overview":"About $name 1.","still_path":"/$name-1.jpg"},{"episode_number":2,"name":"$name 2","still_path":"/$name-2.jpg"}]}}"""
+        fun season(name: String) = """{"season/1":{"episodes":[{"episode_number":1,"name":"$name 1","overview":"About $name 1.","still_path":"/$name-1.jpg"},{"episode_number":2,"name":"$name 2","still_path":"/$name-2.jpg","air_date":"2027-01-10"}]}}"""
         return object : Platform by real {
             override suspend fun read(name: String): String? = files[name]
             override suspend fun write(name: String, text: String) { files[name] = text }
@@ -93,6 +93,26 @@ class NamesakeTest {
         val s = store(platform()); withTimeout(5000) { while (s.looks(t) == null) delay(10) }; assertNull(s.episodePlot(t, eps[0]))
         s.findLooks(t, details("China"), eps); assertEquals("About steady 1.", s.episodePlot(t, eps[0])); assertNotNull(s.looks(t)?.of(eps[0])?.picture)
         asked.clear(); s.findLooks(t, details("China"), eps); assertEquals(emptyList(), asked.toList())
+    }
+
+    /** Kept by a version that didn't keep the day each came out: asked for once more, and kept from then on. */
+    @Test fun daysAskedOnce() = runBlocking<Unit> {
+        files["looks.json"] = """{"${t.key}":{"unnumbered":1,"seasons":true,"at":${System.currentTimeMillis()},"v":3,"eps":[{"s":1,"n":1,"name":"steady 1","pic":"https://x/steady-1.jpg","about":"a"},{"s":1,"n":2,"name":"steady 2","pic":"https://x/steady-2.jpg","about":"b"}],"posters":{}}}"""
+        val s = store(platform()); withTimeout(5000) { while (s.looks(t) == null) delay(10) }; assertNull(s.looks(t)?.of(eps[1])?.aired)
+        s.findLooks(t, details("China"), eps); assertEquals(dateDay("2027-01-10"), s.looks(t)?.of(eps[1])?.aired)
+        withTimeout(5000) { while ("\"dated\":true" !in files["looks.json"]!!) delay(10) }
+        val again = store(platform()); withTimeout(5000) { while (again.looks(t) == null) delay(10) }
+        assertEquals(dateDay("2027-01-10"), again.looks(t)?.of(eps[1])?.aired)
+        asked.clear(); again.findLooks(t, details("China"), eps); assertEquals(emptyList(), asked.toList())
+    }
+
+    /** Still to come by TMDB's day, unless its source says otherwise; a chapter never is. */
+    @Test fun ahead() = runBlocking<Unit> {
+        val s = store(platform()); val now = s.platform.now(); val today = localDay(now).toLong()
+        fun look(day: Long?) = EpisodeLook(null, null, null, aired = day)
+        assertTrue(s.ahead(t, eps[0], look(today + 1))); assertFalse(s.ahead(t, eps[0], look(today))); assertFalse(s.ahead(t, eps[0], look(null)))
+        assertFalse(s.ahead(t, eps[0].copy(date = now - DAY_MS), look(today + 1))); assertTrue(s.ahead(t, eps[0].copy(date = now + DAY_MS), look(null)))
+        assertFalse(s.ahead(t.copy(type = "Manga"), eps[0].copy(date = now + DAY_MS), null))
     }
 
     /** The same of an anime, from Kitsu: its picture stays where Kitsu has only the words. */

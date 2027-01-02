@@ -3,6 +3,10 @@ package com.streamlah
 
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.setActive
@@ -14,7 +18,6 @@ import platform.Foundation.timeIntervalSince1970
 import platform.MediaPlayer.*
 import platform.UIKit.UIImage
 import platform.darwin.dispatch_async
-import platform.darwin.dispatch_get_global_queue
 import platform.darwin.dispatch_get_main_queue
 import platform.posix.usleep
 
@@ -29,6 +32,7 @@ actual fun nowMs(): Long = (NSDate().timeIntervalSince1970 * 1000).toLong()
 internal class IosControls : SystemControls {
     override var onRemote: ((Remote) -> Unit)? = null
     private var art: Pair<String, MPMediaItemArtwork?>? = null
+    private val pictures = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var last: NowPlaying? = null
 
     init {
@@ -55,8 +59,9 @@ internal class IosControls : SystemControls {
         val url = n?.art ?: return
         if (art?.first == url) return
         art = url to null
-        dispatch_async(dispatch_get_global_queue(0, 0u)) {
-            val image = NSURL.URLWithString(url)?.let { NSData.dataWithContentsOfURL(it) }?.let { UIImage(data = it) } ?: return@dispatch_async
+        pictures.launch {
+            // One's own book's or song's too, and one its site gives only with its headers.
+            val image = (if (url.startsWith("own:") || OwnPictures.headersOf(url) != null) OwnPictures.any(url)?.data() else NSURL.URLWithString(url)?.let { NSData.dataWithContentsOfURL(it) })?.let { UIImage(data = it) } ?: return@launch
             val size = image.size.useContents { platform.CoreGraphics.CGSizeMake(width, height) }
             dispatch_async(dispatch_get_main_queue()) { if (art?.first == url) { art = url to MPMediaItemArtwork(boundsSize = size, requestHandler = { _ -> image }); put(last) } }
         }

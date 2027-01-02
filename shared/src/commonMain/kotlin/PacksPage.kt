@@ -236,7 +236,7 @@ private fun BoxScope.ChoosePanel(name: String, icon: ImageVector, tint: Color, n
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .55f)).pointerInput(Unit) { detectTapGesturesQuietly { close() } })
     Column(
         Modifier.align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter).then(if (wide) Modifier.fillMaxHeight().widthIn(max = 480.dp).fillMaxWidth(.6f) else Modifier.fillMaxWidth().fillMaxHeight(.84f))
-            .background(Ink.panel, shape).border(1.dp, Ink.line, shape).pointerInput(Unit) { detectTapGesturesQuietly {} }.keepsFocus()
+            .floating(shape).pointerInput(Unit) { detectTapGesturesQuietly {} }.keepsFocus()
             .padding(start = 18.dp, end = 18.dp, top = if (wide) 28.dp + barHeight() else 12.dp, bottom = 18.dp),
     ) {
         if (!wide) Box(Modifier.padding(bottom = 12.dp).size(40.dp, 5.dp).background(Ink.line, RoundedCornerShape(3.dp)).align(Alignment.CenterHorizontally))
@@ -297,7 +297,7 @@ private fun BoxScope.GroupPanel(g: PackGroup, chosen: () -> Set<String>, has: Se
                     }.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Txt(l.name.ifBlank { host(l.url) }, type.label.copy(fontSize = 15.sp, color = if (runs) Ink.ivory else Ink.mute), maxLines = 2)
-                            Txt(note, type.small.copy(color = if (warn) Color(0xFFFFB14A) else Ink.mute), Modifier.padding(top = 2.dp), 2)
+                            Txt(note, type.small.copy(color = if (warn) Ink.warn else Ink.mute), Modifier.padding(top = 2.dp), 2)
                         }
                         if (folds) Icon(Icons.down, 16.dp, Ink.mute, Modifier.rotate(if (unfoldedHere) 180f else 0f))
                     }
@@ -366,7 +366,7 @@ private fun PackTicket(code: String, p: Pack, first: FocusRequester, said: Outco
                 Txt(p.name.ifBlank { tr("Shared setup") }, type.title, Modifier.padding(top = 6.dp), 2)
                 Txt(p.says, type.label.copy(color = Ink.mute), Modifier.padding(top = 6.dp), 3)
                 // A theme in it, in little.
-                if (SetupLine.Colours in p.setup) Row(Modifier.padding(top = 14.dp).fillMaxWidth().background(Ink.base, RoundedCornerShape(16.dp)).padding(12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                if (SetupLine.Colours in p.setup) Row(Modifier.padding(top = 14.dp).fillMaxWidth().background(Ink.well, RoundedCornerShape(16.dp)).padding(12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                     val look = remember(p) { setupShown(p.settings) }
                     ThemeArt(look); Txt(SetupLine.Colours.says(look), type.label, Modifier.weight(1f), 2)
                 }
@@ -496,7 +496,7 @@ fun SharePackPage(nav: Nav) {
                 TickLine(l.name, listOfNotNull(l.media.joinToString(listComma()) { it.shortLabel }, l.from?.ifBlank { null }).joinToString("  ·  "), l.key in chosen) { chosen = withLine(chosen, l, l.key !in chosen, kinds) }
             }
             if (by.isEmpty() && keyed.isNotEmpty() && chosen.any { it !in settings }) Row(Modifier.fillMaxWidth().background(Color(0xFFFFB14A).copy(alpha = .10f), RoundedCornerShape(14.dp)).border(1.dp, Color(0xFFFFB14A).copy(alpha = .28f), RoundedCornerShape(14.dp)).padding(12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Icon(Icons.key, 18.dp, Color(0xFFFFB14A))
+                Icon(Icons.key, 18.dp, Ink.warn)
                 Txt(tr("Left out, as their addresses may hold your own settings or keys: {1}", keyed.joinToString(listComma())), type.small.copy(color = Ink.ivory), Modifier.weight(1f), 4)
             }
         }

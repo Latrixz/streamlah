@@ -40,6 +40,8 @@ class SettingsKeysTest {
         override suspend fun sendBytes(url: String, headers: Map<String, String>, body: ByteArray) = Answer(503, ByteArray(0))
         // Reads a manga's words, as a phone and a Mac do: its translation is in Manga reader.
         override val readsPictures get() = true
+        // An Android TV's own home screen takes rows from apps (TvRows.kt).
+        override val hasHomeRows get() = isTv
         @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = real.BackHandler(enabled, onBack)
         /** This device's date, where not the real one ("2026-12-20"). */
         var day: String? = null
@@ -57,6 +59,9 @@ class SettingsKeysTest {
         var slow = false; var compiled = 0
         override suspend fun uncompiled() = slow
         override fun compileHere() { compiled++ }
+        /** What the Logs page has to show, where not the real log. */
+        var logged: List<String>? = null
+        override suspend fun logs() = logged ?: real.logs()
         /** Android's own question before an update, as on a TV; how many were begun (none comes down here). */
         var asks = false; var updates = 0
         override val updateAsks get() = asks
@@ -582,11 +587,11 @@ class SettingsKeysTest {
         val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
         val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
         waitUntil(timeoutMillis = 5000) { focused() != null }
-        for (name in listOf(tr("Poster size"), tr("Search on Home"), tr("Search results"), tr("Font"), tr("High contrast"))) {
+        for (name in listOf(tr("Poster size"), tr("Search on Home"), tr("Search results"), tr("Font"), tr("High contrast"), tr("Keep playing similar songs"), tr("Order of music sources"))) {
             runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
             onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
             waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
-            assertEquals(Part.Appearance, s.nav.pane, "$name didn't open Appearance")
+            (if (name == tr("Order of music sources") || name == tr("Keep playing similar songs")) Part.Music else Part.Appearance).let { assertEquals(it, s.nav.pane, "$name didn't open $it") }
             val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
             val bottom = with(density) { h.toPx() }
             assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= bottom, "$name isn't in sight: ${line.boundsInRoot}")
@@ -598,27 +603,39 @@ class SettingsKeysTest {
 
     /** Lines search missed (a user: "glass" found nothing, with Glass effect on the page): each is found and opens its page at it.
      *  A few at a time, so none comes near a test's minute. That none is missing from the list is SettingsFoundTest's. */
-    private fun opensAt(part: Part, vararg words: String, only: Boolean? = null) { for (tv in listOf(true, false)) if (only == null || only == tv) runComposeUiTest {
+    private fun opensAt(part: Part, vararg words: String, only: Boolean? = null, set: ((Prefs) -> Prefs)? = null) { for (tv in listOf(true, false)) if (only == null || only == tv) runComposeUiTest {
         val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
         val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
         waitUntil(timeoutMillis = 5000) { focused() != null }
+        if (set != null) { runOnIdle { s.store.setPrefs(set) }; settle() }
         for (name in words.map { tr(it) }) {
             runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
             // The result of this page: another page may have a line of the same name.
             val hit = onAllNodes(hasText(name) and hasText(part.label) and hasClickAction() and !hasSetTextAction())
             assertTrue(hit.fetchSemanticsNodes().isNotEmpty(), "$name not found")
             // Clear of the screen's edge first: a row there moves up as it takes the focus, out from under the click.
-            hit[0].performScrollTo(); runOnIdle { s.nav.settings.dispatchRawDelta(200f) }; settle(); hit[0].performClick()
-            waitUntil("$name wasn't reached", timeoutMillis = 15000) { s.nav.lit == name || s.nav.found == null }; settle()
-            assertEquals(name, s.nav.lit, "$name isn't on ${part.word}"); assertEquals(part, s.nav.pane, "$name opened another page")
+            hit[0].performScrollTo(); runOnIdle { s.nav.settings.dispatchRawDelta(200f) }; settle()
+            // With the focus already, where it takes it: it doesn't go anywhere as it is pressed.
+            if (tv) { hit[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus); settle() }
+            // Its light is on for 2.5 s: watched for frame by frame, as a page that fades in at first (Ambient light) takes longer to come to rest.
+            val here = hit.fetchSemanticsNodes().size; mainClock.autoAdvance = false; hit[0].performClick(); var n = 0
+            waitUntil("$name wasn't reached", timeoutMillis = 15000) { mainClock.advanceTimeBy(48); s.nav.lit == name || ++n > 80 && s.nav.found == null }; val lit = s.nav.lit; mainClock.autoAdvance = true; settle(); if (lit == null) shot("settings-lost-$tv-$name")
+            assertEquals(name, lit, "$name isn't on ${part.word} (${s.nav.pane}, $here found)"); assertEquals(part, s.nav.pane, "$name opened another page")
             val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
             assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
             runOnIdle { s.nav.lit = null }
         }
     } }
-    @Test fun missedLook() = opensAt(Part.Appearance, "Your themes", "Glass effect", "Sharper posters")
+    @Test fun missedLook() = opensAt(Part.Appearance, "Your themes", "Ambient light", "Liquid glass", "Sharper posters")
+    /** Ambient light's and Liquid glass's own pages (Discord, KnightX): each line found, on the page's second tab too; what isn't there with the glass off isn't offered. */
+    @Test fun lightFound() = opensAt(Part.Ambient, "Look", "How far down", "Colour of the light", "Light in the black bars")
+    @Test fun followFound() = opensAt(Part.Ambient, "Fade at the edges", "How closely it follows the video", only = false) { it.withLights { l -> l.copy(bars = BarLight(on = true)) } }
+    @Test fun glassFound() = opensAt(Part.Glass, "Glass in the video player", "Light on the edge", "Colour in the glass") { it.copy(glassy = true) }
+    /** Music's own page: its player's look, and its sound on the second tab; and the line for it in Appearance. */
+    @Test fun musicFound() = opensAt(Part.Music, "Player's look", "Change how music sounds", "Equaliser and effects")
+    @Test fun musicLookFound() = opensAt(Part.Appearance, "Music player's look")
     @Test fun missedStreams() = opensAt(Part.Player, "Languages", "Like my sound language", "Choose the stream myself", "Play first: streams that say", "Play last: streams that say")
-    @Test fun missedSound() = opensAt(Part.Player, "Volume", "Timing", "Time them by speech", "Intro and openings", "Credits and endings")
+    @Test fun missedSound() = opensAt(Part.Player, "Volume", "Use forced subtitles", "Hide sound descriptions (SDH)", "Timing", "Time them by speech", "Intro and openings", "Credits and endings")
     @Test fun openingFound() = opensAt(Part.Player, "While a video opens", "Start videos paused", "Streams while it opens")
     /** While a video opens: found, a remote is in its switch and turns it to Player, whose streams line then goes; a mouse presses its picture. */
     @Test fun openingChosen() { for (tv in listOf(true, false)) runComposeUiTest {
@@ -644,8 +661,43 @@ class SettingsKeysTest {
     @Test fun missedManga() = opensAt(Part.Manga, "Pages", "Look", "Brightness")
     @Test fun missedPages() { opensAt(Part.Backup, "Back up", "Restore"); opensAt(Part.Services, "Find online", "Google Translate"); opensAt(Part.Browser, "Navigation bar") }
     @Test fun missedTabs() = opensAt(Part.Tabs, "A Home for each kind", "One Home for everything", "Explore")
+    /** The Library's own switch is a TV's and a computer's; each part of the app's is on Features (Settings › Features). */
+    @Test fun libraryTabFound() = opensAt(Part.Tabs, "Library")
+    @Test fun featuresFound() = try { opensAt(Part.Features, "Just streaming", "Audiobooks", "Novels") } finally { Features.take(emptySet()) }
+    /** With a remote, the whole page: Just streaming turns the rest off, a line turns one on again; what is off is found by Settings' search no more. */
+    @Test fun featuresByRemote() = try { runComposeUiTest {
+        val s = open(tv = true, window = false, 960.dp, 540.dp) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd("Just streaming") }; settle()
+        val hit = onAllNodes(hasText("Just streaming") and hasText(Part.Features.label) and hasClickAction() and !hasSetTextAction())
+        hit[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus); settle(); hit[0].performClick(); settle()
+        waitUntil(timeoutMillis = 15000) { s.nav.pane == Part.Features && onAllNodes(isFocused() and hasText("Just streaming")).fetchSemanticsNodes().isNotEmpty() }
+        press(Key.Enter); settle(); assertEquals(Features.beside(), Features.off)
+        shot("features-tv-streaming")
+        fun down(to: String) { repeat(12) { if (onAllNodes(isFocused() and hasText(to)).fetchSemanticsNodes().isEmpty()) { press(Key.DirectionDown); settle() } }; onNode(isFocused()).assert(hasText(to)) }
+        down("Music"); press(Key.Enter); settle(); assertTrue(Feature.Music.on); assertFalse(Feature.Manga.on)
+        down("Browser"); shot("features-tv-browser")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd("Manga") }; settle()
+        assertTrue(onAllNodes(hasText(Part.Manga.label) and hasText(Part.Manga.about.orEmpty()) and hasClickAction()).fetchSemanticsNodes().isEmpty(), "Manga's page is still found")
+    } } finally { Features.take(emptySet()) }
     @Test fun remoteFound() = opensAt(Part.Remote, "Allow phones to control this screen", "Ask before a phone replaces what is playing", "Add the extension a title needs", "Add a phone")
-    @Test fun missedOnTv() = opensAt(Part.Appearance, "Names of round buttons", only = true)
+    @Test fun missedOnTv() = opensAt(Part.Appearance, "Names of round buttons", "Keep watching size", "Search and Library size", only = true)
+    /** What the TV's own home screen shows of Streamlah: only where it takes rows. */
+    @Test fun tvHomeFound() = opensAt(Part.Appearance, "The TV's home screen", "New episodes", "For you", only = true)
+    /** Its switches on a TV, each turned with the remote's OK; a computer hasn't them. */
+    @Test fun tvHomeSwitches() { try { for (lang in listOf("en", "ta", "zh")) runComposeUiTest {
+        val s = open(tv = true, window = false, 960.dp, 540.dp, lang) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        for (word in listOf("New episodes", "For you")) {
+            runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(tr(word)) }; settle()
+            onAllNodes(hasText(tr(word)) and hasText(Part.Appearance.label) and hasClickAction() and !hasSetTextAction())[0].performClick()
+            waitUntil("$word wasn't reached", timeoutMillis = 15000) { s.nav.lit == tr(word) }; settle()
+            shot("tv-home-$word-$lang"); press(Key.Enter); settle()
+        }
+        assertEquals(setOf(TvRow.Watching, TvRow.New, TvRow.ForYou), s.store.prefs.turning.tvRows)
+        press(Key.DirectionDown); shot("tv-home-foot-$lang")
+    } } finally { runBlocking { Lang.use("en") } }
+    }
     @Test fun channelsLikeATvFound() = opensAt(Part.Live, "Change channels like a TV")
 
     /** Lines of Settings' own list are found and are the lines themselves; what isn't there now isn't offered. */
@@ -657,7 +709,8 @@ class SettingsKeysTest {
         for (name in frontSettings.keys - "Ask who's watching at the start" - "Update extensions by themselves" - "Find sources added twice") { ask(tr(name)); assertTrue(there(tr(name)), "$name not found") }
         // One profile, no lists: their lines aren't in Settings.
         for (name in listOf("Ask who's watching at the start", "Update extensions by themselves", "Find sources added twice", if (tv) "Darkness" else "Names of round buttons")) { ask(tr(name)); assertFalse(there(tr(name)), "$name is offered") }
-        runOnIdle { s.store.setPrefs { it.copy(room = Room.Glass) } }; ask(tr("Glass effect")); assertFalse(there(tr("Glass effect")), "Glass effect with the Glass theme")
+        runOnIdle { s.store.setPrefs { it.copy(room = Room.Glass) } }; ask(tr("Light on the edge")); assertTrue(there(tr("Light on the edge")), "Glass's dials with the Glass theme")
+        runOnIdle { s.store.setPrefs { it.copy(room = Room.Ink, glassy = false) } }; settle(); assertFalse(there(tr("Light on the edge")), "Glass's dials without glass")
         ask(tr("Watch party")); onAllNodes(hasText(tr("Watch party")) and hasClickAction() and !hasSetTextAction())[0].performClick(); settle()
         assertEquals(PartyView.Room, s.nav.party)
     } }
@@ -922,16 +975,17 @@ class SettingsKeysTest {
     /** Under a phone's bar styles: where its glass is turned on, until it is on; not where nothing is blurred. */
     @Test fun barSaysGlass() { for (lang in listOf("en", "ta", "zh")) runComposeUiTest {
         val s = open(tv = false, window = false, 390.dp, 844.dp, lang) { nav -> SettingPage(Part.Tabs, nav) }; settle()
-        val note = tr("For glass with the page blurred beneath it, choose the Glass theme or Glass effect in Appearance, Theme. Classic stays solid.")
+        val note = tr("For glass with the page blurred beneath it, turn on Liquid glass in Appearance, Theme.")
         fun said(on: Boolean, why: String) {
             settle(); onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText(tr("Hide while scrolling"))); settle()
             assertEquals(if (on) 1 else 0, onAllNodesWithText(note).fetchSemanticsNodes().size, "$lang, $why")
         }
         said(true, "Classic"); shot("bar-says-glass-$lang")
         s.store.setPrefs { it.copy(dock = Dock.Expanded) }; said(true, "Always expanded, no glass")
-        s.store.setPrefs { it.copy(glassy = true) }; said(false, "Glass effect")
+        s.store.setPrefs { it.copy(glassy = true) }; said(false, "Liquid glass")
         s.store.setPrefs { it.copy(glassy = false, room = Room.Glass) }; said(false, "the Glass theme")
-        s.store.setPrefs { it.copy(dock = Dock.Classic) }; said(true, "Classic on Glass")
+        s.store.setPrefs { it.copy(dock = Dock.Classic) }; said(false, "Classic on Glass")
+        s.store.setPrefs { it.copy(room = Room.Ink) }; said(true, "Classic, no glass")
         s.store.setPrefs { it.copy(graphics = Graphics.Light) }; said(false, "light graphics")
     } }
 
@@ -1082,6 +1136,22 @@ class SettingsKeysTest {
         assertEquals(tr("mpv removed"), s.store.notice)
         assertTrue(onAllNodes(hasText(name)).fetchSemanticsNodes().isEmpty(), "$name is still offered once mpv is gone")
     } }
+    /** Your mpv files is found by what goes in it ("lua"), and its switch by its name: each opened at, in sight, the focus on it with a remote. */
+    @Test fun mpvFilesFound() { for (tv in listOf(true, false)) for ((typed, name, page) in listOf(Triple("lua", "Your mpv files", Part.Player), Triple(null, "Use them on this device", Part.MpvFiles))) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h, lang = "ta", two = true) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        val said = tr(name)
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(typed ?: said) }; settle()
+        val found = onAllNodes(hasText(said) and hasClickAction() and !hasSetTextAction()); assertTrue(found.fetchSemanticsNodes().isNotEmpty(), "$name isn't found by ${typed ?: said}")
+        found[if (typed == null) 0 else found.fetchSemanticsNodes().lastIndex].performClick()
+        if (typed == null) waitUntil(timeoutMillis = 5000) { s.nav.lit == said }; settle()
+        if (typed == null) assertEquals(page, s.nav.pane)
+        val line = onAllNodes(hasText(said)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        if (tv && typed == null) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
+        shot("settings-found-${if (tv) "tv" else "window"}-mpv-files-${if (typed == null) "switch" else "line"}")
+    } }
     @Test fun noSecondPlayerNotFound() = runComposeUiTest {
         val s = open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
         waitUntil(timeoutMillis = 5000) { focused() != null }
@@ -1106,6 +1176,29 @@ class SettingsKeysTest {
         assertTrue(onAllNodes(hasText(tr("On this device"))).fetchSemanticsNodes().isNotEmpty())
         shot("settings-found-${if (tv) "tv" else "window"}-read-pages")
     } }
+
+    /** Android's harmless lines (Rebecca's) aren't faults; real ones are, and a crash is, though such a line is among its last ones. */
+    @Test fun harmlessLinesAreNoFaults() = runComposeUiTest {
+        val harmless = listOf(
+            "01-01 12:00:58.849 W/m.streamlah.app(17916): Method void androidx.compose.runtime.snapshots.SnapshotStateListKt.clearImpl(androidx.compose.runtime.snapshots.SnapshotStateList) failed lock verification and will run slower.",
+            "01-01 12:00:58.938 E/chromium(17916): [0101/120058.936535:ERROR:android_webview/browser/variations/variations_seed_loader.cc:36] Seed missing signature.")
+        val real = listOf("01-01 12:00:59.000 E/AndroidRuntime(17916): java.lang.OutOfMemoryError: Failed to allocate", "01-01 12:00:59.100 E/chromium(17916): [ERROR:gpu_process_host.cc:1] GPU process crash")
+        harmless.forEach { assertFalse(logFault(it), it) }
+        real.forEach { assertTrue(logFault(it), it) }
+        assertTrue(logFault((harmless + real).joinToString("\n")), "A crash with a harmless line in it")
+        val s = open(tv = false, window = false, 420.dp, 900.dp) { SettingPage(Part.Logs, it) }
+        (s.store.platform as P).logged = harmless
+        onNodeWithText(tr("Look again")).performClick()
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithText(tr("Nothing went wrong lately")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, onAllNodesWithText("failed lock verification", substring = true).fetchSemanticsNodes().size, "The line is still there to read")
+        val words = onNodeWithText(tr("Nothing went wrong lately")).fetchSemanticsNode().boundsInRoot
+        assertTrue(onNodeWithText(tr("Look again")).fetchSemanticsNode().boundsInRoot.top >= words.bottom, "The buttons are over the words")
+        shot("settings-logs-harmless")
+        (s.store.platform as P).logged = harmless + real
+        onNodeWithText(tr("Look again")).performClick()
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithText(tr("{1} of them say something went wrong", 2)).fetchSemanticsNodes().isNotEmpty() }
+        shot("settings-logs-faults")
+    }
 
     /** With a mouse: each page opened from a page beside the list (Navigation bar, Title page, Logs) opens there, with a way back to that page. */
     @Test fun innerPagesByMouse() = runComposeUiTest {

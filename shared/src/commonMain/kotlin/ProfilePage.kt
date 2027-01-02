@@ -45,7 +45,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 fun Nav.openProfile(store: Store) { if (store.profiles.size < 2) push(Screen.Me) else profileMenu = Unit }
 
 /** Off the page to another tab. */
-private fun Nav.toTab(t: Tab) { stack.clear(); tab = t }
+private fun Nav.toTab(t: Tab) { if (t == Tab.Library) toLibrary() else { stack.clear(); tab = t } }
 
 /**
  * What the picture at the top offers: the profile's own page, the others to switch to (a locked one asks its PIN here),
@@ -211,15 +211,16 @@ fun ProfilePage(nav: Nav) {
                 }
                 if (heard >= 60_000L) {
                     Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(1.dp).background(Ink.line))
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().then(if (statsHere(store)) Modifier.pressable(14.dp) { openStats(nav, store) } else Modifier).padding(horizontal = 18.dp, vertical = 13.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                         Txt(tr("Time listened"), type.small, Modifier.weight(1f), 2); Txt(howLong(heard), type.label.copy(color = Ink.pandan), maxLines = 1)
+                        if (statsHere(store)) Icon(if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) Icons.back else Icons.forward, 12.dp, Ink.mute)
                     }
                 }
             } else Row(Modifier.padding(horizontal = edge).widthIn(max = 980.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
                 // With five, the times are given more room than the counts, so they stay on a line.
                 val time = if (heard >= 60_000L) 1.4f else 1f
                 stats.forEachIndexed { i, (n, label) ->
-                    if (i == 1 && heard >= 60_000L) Stat(howLong(heard), tr("Time listened"), true, Modifier.weight(time).fillMaxHeight(), wide)
+                    if (i == 1 && heard >= 60_000L) Stat(howLong(heard), tr("Time listened"), true, Modifier.weight(time).fillMaxHeight().then(if (statsHere(store)) Modifier.pressable(16.dp) { openStats(nav, store) } else Modifier), wide)
                     Stat(n, label, i == 0, Modifier.weight(if (i == 0) time else 1f).fillMaxHeight().then(if (i == 1) Modifier.pressable(16.dp) { toDone() } else Modifier), wide)
                 }
             }
@@ -322,7 +323,7 @@ private fun TopKey(icon: ImageVector, tip: String, onClick: () -> Unit) =
     Box(Modifier.pressable(20.dp, onClick = onClick).semantics { contentDescription = tip }.size(40.dp).background(Ink.raised, CircleShape), Alignment.Center) { Icon(icon, 19.dp, Ink.ivory) }
 
 /** "12 h 5 min", or "48 min" under an hour. */
-private fun howLong(ms: Long) = if (ms >= 3_600_000L) tr("{1} h {2} min", ms / 3_600_000L, ms / 60_000L % 60) else tr("{1} min", ms / 60_000L)
+internal fun howLong(ms: Long) = if (ms >= 3_600_000L) tr("{1} h {2} min", ms / 3_600_000L, ms / 60_000L % 60) else tr("{1} min", ms / 60_000L)
 
 @Composable
 internal fun Stat(n: String, label: String, lit: Boolean, modifier: Modifier, wide: Boolean) {
@@ -403,7 +404,7 @@ internal fun Taste(kinds: List<Pair<String, Float>>, /** Whose: "you" ("{1} of w
 @Composable
 private fun Lists(nav: Nav, music: Boolean, kept: List<Download>) {
     val store = LocalStore.current; val type = LocalType.current; val s = store.saved
-    fun library(shelf: String?) { nav.shelf = shelf; nav.downloadsPart = false; nav.stack.clear(); nav.tab = Tab.Library }
+    fun library(shelf: String?) { nav.shelf = shelf; nav.downloadsPart = false; nav.toLibrary() }
     // The ring around the picture alone, clear of the words under it; the words open it too, with no stop of their own.
     @Composable fun Card(name: String, count: String, onClick: () -> Unit, face: @Composable BoxScope.() -> Unit) =
         Column(Modifier.width(150.dp), Arrangement.spacedBy(2.dp)) {
@@ -436,7 +437,7 @@ private fun Lists(nav: Nav, music: Boolean, kept: List<Download>) {
         for (c in s.collections) Card(c.label, counted(c.items.size, "title"), { library(c.id) }) { if (c.items.isNotEmpty()) Fan(c.items) else Plain(Icons.library, Ink.mute) }
         if (s.music.liked.isNotEmpty() && music) Card(tr("Liked songs"), counted(s.music.liked.size, "track"), { nav.push(Screen.OwnMusic(LIKED)) }) { Plain(MusicIcons.note, Color(0xFFF59AD0)) }
         // What is kept on this device to watch, read or play without a connection, and the room it takes.
-        if (kept.isNotEmpty()) Card(Tab.Downloads.label, tr("{1} saved, {2}", kept.size, sizeText(kept.sumOf { maxOf(it.bytes, it.total) })), { nav.stack.clear(); nav.showDownloads() }) { Plain(Icons.download, Color(0xFF8FD3FF)) }
+        if (kept.isNotEmpty()) Card(Tab.Downloads.label, tr("{1} saved, {2}", kept.size, sizeText(kept.sumOf { maxOf(it.bytes, it.total) })), { nav.toDownloads() }) { Plain(Icons.download, Color(0xFF8FD3FF)) }
     }
 }
 
@@ -458,7 +459,7 @@ private fun Connected(nav: Nav) {
             logo()
             Column(Modifier.weight(1f)) { Txt(name, type.label); if (note != null) Txt(note, type.small) }
             Row(Modifier.background(Color(0xFF4ADE80).copy(alpha = .1f), RoundedCornerShape(12.dp)).border(1.dp, Color(0xFF4ADE80).copy(alpha = .25f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-                Box(Modifier.size(6.dp).background(Color(0xFF4ADE80), CircleShape)); Txt(tr("Signed in"), type.small.copy(color = Color(0xFF4ADE80), fontWeight = FontWeight.SemiBold))
+                Box(Modifier.size(6.dp).background(Color(0xFF4ADE80), CircleShape)); Txt(tr("Signed in"), type.small.copy(color = if (Ink.light) Ink.good else Color(0xFF4ADE80), fontWeight = FontWeight.SemiBold))
             }
         }
     Column(Modifier.fillMaxWidth().background(Ink.raised, RoundedCornerShape(24.dp)).border(1.dp, Ink.line, RoundedCornerShape(24.dp)).padding(6.dp), Arrangement.spacedBy(2.dp)) {

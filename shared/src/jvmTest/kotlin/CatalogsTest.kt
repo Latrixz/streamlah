@@ -23,6 +23,7 @@ class CatalogsTest {
         val secrets = HashMap<String, String>(); val asked: MutableList<String> = java.util.Collections.synchronizedList(ArrayList()); val answers = LinkedHashMap<String, String>()
         var time = 1_800_000_000_000L
         /** How many times AniList says to wait before it answers. */ var waits = 0
+        /** What goes wrong on the way to AniList, one a request. */ val faults = ArrayDeque<suspend () -> Unit>()
         override fun now() = time
         override fun today() = "2026-12-24"
         override val version = "1"; override val hasWindow = false; override val hasTouch get() = !isTv; override val keyed get() = isTv
@@ -30,11 +31,12 @@ class CatalogsTest {
         override suspend fun secret(name: String) = secrets[name]; override suspend fun keepSecret(name: String, text: String?) { if (text == null) secrets.remove(name) else secrets[name] = text }
         override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
             asked += url + " " + body.orEmpty()
+            if ("anilist" in url) faults.removeFirstOrNull()?.invoke()
             if (waits > 0 && "anilist" in url) { waits--; return Answer(429, ByteArray(0), "1") }
             val hit = answers.entries.filter { it.key in url + " " + body }.maxByOrNull { it.key.length }
             return Answer(if (hit == null) 404 else 200, (hit?.value ?: "").encodeToByteArray())
         }
-        override suspend fun fetch(url: String): String { asked += url; error("nothing here") }
+        override suspend fun fetch(url: String): String { asked += url; return answers.entries.firstOrNull { (it.key.startsWith("/") || it.key.startsWith("addon.x")) && it.key in url }?.value ?: error("nothing here") }
         @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = real.BackHandler(enabled, onBack)
     }
     private fun net(tv: Boolean = false) = Net(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), tv)
@@ -138,6 +140,59 @@ class CatalogsTest {
         c.rows(Catalog.Mal, Exploring.Anime, Seek(genre = "Horror")) { rows = it }; assertEquals(listOf("Unmapped"), rows[0].pager.items.map { it.name })
     }
     private val aniPage = """{"data":{"r0":{"pageInfo":{"hasNextPage":false},"media":[{"id":1,"type":"ANIME","title":{"english":"Bebop"},"coverImage":{"large":"https://p/1.jpg"},"format":"TV","averageScore":86}]}}}"""
+    private fun baka(id: Int, name: String, language: String, more: String = "") = """{"id":$id,"state":"active","title":"$name","native_title":"N$id","type":"novel","original_language":"$language","rating":81.8,"year":2016,"status":"completed",
+        "cover":{"x350":{"x1":"https://b/$id.jpg"}},"titles":[{"language":"en","title":"$name"},{"language":"ko-Latn","title":"Latin $id"}],"source":{"anilist":{"id":null},"my_anime_list":{"id":119184}}$more}"""
+    private fun bakaPage(vararg all: String) = """{"pagination":{"next":null},"data":[${all.joinToString(",")}]}"""
+    private fun x(k: Exploring, n: Net, s: Seek = Seek(), c: Catalog = Catalog.own(k)) = Store(n, scope).explore.also { x -> x.load(k, s, from = c); val end = System.currentTimeMillis() + 5000; while (x.busy && System.currentTimeMillis() < end) Thread.sleep(20) }
+    private val aniNovels = """{"data":{"r0":{"media":[{"id":1,"type":"MANGA","format":"NOVEL","title":{"english":"Trend"},"coverImage":{"large":"https://p/1.jpg"}}]},"r2":{"media":[{"id":2,"type":"MANGA","format":"NOVEL","title":{"english":"Known"},"coverImage":{"large":"https://p/2.jpg"}}]},"r3":{"media":[{"id":3,"type":"MANGA","format":"NOVEL","title":{"english":"Japan's"},"coverImage":{"large":"https://p/3.jpg"}}]}}}"""
+    /** Novels in Explore have Korea's and China's (wissem2410, Discord: nearly all were Japanese): AniList has none, MangaBaka does. */
+    @Test fun novelsOfKoreaAndChina() {
+        val n = net(); n.answers["graphql.anilist.co"] = aniNovels; n.answers["original_language=ko"] = bakaPage(baka(85266, "Solo Leveling", "ko"), baka(9, "unknown title (please report on Discord)", "ko").replace("\"N9\"", "null").replace("Latin 9", "Unknown title")); n.answers["original_language=zh"] = bakaPage(baka(86109, "Legend of Immortal", "zh-Hans-CN"))
+        val x = x(Exploring.Novels, n)
+        assertEquals(listOf("Trending", "Popular", "From Korea", "From China", "From Japan"), x.rows.map { it.name }); assertNull(x.failed)
+        val t = x.rows[2].pager.items.single(); assertEquals(Title("Solo Leveling", "85266", BAKA, "https://b/85266.jpg", null, NovelParts.KIND, 2016, 8.18), t); assertTrue(t.explored); assertEquals("MangaBaka", x.rows[2].whose)
+        assertTrue("N85266" in x.namesOf(t) && "Latin 85266" in x.namesOf(t))
+        // Every way it writes Chinese; nothing for adults.
+        val zh = n.asked.single { "original_language=zh" in it }; for (l in listOf("zh", "zh-Hans-CN", "zh-Hant-TW")) assertTrue("original_language=$l&" in zh.replace(" ", "&"), zh); assertTrue("content_rating=safe" in zh && "porn" !in zh && "erotica" !in zh)
+        // MangaBaka away: AniList's are there all the same. Manga asks nothing of it.
+        val off = net(); off.answers["graphql.anilist.co"] = aniNovels; x(Exploring.Novels, off).let { assertEquals(listOf("Trending", "Popular", "From Japan"), it.rows.map { r -> r.name }); assertNull(it.failed) }
+        val m = net(); m.answers["graphql.anilist.co"] = aniNovels; x(Exploring.Manga, m); assertTrue(m.asked.none { "mangabaka" in it })
+    }
+    /** A novel AniList hasn't has a page: its story, facts, and the names the sources are searched by. */
+    @Test fun pageOfABakaNovel() = runBlocking {
+        val n = net(); n.answers["/v1/series/85266"] = """{"data":${baka(85266, "Solo Leveling", "ko", ""","description":"**THE WEAKEST!**\n\nE-rank *hunter* [Jinwoo](https://x/y).","genres":["action","martial_arts","tragedy"],"tags":["Dungeon","Web Novel"],"authors":["Chugong"],"final_volume":"14","total_chapters":"270","published":{"start_date":"2016-11-04","end_date":"2017-10-27"}""")}}"""
+        val x = Store(n, scope).explore; val t = Title("Solo Leveling", "85266", BAKA, null, null, NovelParts.KIND); val d = x.details(t)
+        assertEquals("THE WEAKEST!\n\nE-rank hunter Jinwoo.", d.plot); assertEquals(listOf("Action", "Martial arts"), d.tags); assertEquals("Completed", d.status); assertEquals(t.key, d.title.key); assertEquals("119184", d.ids["mal"])
+        val f = d.facts.toMap(); assertEquals("Chugong", f["Story"]); assertEquals("14", f["Volumes"]); assertEquals("South Korea", f["Country of origin"]); assertEquals("Dungeons", f["Themes"]); assertEquals("Novel", f["Format"])
+        assertTrue("N85266" in x.namesOf(t)); assertEquals("270 chapters", x.about(t)?.seasons)
+        assertEquals(tr("It isn't there any more"), runCatching { x.details(t.copy(url = "7")) }.exceptionOrNull()?.message)
+    }
+    /** MyAnimeList's novel that AniList hasn't opened nothing ("not found"): MangaBaka has it by the same number. */
+    @Test fun malNovelOpensAtBaka() = runBlocking {
+        val n = net(); n.answers["graphql.anilist.co"] = """{"data":{"p0":{"media":[]}}}"""; n.answers["/v1/source/my-anime-list/119184"] = """{"data":{"series":[${baka(85266, "Solo Leveling", "ko")}]}}"""
+        val s = Store(n, scope); assertEquals("$BAKA|85266", s.catalogued(Title("Solo Leveling", "mal-manga/119184", TRACKED, null, null, NovelParts.KIND))?.key)
+        assertEquals("$BAKA|5", s.catalogued(Title("Mine", "mangabaka/5", TRACKED, null, null, NovelParts.KIND))?.key)
+    }
+    /** Searched and browsed by filters, novels have Korea's and China's too; manga AniList's alone. */
+    @Test fun novelsFoundAbroad() = runBlocking {
+        val n = net(); n.answers["graphql.anilist.co"] = """{"data":{"Page":{"media":[{"id":1,"type":"MANGA","format":"NOVEL","title":{"english":"One"}},{"id":2,"type":"MANGA","format":"NOVEL","title":{"english":"Two"}}]}}}"""; n.answers["mangabaka"] = bakaPage(baka(85266, "Solo Leveling", "ko"))
+        val x = Store(n, scope).explore
+        assertEquals(listOf("One", "Two", "Solo Leveling"), x.find(Exploring.Novels, "solo leveling").items.map { it.name }); assertTrue("q=solo%20leveling" in n.asked.last())
+        assertEquals(listOf("One", "Solo Leveling", "Two"), x.browse(Exploring.Novels, Seek(genre = "Romance"), order = FindOrder.New).items.map { it.name }); assertTrue("genre=romance" in n.asked.last() && "published_start_date_upper=2026-12-24" in n.asked.last())
+        val many = n.asked.size; x.find(Exploring.Manga, "one"); assertTrue(n.asked.drop(many).none { "mangabaka" in it })
+    }
+    /** MangaBaka's own catalog, turned on in Settings: manga and novels, by language too, which AniList's novels aren't. */
+    @Test fun bakaCatalog() {
+        assertTrue(Catalog.Baka.has(Exploring.Novels) && Catalog.Baka.has(Exploring.Manga) && !Catalog.Baka.has(Exploring.Anime) && !Catalog.Baka.has(Exploring.Films)); assertFalse(Catalog.Baka in Prefs().catalogsOn())
+        assertEquals("ko", Seek(language = "ko").on(Catalog.Baka, Exploring.Novels).language); assertNull(Seek(language = "ko").on(Catalog.AniList, Exploring.Novels).language)
+        val n = net(); n.answers["mangabaka"] = bakaPage(baka(85266, "Solo Leveling", "ko"), baka(5, "On AniList", "ja").replace("\"anilist\":{\"id\":null}", "\"anilist\":{\"id\":77}"))
+        val x = x(Exploring.Novels, n, c = Catalog.Baka); assertEquals(listOf("Trending", "Popular", "From Korea", "From China", "Best rated"), x.rows.map { it.name })
+        assertEquals(listOf("$BAKA|85266", "$ANILIST|77"), x.rows[0].pager.items.map { it.key }); assertTrue(n.asked.none { "graphql" in it })
+        val k = net(); k.answers.putAll(n.answers); assertEquals(listOf("Trending", "Popular", "Best rated"), x(Exploring.Novels, k, Seek(language = "ko", genre = "Romance", year = 2024, rating = 8, status = "FINISHED"), Catalog.Baka).rows.map { it.name })
+        for (w in listOf("original_language=ko", "genre=romance", "published_start_date_lower=2024-01-01", "rating_lower=80", "status=completed", "type=novel")) assertTrue(k.asked.all { w in it }, w)
+        assertTrue("content_rating=pornographic" in bakaQuery(Seek(genre = HENTAI), true, false)); assertTrue("content_rating=safe" !in bakaQuery(Seek(), true, true))
+        for (t in bakaTopics) { assertTrue(t in animeTopics); assertTrue(bakaQuery(Seek(topic = t), true, false).let { "genre=" in it || "tag=" in it }) }
+    }
     /** The switch flipped back and forth asks each service once (AniList refused the owner's, 30 a minute being all it answers); Try again and half an hour ask anew. */
     @Test fun flippedAsksOnce() {
         val n = net(); films(n); n.answers["graphql.anilist.co"] = aniPage; val x = Store(n, scope).explore; fun ani() = n.asked.count { "anilist" in it }
@@ -154,6 +209,21 @@ class CatalogsTest {
         x.load(Exploring.Anime, Seek()); fun until(ms: Long, ok: () -> Boolean) { val end = System.currentTimeMillis() + ms; while (!ok() && System.currentTimeMillis() < end) Thread.sleep(20); assertTrue(ok()) }
         until(4000) { x.failed == tr("AniList asks to wait a minute") && !x.busy }; assertEquals(1, n.asked.count { "anilist" in it })
         until(12_000) { x.rows.isNotEmpty() }; assertNull(x.failed); assertEquals(2, n.asked.count { "anilist" in it })
+    }
+    /** A title of AniList's whose connection was dead is asked for once more; failing again, it says so in words, never "timeout" nor as if the page were left. */
+    @Test fun asksOnceMore() = runBlocking {
+        val timeout: suspend () -> Unit = { throw java.net.SocketTimeoutException("timeout") }; val slow: suspend () -> Unit = { withTimeout(1) { delay(5_000) } }
+        val offline: suspend () -> Unit = { throw java.net.UnknownHostException("Unable to resolve host \"graphql.anilist.co\"") }
+        val t = Title("Bebop", "1", ANILIST, type = "Anime")
+        suspend fun tried(vararg f: suspend () -> Unit): Pair<Result<Details>, Int> {
+            val n = net(); n.answers["graphql.anilist.co"] = """{"data":{"Media":{"id":1,"type":"ANIME","title":{"english":"Bebop"},"description":"Bounty hunters."}}}"""; n.faults += f
+            val got = runCatching { Store(n, scope).explore.details(t) }; return got to n.asked.count { "anilist" in it }
+        }
+        for (f in listOf(timeout, slow)) {
+            tried(f).let { (d, asked) -> assertEquals("Bounty hunters.", d.getOrThrow().plot); assertEquals(2, asked) }
+            tried(f, f).let { (d, asked) -> val e = d.exceptionOrNull(); assertEquals(tr("AniList isn't reachable"), e?.message); assertFalse(e is CancellationException); assertEquals(2, asked) }
+        }
+        tried(offline).let { (d, asked) -> assertEquals(tr("There is no connection"), d.exceptionOrNull()?.message); assertEquals(1, asked) }
     }
     /** One list that fails leaves the others; all of them failing says so. */
     @Test fun someFail() = runBlocking {
@@ -193,13 +263,13 @@ class CatalogsTest {
         assertTrue(on(), "a remote's Down never came to $s")
     }
     private fun ComposeUiTest.has(s: String) = onAllNodesWithText(s).fetchSemanticsNodes().isNotEmpty()
-    private fun ComposeUiTest.explore(tv: Boolean, lang: String, signedIn: Boolean, set: (Prefs) -> Prefs, then: ComposeUiTest.(Store, Nav) -> Unit) {
+    private fun ComposeUiTest.explore(tv: Boolean, lang: String, signedIn: Boolean, set: (Prefs) -> Prefs, answers: (Net) -> Unit = {}, then: ComposeUiTest.(Store, Nav) -> Unit) {
         val n = net(tv); films(n)
         for (x in listOf("movies", "shows")) for (p in listOf("trending", "popular", "watched/weekly", "anticipated")) { val k = x.dropLast(1); n.answers["$x/$p"] = (1..12).joinToString(",", "[", "]") { """{"$k":{"title":"Trakt $k $it","year":2026,"ids":{"tmdb":$it},"rating":8.0,"images":{"poster":["p.webp"]}}}""" } }
         n.answers["sync/watchlist"] = """[{"type":"movie","listed_at":"2026-11-28T15:08:27.000Z","movie":{"title":"On my watchlist","ids":{"trakt":7,"tmdb":77},"images":{"poster":["p.webp"]}}}]"""
         for (x in listOf("watched/movies", "watched/shows", "playback", "sync/collection")) n.answers[x] = "[]"
         n.answers["recommendations/movies"] = """[{"title":"Picked for me","year":2026,"ids":{"tmdb":5},"images":{"poster":["p.webp"]}}]"""; n.answers["recommendations/shows"] = "[]"
-        if (signedIn) n.secrets["trackers-$MAIN"] = """{"Trakt":{"token":"T"}}"""
+        answers(n); if (signedIn) n.secrets["trackers-$MAIN"] = """{"Trakt":{"token":"T"}}"""
         val store = Store(n, scope); val nav = Nav(); runBlocking { store.start().join(); Lang.use(lang) }; store.setPrefs { set(it.copy(lookAsked = true, graphics = Graphics.Light)) }
         val (w, h) = if (tv) 960.dp to 540.dp else 390.dp to 844.dp
         try {
@@ -229,6 +299,26 @@ class CatalogsTest {
             shot("catalogs-simkl-${if (tv) "tv" else "phone"}-$lang")
         }
     } }
+    /** Novels in Explore on a phone and a TV: Korea's row there with whose it is, its novel opening on a page that leads to MangaBaka. */
+    @Test fun koreanNovelOpens() { for ((tv, lang) in listOf(false to "en", false to "ta", true to "en", true to "zh")) runComposeUiTest {
+        fun some(l: String) = bakaPage(*(1..12).map { baka((if (l == "ko") 100 else 200) + it, "Novel $l $it", l) }.toTypedArray())
+        explore(tv, lang, false, { it.copy(categories = false).exploring(Exploring.Novels) }, { n -> n.answers["graphql.anilist.co"] = aniNovels; n.answers["original_language=ko"] = some("ko"); n.answers["original_language=zh"] = some("zh")
+            n.answers["/v1/series/101"] = """{"data":${baka(101, "Novel ko 1", "ko", ""","description":"The weakest hunter of all.","genres":["action","fantasy"],"tags":["Dungeon"],"authors":["Chugong"],"total_chapters":"270","published":{"start_date":"2016-11-04"}""")}}""" }) { s, nav ->
+            waitUntil(timeoutMillis = 8000) { s.explore.rows.size == 5 && !s.explore.busy }; settle(); val kind = if (tv) "tv" else "phone"
+            if (tv) { if (onAllNodes(isFocused()).fetchSemanticsNodes().isEmpty()) { onAllNodesWithText("Trend").onLast().performClick(); nav.stack.clear(); settle() }; downTo("Novel ko 1") }
+            else { onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText(tr("From Korea"))); settle() }
+            assertTrue(has(tr("From Korea"))); shot("novels-abroad-$kind-$lang")
+            runOnIdle { nav.openCatalogued(s, s.explore.rows[2].pager.items[0]) }; settle(); assertEquals("$BAKA|101", (nav.stack.single() as Screen.DetailsOf).title.key)
+        }
+    } }
+    @Test fun bakaNovelsPage() { for ((tv, lang) in listOf(false to "en", false to "ta", true to "en", true to "zh")) runComposeUiTest {
+        val n = net(tv); n.answers["/v1/series/101"] = """{"data":${baka(101, "Novel ko 1", "ko", ""","description":"The weakest hunter of all.","genres":["action","fantasy"],"tags":["Dungeon"],"authors":["Chugong"],"total_chapters":"270","published":{"start_date":"2016-11-04"}""")}}"""
+        val store = Store(n, scope); val nav = Nav(); runBlocking { store.start().join(); Lang.use(lang) }; store.setPrefs { it.copy(lookAsked = true, graphics = Graphics.Light) }
+        try {
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalNav provides nav, LocalType provides rememberType(), LocalWide provides tv) { Box(Modifier.size(if (tv) 960.dp else 390.dp, if (tv) 540.dp else 844.dp).background(Ink.base)) { ExploredScreen(remember { Screen.DetailsOf(Title("Novel ko 1", "101", BAKA, null, null, NovelParts.KIND)) }, nav) } } }
+            waitUntil(timeoutMillis = 8000) { has("The weakest hunter of all.") }; settle(); assertTrue(has(tr("View on {1}", "MangaBaka"))); shot("baka-page-${if (tv) "tv" else "phone"}-$lang")
+        } finally { runBlocking { Lang.use("en") } }
+    } }
     /** Not signed in: a line to do so that opens Settings' Trackers; TMDB's catalog hasn't one. */
     @Test fun linkOffered() { if (TrackerIds.simkl.isEmpty()) return; for (tv in listOf(false, true)) runComposeUiTest {
         explore(tv, "en", false, { it.withCatalog(Catalog.Simkl, true).showing(Exploring.Films, Catalog.Simkl) }) { _, nav ->
@@ -236,6 +326,25 @@ class CatalogsTest {
             if (tv) onAllNodes(isFocused()).onLast().performKeyInput { pressKey(Key.Enter) } else onNodeWithText("Have a Simkl account?").performClick(); settle(); assertEquals(Part.Trackers, (nav.stack.last() as Screen.Setting).page)
         }
     } }
+    /** Trailers to swipe through, in every catalog of films and shows; a filter chosen, or anime: none of them. */
+    @Test fun trailersInAll() { for (c in listOf(Catalog.Tmdb, Catalog.Nuvio, Catalog.Simkl, Catalog.Trakt, Catalog.Addons)) for (tv in listOf(false, true)) { if (!c.usable) continue; runComposeUiTest {
+        explore(tv, "en", false, { everything(it).showing(Exploring.Films, c) }, { n ->
+            for (from in listOf("/discover/", "/trending/")) n.answers[from] = (1..12).joinToString(",", """{"total_pages":1,"results":[""", "]}") { """{"id":$it,"title":"Soon $it","release_date":"2027-02-10","poster_path":"/p.jpg","backdrop_path":"/w.jpg"}""" }
+            n.answers["addon.x/manifest.json"] = """{"id":"x","name":"X","version":"1","types":["movie"],"resources":["catalog"],"catalogs":[{"type":"movie","id":"top","name":"Top"}]}"""
+            n.answers["addon.x/catalog"] = (1..12).joinToString(",", """{"metas":[""", "]}") { """{"id":"tt$it","type":"movie","name":"Of X $it","poster":"p.webp"}""" }
+        }) { s, nav ->
+            s.setKeys { it.copy(tmdb = "k") }
+            if (c == Catalog.Addons) { runBlocking { assertTrue(s.addAddon("https://addon.x").await()) }; settle() }
+            try { waitUntil(timeoutMillis = 8000) { s.explore.trailers.isNotEmpty() } } catch (e: Throwable) { shot("BAD-trailers-in-${c.id}"); throw AssertionError("none in $c, tv $tv", e) }; settle()
+            // The app's rail has the focus where no row takes it at once.
+            if (tv && onAllNodes(isFocused()).fetchSemanticsNodes().isEmpty()) { onAllNodes(hasText(c.label) and hasClickAction()).onFirst().requestFocus(); settle() }
+            // Whichever of its cards is under what had the focus.
+            fun onOne() = onAllNodes(isFocused() and hasContentDescription(tr("Trailer") + ": ", substring = true)).fetchSemanticsNodes().isNotEmpty()
+            if (tv) { for (i in 0 until 8) if (!onOne()) { onAllNodes(isFocused()).onLast().performKeyInput { pressKey(Key.DirectionDown) }; settle() }; assertTrue(onOne(), "a remote's Down never came to them in $c") } else { onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText(tr("Trailers"))) or hasScrollToNodeAction() and hasAnyDescendant(hasScrollToNodeAction())).performScrollToNode(hasText(tr("Trailers"))); settle() }
+            assertTrue(has(tr("Trailers")), "$c"); shot("trailers-in-${c.id}-${if (tv) "tv" else "phone"}")
+            runOnIdle { nav.seek = Seek(genre = "Action") }; settle(); assertFalse(has(tr("Trailers")), "$c, filtered")
+        }
+    } } }
     /** The switch: two share the line's width; more than fit are swiped along, the one chosen in sight whichever it is. */
     @Test fun switchLine() { for (lang in listOf("en", "ta")) for (names in listOf(listOf("Nuvio", "Simkl"), Catalog.entries.map { it.label } + "MyAnimeList again")) for (c in names.indices) runComposeUiTest {
         runBlocking { Lang.use(lang) }; var got = -1
@@ -252,7 +361,7 @@ class CatalogsTest {
 class CatalogsLiveTest {
     @Test fun live() { if (System.getenv("CATALOGS") == null) return; runBlocking {
         val scope = CoroutineScope(Dispatchers.Default); val c = Catalogs(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), scope)
-        for ((from, k) in listOf(Catalog.Trakt to Exploring.Films, Catalog.Simkl to Exploring.Films, Catalog.Simkl to Exploring.Anime, Catalog.Mal to Exploring.Anime, Catalog.Mal to Exploring.Manga, Catalog.Mal to Exploring.Novels)) for (s in listOf(Seek(), Seek(genre = "Action", rating = 7))) {
+        for ((from, k) in listOf(Catalog.Trakt to Exploring.Films, Catalog.Simkl to Exploring.Films, Catalog.Simkl to Exploring.Anime, Catalog.Mal to Exploring.Anime, Catalog.Mal to Exploring.Manga, Catalog.Mal to Exploring.Novels, Catalog.Baka to Exploring.Manga, Catalog.Baka to Exploring.Novels)) for (s in listOf(Seek(), Seek(genre = "Action", rating = 7))) {
             val at = System.currentTimeMillis(); var rows = emptyList<ExploreRow>(); c.rows(from, k, s) { rows = it }
             println("LIVE $from $k ${s.genre} ${System.currentTimeMillis() - at} ms: " + rows.joinToString { "${it.name} ${it.pager.items.size} (${it.pager.items.count { t -> t.explored }} opened by number, e.g. ${it.pager.items.firstOrNull()?.name})" })
             assertTrue(rows.isNotEmpty(), "$from $k")

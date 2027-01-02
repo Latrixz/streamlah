@@ -6,8 +6,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -28,6 +31,8 @@ const val SPACE_ROUNDS = 210_000
 const val SPACE_SHORTEST = 6
 /** A space goes to the other devices up to this, in text: what is in it is the person's own, not a playlist's. */
 const val SPACE_MOST = 2_000_000
+/** The most bookmarks an import leaves a space with: with more of them, it may be too big to sync ([SPACE_MOST]). */
+const val SPACE_BOOKS_MOST = 1500
 /** Locked once the app has been left this long, by default: at once. */
 const val SPACE_LOCK_AFTER = 0
 
@@ -56,10 +61,12 @@ data class SpaceData(val shelf: Shelf = Shelf(), val kit: Kit = Kit(), /** Minut
     val marks: List<SitePin> = emptyList(),
     /** Its novels' glossaries, by "title key|place" ([termPlace]). */
     val terms: Map<String, Term> = emptyMap(),
+    /** Its titles' bookmarks and highlights, by the keys [Saved.bookmarks] has: those of outside aren't shown in it, nor its own outside. */
+    val books: Map<String, Bookmark> = emptyMap(),
     /** Its own settings, whatever they are outside ([SpaceOwn]). */
     val own: SpaceOwn = SpaceOwn()) {
     /** Nothing in it, and never made theirs: one made by a mistyped password, or by someone trying, goes when it locks. */
-    val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty() && sites.isEmpty() && marks.isEmpty() && terms.isEmpty()
+    val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty() && sites.isEmpty() && marks.isEmpty() && terms.isEmpty() && books.isEmpty()
 }
 
 /**
@@ -67,7 +74,8 @@ data class SpaceData(val shelf: Shelf = Shelf(), val kit: Kit = Kit(), /** Minut
  * starts at, and who is asked for addresses ([Prefs.dns]); [dns] null, as outside. Sealed with it: it syncs and is backed up in it, and says nothing outside.
  */
 @Serializable data class SpaceOwn(val speed: Float = 1f, val dns: Resolver? = null, val dnsUrl: String = "",
-    /** NSFW titles saved outside it are taken in each time it opens ([Store.bringNsfwIn]). */ val bringNsfw: Boolean = true)
+    /** NSFW titles saved outside it are taken in each time it opens ([Store.bringNsfwIn]). */ val bringNsfw: Boolean = true,
+    /** It locks as the device's screen does, however long it may be left ([Store.screenLocked]). */ val lockWithScreen: Boolean = true)
 
 /** Its lists of extensions keep only what is installed from them: the rest is fetched again when it opens. */
 fun Kit.slim() = copy(repos = repos.map { r -> r.copy(plugins = r.plugins.filter { p -> installed.any { it.info.internalName == p.internalName } }) })
@@ -126,8 +134,8 @@ class OpenSpace(val file: SpaceFile, val key: ByteArray, val outside: Shelf, val
     fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, outside: Shelf = this.outside, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway, own: SpaceOwn = this.own, outsideSites: List<MediaServer> = this.outsideSites) =
         OpenSpace(file, key, outside, outsideKit, lockAfter, kept, pauseAway, boxSeed, outsideSites, own)
     /** As it is now, to be sealed. */
-    fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>, sites: List<MediaServer>, marks: List<SitePin> = emptyList(), terms: Map<String, Term> = emptyMap()) =
-        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u), sites, marks, terms, own)
+    fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>, sites: List<MediaServer>, marks: List<SitePin> = emptyList(), terms: Map<String, Term> = emptyMap(), books: Map<String, Bookmark> = emptyMap()) =
+        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u), sites, marks, terms, books, own)
 }
 
 /** While a private space is open, pictures aren't written to the disk's cache: those there already are read, the rest kept in memory only. */
@@ -176,5 +184,30 @@ internal fun OnLeft(store: Store, then: () -> Unit) {
     LaunchedEffect(window, life) {
         combine(snapshotFlow { window.isWindowFocused }, life.currentStateFlow) { focused, state -> !state.isAtLeast(Lifecycle.State.STARTED) || !focused && !store.platform.besideOthers }
             .distinctUntilChanged().collect { left -> if (left) now() }
+    }
+}
+
+/**
+ * A private space locks once the app is left: at once, or as long after as it says. Not under a video that plays on
+ * out of sight: that is closed, and the space locked, when the app is come back to. Nor for the system's file or picture
+ * chooser (Import in My list's menu, a backup, a subtitle): that is still the app (Discord: swiped back, the space was shut).
+ * When it was left is the [store]'s to know: a window Android made again meanwhile began the count anew, and the space stayed
+ * open. Only out of sight or back counts: back in sight, then in front, a moment later, called the locking off halfway.
+ */
+@Composable
+internal fun LocksSpaceAway(store: Store, nav: Nav, life: Lifecycle) {
+    LaunchedEffect(store.ready, nav, life) {
+        if (!store.ready) return@LaunchedEffect
+        life.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) }.distinctUntilChanged().collectLatest { here ->
+            if (store.space == null) { store.spaceLeftAt = 0L; return@collectLatest }
+            if (!here) {
+                if (store.platform.choosing) return@collectLatest
+                if (store.spaceLeftAt == 0L) store.spaceLeftAt = store.platform.now()
+                if (store.spaceDue(store.spaceLeftAt) && nav.stack.lastOrNull() !is Screen.Play && nav.mini?.whose?.space == null) { nav.spaceShut(); store.lockSpace() }
+            } else if (store.spaceLeftAt > 0L) {
+                if (store.spaceDue(store.spaceLeftAt)) { if (nav.stack.lastOrNull() is Screen.Play) { nav.pop(); delay(600) }; nav.spaceShut(); store.lockSpace() }
+                store.spaceLeftAt = 0L
+            }
+        }
     }
 }

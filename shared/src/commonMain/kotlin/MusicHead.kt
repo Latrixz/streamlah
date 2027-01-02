@@ -169,7 +169,7 @@ internal fun RowScope.UnderWord(d: HeadDo) = Column(Modifier.weight(1f).pressabl
 
 /** Play and Shuffle side by side, as wide as each other. */
 @Composable
-private fun PlayShuffle(play: () -> Unit, shuffle: (() -> Unit)?, enabled: Boolean, first: FocusRequester, modifier: Modifier = Modifier) = Row(modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+internal fun PlayShuffle(play: () -> Unit, shuffle: (() -> Unit)?, enabled: Boolean, first: FocusRequester, modifier: Modifier = Modifier) = Row(modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
     Button(tr("Play"), Icons.play, Look.Primary, Modifier.weight(1f).focusRequester(first), enabled, onClick = play)
     shuffle?.let { Button(tr("Shuffle"), MusicIcons.shuffle, Look.Plain, Modifier.weight(1f), enabled, onClick = it) }
 }
@@ -206,7 +206,7 @@ internal fun MusicHead(
             FlowRow(Modifier.padding(top = 20.dp), Arrangement.spacedBy(9.dp), Arrangement.spacedBy(9.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 Button(tr("Play"), Icons.play, Look.Primary, Modifier.widthIn(min = 150.dp).focusRequester(first), canPlay, onClick = play)
                 RoundDos(shuffle, canPlay, pin, onPin)
-                for (d in dos) HeadPill(d.icon, d.text, d.lit, Ink.base.copy(alpha = .55f), d.run)
+                for (d in dos) HeadPill(d.icon, d.text, d.lit, Ink.base.copy(alpha = .55f), onClick = d.run)
             }
         }
     }
@@ -264,9 +264,10 @@ internal fun MusicHead(
 @Composable
 internal fun WordPill(d: HeadDo) = HeadPill(d.icon, d.text, d.lit, onClick = d.run)
 
+internal val PLAYS_WIDTH = 84.dp
 /** Over a wide screen's songs: what each column is. */
 @Composable
-internal fun SongColumns(edge: Dp, album: Boolean) {
+internal fun SongColumns(edge: Dp, album: Boolean, /** How often each was played. */ plays: Boolean = false) {
     val t = LocalType.current.small.copy(color = Ink.mute, fontSize = 12.sp)
     Column(Modifier.padding(horizontal = edge).padding(top = 6.dp, bottom = 4.dp)) {
         Row(Modifier.fillMaxWidth().padding(bottom = 7.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -274,6 +275,7 @@ internal fun SongColumns(edge: Dp, album: Boolean) {
             // As wide as in the songs' lines: their picture, what the mouse shows, their length and ⋮.
             Txt(tr("Title"), t, Modifier.weight(1f)); if (album) { Spacer(Modifier.width(42.dp)); Txt(tr("Album"), t, Modifier.weight(.6f)) }
             if (LocalStore.current.platform.hasWindow) Spacer(Modifier.width(72.dp))
+            if (plays) Txt(tr("Plays"), t.copy(textAlign = TextAlign.End), Modifier.width(PLAYS_WIDTH))
             Txt(tr("Length"), t.copy(textAlign = TextAlign.End), Modifier.width(56.dp)); Spacer(Modifier.width(36.dp))
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))

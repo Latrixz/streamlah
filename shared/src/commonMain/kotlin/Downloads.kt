@@ -478,7 +478,8 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val new = chapters.filter { (_, e) -> of(t, e.data).let { d -> d == null || d.state == Saved2.Failed || d.state == Saved2.Paused } }
         val kept = every.filter { d -> d.space != inSpace || new.none { it.second.data == d.data && d.title.key == t.key } }
         val taken = kept.map { platform.pathNow(it.dir) }.toMutableSet()
-        every = kept + new.map { (i, e) ->
+        // Those saved before take the novel's cover as it is now too.
+        every = kept.map { d -> if (d.spoken != null && d.space == inSpace && d.title.key == t.key && t.poster != null && (d.title.poster != t.poster || d.title.posterHeaders != t.posterHeaders)) d.copy(title = d.title.copy(poster = t.poster, posterHeaders = t.posterHeaders), art = t.poster) else d } + new.map { (i, e) ->
             val id = fold(inSpace.orEmpty() + t.key + "|" + e.data)
             val name = e.name?.takeIf { it.isNotBlank() } ?: e.number?.let { tr("Chapter {1}", it) }
             val dir = dirFor(place.path, t, false, id, null, i + 1, name, taken).also { taken += it }
@@ -491,8 +492,10 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     /** The chapters of the audiobook [t] that are here, in order. */
     fun spokenParts(t: Title): List<Episode> = all.filter { it.title.key == t.key && it.state == Saved2.Done }.sortedBy { it.number ?: 0 }.map { it.episode }
     /**
-     * A novel's chapter said by an online voice, a few paragraphs asked for at a time, each kept in its folder as it comes, so one paused
-     * (or stopped by the app closing) goes on from there; then all made one MP3. Without a connection it waits for one.
+     * A novel's chapter said by a voice, a paragraph or a few in each piece and several pieces asked for at once ([spokenAtOnce]):
+     * the service gives each about nine times as fast as it is heard, so one after another a chapter took minutes on any connection
+     * (Great_love_immortal, Discord). Each is kept in its folder as it comes, so one paused (or stopped by the app closing) goes on from
+     * there; then all made one file, in their order. Without a connection it waits for one.
      */
     private suspend fun saveSpoken(d: Download, by: SpokenBy) {
         val novel = novelOf(d.title); val e = d.episode.copy(number = null)
@@ -502,40 +505,63 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             var partly = false
             readIn(novel, d.data, raw, by.into, store.source(novel.source)?.lang, store.glossary(novel)) { partly = true }?.takeIf { !partly } ?: throw SaveError(tr("This chapter couldn't be translated"), stale = true)
         }
-        val parts = withContext(Dispatchers.Default) { speechParts(words) }
+        // The device's own voice says it: nothing is sent, and no connection waited for.
+        val own = !onlineVoice(by.voice); val voice = store.voice
+        if (own && (voice == null || voice.recordsAtOnce < 1 || voice.voices().let { l -> l.isNotEmpty() && l.none { it.id == by.voice } })) throw SaveError(tr("This voice isn't on this device any more"))
+        val parts = withContext(Dispatchers.Default) { if (own) speechParts(words, voice!!.ownPiece) else speechParts(words) }
         if (parts.isEmpty()) throw SaveError(tr("This chapter has no words"))
         val files = parts.mapIndexed { i, p -> "${d.dir}/${(i + 1).toString().padStart(4, '0')}-${fold(by.voice + "|" + p)}.part" }
-        var bytes = 0L
-        for ((i, p) in parts.withIndex()) {
-            val had = if (platform.fileThere(files[i])) platform.readBytes(files[i])?.size ?: 0 else 0
-            bytes += if (had > 0) had else { val s = say(d.id, p, by.voice); platform.writeBytes(files[i], s); s.size }
-            change(d.id, false) { it.copy(part = (i + 1f) / parts.size, bytes = bytes) }; tell()
+        var bytes = 0L; var here = 0
+        fun came(n: Int) { here++; bytes += n; change(d.id, false) { it.copy(part = here.toFloat() / parts.size, bytes = bytes) }; tell() }
+        val left = parts.indices.filter { i -> val had = if (platform.fileThere(files[i])) platform.readBytes(files[i])?.size ?: 0 else 0; if (had > 0) came(had); had == 0 }
+        coroutineScope {
+            val gate = PieceGate(if (own) voice!!.recordsAtOnce else spokenAtOnce(platform.lowMemory), this)
+            left.map { i -> launch {
+                gate.acquire()
+                try { val s = if (own) sayHere(parts[i], by.voice) else say(d.id, parts[i], by.voice, gate); platform.writeBytes(files[i], s); came(s.size) } finally { gate.release() }
+            } }.joinAll()
+            // The places the gate took away wait for ever otherwise.
+            currentCoroutineContext().cancelChildren()
         }
         val name = d.name ?: d.label
         val sound = files.map { platform.readBytes(it) ?: throw SaveError(tr("It stopped"), stale = true) }
-        val whole = withContext(Dispatchers.Default) {
-            val tags = spokenTags(name, d.title.name, by.name, d.number ?: 1)
-            ByteArray(tags.size + sound.sumOf { it.size }).also { out -> tags.copyInto(out); var at = tags.size; for (s in sound) { s.copyInto(out, at); at += s.size } }
-        }
-        val path = "${d.dir}/" + videoName(null, fileStem(d.title, null, d.number, d.name, false), "mp3")
+        val cover = spokenCover(store, novel, "${d.dir}/cover.part")
+        val (whole, ends) = withContext(Dispatchers.Default) { spokenFile(sound, name, d.title.name, by.name, d.number ?: 1, cover) }
+        val path = "${d.dir}/" + videoName(null, fileStem(d.title, null, d.number, d.name, false), ends)
         platform.writeBytes(path, whole)
         for (f in files) platform.delete(f)
         val up = loosen(d, path, emptyList(), emptyList())
         change(d.id) { it.copy(state = Saved2.Done, path = up?.path ?: path, bytes = whole.size.toLong(), total = whole.size.toLong(), part = 1f, why = null, at = platform.now(), loose = up != null, inside = emptyList()) }
+        if (d.space == inSpace) store.books.joined(d.title)
         tell(); sayDone(d, tr("{1} is downloaded", d.title.name + "  " + name))
+    }
+    /** One piece said by the device's own voice, which may be busy or stop (another app's reading): tried three times. */
+    private suspend fun sayHere(text: String, voice: String): ByteArray {
+        repeat(3) { i ->
+            val v = store.voice ?: return@repeat
+            try { withTimeoutOrNull(180_000) { v.record(text, voice) }?.takeIf { it.isNotEmpty() }?.let { return it } }
+            catch (x: CancellationException) { throw x } catch (_: Throwable) {}
+            delay(500L * (i + 1))
+        }
+        throw SaveError(tr("This device's voice couldn't say this chapter"))
     }
     /** How long it waits before it tries a connection again, in ms. */
     internal var triesAgain = 10_000L
-    /** One piece said. Nothing is sent once online voices are turned off. No answer at all is a connection gone: waited for, as long as an hour. */
-    private suspend fun say(id: String, text: String, voice: String): ByteArray {
+    /**
+     * One piece said. Nothing is sent once online voices are turned off. Told it asks too fast, fewer are asked for at once ([gate]) and
+     * this one again. No answer, or one cut short, is asked for again at once; none three times over is a connection gone: waited for, as long as an hour.
+     */
+    private suspend fun say(id: String, text: String, voice: String, gate: PieceGate): ByteArray {
         var tries = 0
         while (true) {
             val v = store.voice?.takeIf { it.canGoOnline && store.prefs.onlineVoices } ?: throw SaveError(tr("Online voices are off"))
             try { return v.record(text, voice).also { if (d(id)?.why != null) change(id, false) { it.copy(why = null) } } }
             catch (x: CancellationException) { throw x } catch (x: Throwable) {
                 // The service answered, and wouldn't.
-                if (x.message?.startsWith("HTTP") == true || x.message == "It gave no sound" || ++tries > 360) throw x
-                change(id, false) { it.copy(why = tr("Waiting for a connection")) }; delay(triesAgain)
+                val fast = tooFast(x); tries++
+                if (!fast && x.message?.startsWith("HTTP") == true || fast && tries > 3 || x.message == "It gave no sound" || tries > 360) throw x
+                if (fast) gate.slower() else if (tries > 2) { change(id, false) { it.copy(why = tr("Waiting for a connection")) }; delay(triesAgain); continue }
+                delay(minOf(triesAgain, 1000L * tries))
             }
         }
     }
@@ -732,15 +758,25 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         pump()
     }
 
+    /** Sources a novel's chapter failed at, and when: asked for one chapter at a time for a while, as some sites turn away who asks quickly. */
+    private val slow = HashMap<String, Long>()
+    private fun slowed(d: Download) = slow[d.title.source]?.let { platform.now() - it < 300_000 } == true
+    /** How much of the room one takes, in halves of a download: a novel's chapter is a page of words, so two go in the place of one, but where one at a time was chosen or memory is short. */
+    private fun share(d: Download, most: Int) = if (d.novel && most > 1 && !platform.lowMemory) 1 else 2
     /** Starts as many as may run at once. */
     fun pump() {
         if (!ready) return
         val most = store.prefs.downloadsAtOnce.coerceIn(1, 4)
-        while (jobs.size < most) {
-            // Chapters to be said come one after the other: their voices' service is asked for one at a time.
-            val saying = every.any { it.spoken != null && it.id in jobs }
-            val d = every.firstOrNull { it.state == Saved2.Waiting && it.id !in jobs && !(saying && it.spoken != null) } ?: break
+        while (true) {
+            val going = every.filter { it.id in jobs }
+            // Chapters to be said come one after the other: one is asked for in several pieces at once already.
+            val saying = going.any { it.spoken != null }
+            // In their order; only those of a novel's site that is asked one at a time now are passed over while one of it goes.
+            val d = every.firstOrNull { it.state == Saved2.Waiting && it.id !in jobs && !(saying && it.spoken != null) && !(it.novel && slowed(it) && going.any { g -> g.novel && g.title.source == it.title.source }) } ?: break
+            // One taken away or paused is still in [jobs] until it has ended: it holds its place whole.
+            if (going.sumOf { share(it, most) } + (jobs.size - going.size) * 2 + share(d, most) > most * 2 || d.novel && going.count { it.novel } >= maxOf(most, NOVELS_AT_ONCE)) break
             // Known before it begins: on Android it begins inside launch, and one that failed at once held its place in the queue for good.
+            if (d.why != null) change(d.id, false) { it.copy(why = null) }
             val job = scope.launch(start = CoroutineStart.LAZY) { try { run(d.id) } finally { if (jobs[d.id] === currentCoroutineContext()[Job]) jobs.remove(d.id); scope.launch { pump() } } }
             jobs[d.id] = job; job.start()
         }
@@ -756,6 +792,9 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     private fun tell() {
         // The system's notification: every one going, the device's and a space's; one of a space's names no title.
         val r = every.filter { it.state == Saved2.Running }
+        // Between one and the next: still at it. Told that nothing goes, Android's service ended, and out of sight it may not begin again:
+        // the app was put to sleep with the rest of the queue waiting (Silent Monarch, Discord). One held for Wi-Fi isn't about to begin.
+        if (r.isEmpty() && ready && every.any { it.state == Saved2.Waiting && !(it.id in jobs && it.why != null) }) { platform.busyPause(null); platform.busy(tr("Downloading"), 0f); return }
         // None of these going: a model's download, where one goes ([Models.busy]), with Pause.
         if (r.isEmpty()) store.models.busy?.let { (what, part) -> platform.busyPause { store.models.pauseAll() }; platform.busy(what, part); return }
         platform.busyPause(null)
@@ -992,8 +1031,9 @@ class Downloads(private val store: Store, private val platform: Platform, privat
 
     private suspend fun run(id: String) {
         // Until the connection is one it may use.
-        while (store.prefs.downloadWifi && platform.metered && !overMobile) { change(id, false) { it.copy(why = tr("Waiting for Wi-Fi")) }; delay(10_000) }
-        change(id) { it.copy(state = Saved2.Running, why = null) }; tell()
+        while (store.prefs.downloadWifi && platform.metered && !overMobile && d(id)?.spoken?.let { !onlineVoice(it.voice) } != true) { change(id, false) { it.copy(why = tr("Waiting for Wi-Fi")) }; tell(); delay(10_000) }
+        // Not written at once: read again, one running is one waiting, and with hundreds of chapters the whole list was written twice for each.
+        change(id, false) { it.copy(state = Saved2.Running, why = null) }; tell()
         var rounds = 0; var far = d(id)?.part ?: 0f; renewed.remove(id)
         while (true) {
             val d = d(id) ?: return
@@ -1001,6 +1041,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
                 if (platform.freeBytes(d.dir.substringBeforeLast('/')) in 0 until 150_000_000) throw SaveError(tr("There is no room left"), full = true)
                 save(d); return
             } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+                if (d.novel) slow[d.title.source] = platform.now()
                 // Links age, and connections drop: asked for anew a few times.
                 // More of it came since: counted from the start, as a long one goes through many links.
                 (d(id)?.part ?: 0f).let { if (it > far + .003f) { far = it; rounds = 0 } }
@@ -1010,15 +1051,33 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             }
         }
     }
-    /** A chapter: its pages' pictures, one after another, through its source. */
+    /**
+     * A chapter: its pages' pictures through its source, several at once ([pagesAtOnce]); one after another took a chapter as long as
+     * all its pages' waits together (Great_love_immortal, Discord). One that fails is asked for again, with fewer at once from then on.
+     */
     private suspend fun saveChapter(d: Download) {
         val pages = store.mangaPages(d.title, d.episode, online = true)
         if (pages.isEmpty()) throw SaveError(tr("This chapter has no pages"), stale = true)
-        val got = ArrayList<String>()
-        for ((n, p) in pages.withIndex()) {
-            got += store.mangaImage(d.title, p, d.dir, n)
-            change(d.id, false) { it.copy(part = (n + 1f) / pages.size) }; tell()
+        val files = arrayOfNulls<String>(pages.size); var here = 0
+        coroutineScope {
+            val gate = PieceGate(pagesAtOnce(store.prefs.downloadParts, platform.lowMemory), this)
+            val all = pages.mapIndexed { n, p -> launch {
+                var tries = 0
+                while (files[n] == null) {
+                    gate.acquire()
+                    try { files[n] = store.mangaImage(d.title, p, d.dir, n) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Throwable) { if (++tries >= 3) throw e; gate.slower() }
+                    finally { gate.release() }
+                    if (files[n] == null) delay(1000L * tries)
+                }
+                here++; change(d.id, false) { it.copy(part = here.toFloat() / pages.size) }; tell()
+            } }
+            all.joinAll()
+            // The places the gate took away wait for ever otherwise.
+            currentCoroutineContext().cancelChildren()
         }
+        val got = files.map { it!! }
         val bytes = platform.treeBytes(d.dir)
         change(d.id) { it.copy(state = Saved2.Done, pages = got, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now(), pack = packs(it)) }
         tell(); sayDone(d, tr("{1} is downloaded", (d.title.name + "  " + d.name.orEmpty()).trim()))
@@ -1339,7 +1398,11 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     }
     /** How long a download's first bytes are waited for before it is asked for again, in ms (an extension's, [RELAY_MS] more: the engine is asked first). */
     internal var beginsWithin = 12_000L
-    /** How far a download was when its link was last found too old. */
+    /** Why [s] sends nothing now, a little of it asked for; null where it comes. */
+    private suspend fun answers(s: Stream, d: Download, most: Int): Throwable? = try {
+        if (withTimeoutOrNull(20_000) { platform.pace(store.torrents.forSaving(s, d.season, d.number), most, 64_000) } != null) null else SaveError(tr("It stopped"))
+    } catch (e: CancellationException) { throw e } catch (e: Throwable) { e }
+    /** How far a download was when its link was last asked for anew. */
     private val renewed = HashMap<String, Float>()
     private suspend fun save(d: Download) {
         if (d.manga) return saveChapter(d)
@@ -1359,8 +1422,15 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         for (s in order.take(20)) {
             if (tried >= 6) break
             // Another stream's pieces are of no use to this one.
-            if (last != null || d.from != null && d.from != s.name && !d.only) platform.deleteTree(d.dir)
-            change(d.id) { it.copy(from = s.name, quality = s.quality) }
+            val anew = last != null || d.from != null && d.from != s.name && !d.only
+            // What is there is thrown away only for one that answers: a line that is down has every server failing.
+            if (anew && (d(d.id)?.part ?: 0f) > .01f) {
+                val fails = answers(s, d, size)
+                if (fails != null) { if (last == null) last = fails; if ((fails as? SaveError)?.stale != true) tried++; continue }
+            }
+            if (anew) { platform.deleteTree(d.dir); renewed.remove(d.id) }
+            // Counted from nothing with its pieces gone: how far the last one's came would pass for this one's.
+            change(d.id) { if (anew) it.copy(from = s.name, quality = s.quality, part = 0f, bytes = 0, total = -1) else it.copy(from = s.name, quality = s.quality) }
             try {
                 // A torrent: the debrid service's link to it, asked for each time (they don't last).
                 val link = store.torrents.forSaving(s, d.season, d.number)
@@ -1405,9 +1475,10 @@ class Downloads(private val store: Store, private val platform: Platform, privat
                 return
             } catch (e: CancellationException) { throw e } catch (e: Throwable) { last = e; if ((e as? SaveError)?.stale != true) tried++; if (e is SaveError && e.full) throw e; 
                 // The line dropped, with some of it here: the same again. Its link aged on the way (HubCloud's storage changes its keys within the hour): a new one asked
-                // for ([run]) and gone on with, not all of it thrown away for another server's; unless nothing came of the last new one.
+                // for ([run]) and gone on with, not all of it thrown away for another server's; unless nothing came of the last new one: its server
+                // is gone, and asked for alone it failed each time it was resumed, until it was deleted (Silent Monarch, Discord).
                 val part = d(d.id)?.part ?: 0f
-                if (part > .01f && (e !is SaveError || e.stale && part > (renewed[d.id] ?: 0f) + .003f)) { if (e is SaveError) renewed[d.id] = part; throw e } }
+                if (part > .01f && (e !is SaveError || e.stale) && part > (renewed[d.id] ?: 0f) + .003f) { renewed[d.id] = part; throw e } }
         }
         throw last ?: SaveError(tr("No streams found"), stale = true)
     }

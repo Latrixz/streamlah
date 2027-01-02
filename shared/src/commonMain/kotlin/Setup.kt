@@ -57,8 +57,8 @@ enum class SetupLine(val part: SetupPart, val key: String, val word: String, val
 }
 private fun plainSpeed(s: Float) = if (s % 1f == 0f) s.toInt().toString() else s.toString()
 
-/** Parts of a field that stay this device's: posters' size on each kind of device, and a reader's brightness on this screen. */
-private val STAYS = mapOf("posters" to setOf("sizes"), "reader" to setOf("light"))
+/** Parts of a field that stay this device's: posters' sizes on each kind of device and which way sources' lie, and a reader's brightness on this screen. */
+private val STAYS = mapOf("posters" to setOf("sizes", "watchSize", "gridSize", "across"), "reader" to setOf("light"))
 /** A file of the person's own, which isn't in a set. */
 private const val OWN_FONT = "Own"
 private val whole = Json { encodeDefaults = true; ignoreUnknownKeys = true; explicitNulls = false; coerceInputValues = true }

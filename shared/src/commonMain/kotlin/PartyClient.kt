@@ -13,7 +13,8 @@ enum class PartyLine { Connecting, Connected, Lost, Ended }
 enum class PartyProblem(val said: String) { Unknown("That code wasn't found. Check it and try again"), Full("That party is full"), Over("The party is over"), Replaced("This device joined the party elsewhere"), Offline("The watch party server can't be reached. Try again"), Removed("The host kicked you out of this party"); val words get() = tr(said) }
 
 /** The connection to one room: keeps the room as it was last told and the two clocks' difference, and comes back by itself. */
-class PartyClient(private val platform: Platform, private val scope: CoroutineScope, val code: String, val name: String, val avatar: Int, val hostKey: String? = null, secret: String? = null, private val server: String = PARTY_SERVER, var look: PartyLook = PartyLook()) {
+class PartyClient(private val platform: Platform, private val scope: CoroutineScope, val code: String, val name: String, val avatar: Int, val hostKey: String? = null, secret: String? = null, private val server: String = PARTY_SERVER, var look: PartyLook = PartyLook(), /** A room that listens together, whose words another reads ([Together]). */ private val listens: Listens? = null) {
+    class Listens(val sounds: () -> Boolean, val heard: (JsonObject) -> Unit, val error: (String) -> Unit)
     /** Proves that this is the same device after a dropped line; the others only see a hash of it. */
     val secret = secret ?: newSecret()
     var room by mutableStateOf<PartyRoom?>(null); private set
@@ -35,7 +36,7 @@ class PartyClient(private val platform: Platform, private val scope: CoroutineSc
         var mine: Socket? = null
         val s = platform.socket(server.replaceFirst("http", "ws") + "/v1/rooms/$code/ws", { t -> scope.launch { if (socket === mine) took(t) } }, { c -> scope.launch { if (socket === mine && mine != null) dropped(c) } })
         mine = s; socket = s
-        s.send(buildJsonObject { put("t", "hello"); put("secret", secret); put("name", name); put("avatar", avatar); put("look", look.json()); hostKey?.let { put("hostKey", it) } }.toString())
+        s.send(buildJsonObject { put("t", "hello"); put("secret", secret); put("name", name); put("avatar", avatar); put("look", look.json()); hostKey?.let { put("hostKey", it) }; listens?.let { put("music", true); put("sounds", it.sounds()) } }.toString())
         scope.launch { repeat(4) { ping(); delay(250) } }
         beat?.cancel()
         // Answered without waking the room; the clock now and then.
@@ -47,7 +48,7 @@ class PartyClient(private val platform: Platform, private val scope: CoroutineSc
         val o = runCatching { Json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: return
         fun long(k: String) = (o[k] as? JsonPrimitive)?.longOrNull
         when ((o["t"] as? JsonPrimitive)?.contentOrNull) {
-            "room" -> { val r = PartyRoom.of(o) ?: return; attempts = 0; lostAt = null; val was = line; line = PartyLine.Connected; room = r; if (was != PartyLine.Connected) onLine(); onRoom() }
+            "room" -> if (listens != null) { attempts = 0; lostAt = null; val was = line; line = PartyLine.Connected; listens.heard(o); if (was != PartyLine.Connected) onLine() } else { val r = PartyRoom.of(o) ?: return; attempts = 0; lostAt = null; val was = line; line = PartyLine.Connected; room = r; if (was != PartyLine.Connected) onLine(); onRoom() }
             "pong" -> {
                 val sent = long("c") ?: return; val at = long("s") ?: return
                 val trip = platform.now() - sent
@@ -57,7 +58,7 @@ class PartyClient(private val platform: Platform, private val scope: CoroutineSc
             "chat" -> { val c = PartyChat.of(o) ?: return; if (log.any { it.n == c.n }) return; kept(listOf(c)); chats.tryEmit(c) }
             "chats" -> kept((o["list"] as? JsonArray).orEmpty().mapNotNull { PartyChat.of(it) })
             // Put out by the host, now or on coming back: not tried again.
-            "error" -> if ((o["code"] as? JsonPrimitive)?.contentOrNull == "removed") end(PartyProblem.Removed)
+            "error" -> if ((o["code"] as? JsonPrimitive)?.contentOrNull == "removed") end(PartyProblem.Removed) else (o["code"] as? JsonPrimitive)?.contentOrNull?.let { listens?.error?.invoke(it) }
             "react" -> { val from = (o["from"] as? JsonPrimitive)?.contentOrNull; val e = (o["e"] as? JsonPrimitive)?.contentOrNull; if (from != null && e in reactions) reacted.tryEmit(from to e!!) }
         }
     }
@@ -82,6 +83,7 @@ class PartyClient(private val platform: Platform, private val scope: CoroutineSc
     private fun end(why: PartyProblem) { problem = why; shut(); line = PartyLine.Ended; onLine() }
     private fun shut() { closed = true; again?.cancel(); beat?.cancel(); val s = socket; socket = null; s?.close() }
     private fun say(f: JsonObjectBuilder.() -> Unit) { socket?.send(buildJsonObject(f).toString()) }
+    fun say(t: String, f: JsonObjectBuilder.() -> Unit = {}) = say { put("t", t); f() }
     private fun sayM(t: String, f: JsonObjectBuilder.() -> Unit = {}) = say { put("t", t); put("m", room?.m ?: 0); f() }
 
     fun state(position: Double, playing: Boolean) = sayM("state") { put("pos", position); put("playing", playing) }
@@ -108,8 +110,8 @@ class PartyClient(private val platform: Platform, private val scope: CoroutineSc
     companion object {
         fun newSecret() = secureRandom().let { r -> (1..24).map { "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"[r.nextInt(55)] }.joinToString("") }
         /** A new room's code, and the key that makes this device its host. */
-        suspend fun create(platform: Platform, server: String = PARTY_SERVER): Pair<String, String>? = try {
-            val a = withTimeout(10_000) { platform.send("$server/v1/rooms", emptyMap(), "") }
+        suspend fun create(platform: Platform, server: String = PARTY_SERVER, music: Boolean = false): Pair<String, String>? = try {
+            val a = withTimeout(10_000) { platform.send("$server/v1/rooms", emptyMap(), if (music) "{\"kind\":\"music\"}" else "") }
             if (!a.ok) null else Json.parseToJsonElement(a.text).jsonObject.let { it["code"]!!.jsonPrimitive.content to it["hostKey"]!!.jsonPrimitive.content }
         } catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
         /** What is asked of the Assistant to announce [code] on Discord: who, and what plays (no source, nothing of the device). */
@@ -118,18 +120,26 @@ class PartyClient(private val platform: Platform, private val scope: CoroutineSc
             if (media != null) { put("title", media.title); if (!media.movie) media.label.removePrefix(media.title).removePrefix("  ·  ").ifEmpty { null }?.let { put("episode", it) }; media.poster?.let { put("poster", it) } }
         }.toString()
         /** The party [code] announced in the watch party channel of StreamLah's Discord: null when it was, else why not. */
-        suspend fun announce(platform: Platform, code: String, name: String, media: PartyMedia?, server: String = ASSISTANT): String? = try {
-            val a = withTimeout(15_000) { platform.send("$server/party", mapOf("content-type" to "application/json"), announcement(code, name, media)) }
+        suspend fun announce(platform: Platform, code: String, name: String, media: PartyMedia?, server: String = ASSISTANT) =
+            post(platform, announcement(code, name, media), server, tr("This party was announced a few minutes ago"), PartyProblem.Over.words)
+        /** A room for listening together, the same way: its code, who, and the song that plays by its name alone. */
+        fun songAnnouncement(code: String, name: String, song: Song?) = buildJsonObject { put("code", code); put("name", name); put("music", true); if (song != null) { put("title", song.title); song.artist?.let { put("artist", it) } } }.toString()
+        suspend fun announceMusic(platform: Platform, code: String, name: String, song: Song?, server: String = ASSISTANT) =
+            post(platform, songAnnouncement(code, name, song), server, tr("This room was announced a few minutes ago"), tr("The room is closed"))
+        private suspend fun post(platform: Platform, said: String, server: String, soon: String, over: String): String? = try {
+            val a = withTimeout(15_000) { platform.send("$server/party", mapOf("content-type" to "application/json"), said) }
             // Posted only when it says so: anything else at that address (an older Assistant, a page in between) is not.
             val o = runCatching { Json.parseToJsonElement(a.text).jsonObject }.getOrNull()
             if (a.ok && o?.get("ok")?.jsonPrimitive?.booleanOrNull == true) null else when (o?.get("error")?.jsonPrimitive?.contentOrNull) {
-                "soon" -> tr("This party was announced a few minutes ago")
+                "soon" -> soon
                 "many" -> tr("Too many announcements from here. Try again in an hour")
-                "gone", "code" -> PartyProblem.Over.words
+                "gone", "code" -> over
                 else -> tr("Discord can't be reached. Try again")
             }
         } catch (e: TimeoutCancellationException) { tr("Discord can't be reached. Try again") } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("Discord can't be reached. Try again") }
         /** Null where it can't be told. */
-        suspend fun exists(platform: Platform, code: String, server: String = PARTY_SERVER): Boolean? = try { when (withTimeout(10_000) { platform.send("$server/v1/rooms/$code", emptyMap(), null) }.code) { 200 -> true; 404 -> false; else -> null } } catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        suspend fun exists(platform: Platform, code: String, server: String = PARTY_SERVER): Boolean? = kind(platform, code, server)?.isNotEmpty()
+        /** What the room [code] is for, "watch" or "music"; empty where there is none, null where it can't be told. */
+        suspend fun kind(platform: Platform, code: String, server: String = PARTY_SERVER): String? = try { val a = withTimeout(10_000) { platform.send("$server/v1/rooms/$code?kinds=1", emptyMap(), null) }; when (a.code) { 200 -> runCatching { Json.parseToJsonElement(a.text).jsonObject["kind"]?.jsonPrimitive?.content }.getOrNull() ?: "watch"; 404 -> ""; else -> null } } catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
     }
 }

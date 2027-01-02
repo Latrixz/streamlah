@@ -29,6 +29,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -142,8 +143,11 @@ private class OwnMenu : TextContextMenuProvider {
 
 private val glass = RoundedCornerShape(16.dp)
 // Nearly solid: nothing blurs what is under it here, and the page's buttons showed through.
-private val GlassGround = Color(0xFF1E2027)
-private val GlassEdge = Color(0x2EFFFFFF)
+// In a light theme its own panel: the words on it are the theme's, dark there, and couldn't be read on the dark ground.
+private val GlassGround get() = if (Ink.light) Ink.panel.compositeOver(Ink.base) else Color(0xFF1E2027)
+private val GlassEdge get() = Ink.ivory.copy(alpha = if (Ink.light) .12f else .18f)
+// An Android popup draws no shadow past 8 dp: a deeper one was cut off in a square.
+private val GlassShadow = 8.dp
 
 /** At [place] in the window, kept whole inside it. */
 private class At(val place: (IntSize, IntSize) -> IntOffset) : PopupPositionProvider {
@@ -162,17 +166,17 @@ private fun WordsBar(asked: WordsAsked, anchor: () -> LayoutCoordinates) {
         IntOffset(x, if (over >= top) over else (br.y.toInt() + under).coerceAtMost(window.height - size.height - edge))
     } }
     Popup(at, onDismissRequest = { asked.session.close() }, properties = PopupProperties(focusable = false)) {
-        Row(Modifier.testTag("words-bar").shadow(18.dp, glass).background(GlassGround, glass).border(1.dp, GlassEdge, glass).padding(5.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+        Row(Modifier.testTag("words-bar").shadow(GlassShadow, glass).background(GlassGround, glass).border(1.dp, GlassEdge, glass).padding(5.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
             @Composable fun key(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tag: String, lit: Boolean = false, does: () -> Unit) =
                 // Pressed without taking the focus: the words stay chosen.
-                Column(Modifier.testTag(tag).clip(RoundedCornerShape(12.dp)).background(if (lit) Color(0x1AFFFFFF) else Color.Transparent).pointerInput(does) { detectTapGestures { does() } }
+                Column(Modifier.testTag(tag).clip(RoundedCornerShape(12.dp)).background(if (lit) Ink.ivory.copy(alpha = .1f) else Color.Transparent).pointerInput(does) { detectTapGestures { does() } }
                     .semantics { contentDescription = label }.padding(horizontal = 12.dp, vertical = 7.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
                     Icon(icon, 19.dp, Ink.ivory); Txt(label, type.small.copy(color = Ink.ivory, fontSize = 11.5.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1)
                 }
             if (asked.canCopy) key(tr("Copy"), Icons.copy, "words-copy", lit = true) { asked.copy(store); asked.letGo() }
             if (asked.canCopy && nav != null) key(tr("Search"), Icons.search, "words-search") { asked.search { nav.searchEverywhere(store, it) }; asked.letGo() }
             if (asked.canAll) {
-                Box(Modifier.padding(vertical = 6.dp).width(1.dp).height(30.dp).background(Color(0x24FFFFFF)))
+                Box(Modifier.padding(vertical = 6.dp).width(1.dp).height(30.dp).background(Ink.ivory.copy(alpha = .14f)))
                 key(tr("Select all"), Icons.selectAll, "words-all") { asked.all() }
             }
         }
@@ -224,7 +228,7 @@ private fun MenuOf(lines: List<MenuLine>, at: PopupPositionProvider, tag: String
     val focus = remember { FocusRequester() }
     Popup(at, onDismissRequest = { close() }, properties = PopupProperties(focusable = true)) {
         LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-        Column(Modifier.testTag(tag).width(IntrinsicSize.Max).widthIn(min = 220.dp).shadow(22.dp, RoundedCornerShape(14.dp)).background(GlassGround, RoundedCornerShape(14.dp)).border(1.dp, GlassEdge, RoundedCornerShape(14.dp)).padding(6.dp)
+        Column(Modifier.testTag(tag).width(IntrinsicSize.Max).widthIn(min = 220.dp).shadow(GlassShadow, RoundedCornerShape(14.dp)).background(GlassGround, RoundedCornerShape(14.dp)).border(1.dp, GlassEdge, RoundedCornerShape(14.dp)).padding(6.dp)
             .focusRequester(focus).focusable().onPreviewKeyEvent { k ->
                 if (k.type != KeyEventType.KeyDown) false
                 else when (k.key) {
@@ -236,7 +240,7 @@ private fun MenuOf(lines: List<MenuLine>, at: PopupPositionProvider, tag: String
                 }
             }) {
             lines.forEachIndexed { i, l ->
-                if (i > 0 && l.letter == "A") Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                if (i > 0 && l.letter == "A") Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth().height(1.dp).background(Ink.ivory.copy(alpha = .1f)))
                 val on = i == lit; val now by rememberUpdatedState(l)
                 Row(Modifier.fillMaxWidth().testTag("$tag-$i").clip(RoundedCornerShape(9.dp)).background(if (on) Ink.pandan.copy(alpha = .16f) else Color.Transparent)
                     .pointerInput(i) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Enter || e.type == androidx.compose.ui.input.pointer.PointerEventType.Move) lit = i } } }
@@ -245,7 +249,7 @@ private fun MenuOf(lines: List<MenuLine>, at: PopupPositionProvider, tag: String
                     Txt(l.name, type.label.copy(color = Ink.ivory, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), Modifier.weight(1f, fill = false), 1)
                     l.letter?.let { letter ->
                         Spacer(Modifier.weight(1f).widthIn(min = 18.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) { for (k in listOf(commandKey(), letter)) Box(Modifier.heightIn(min = 20.dp).widthIn(min = 20.dp).background(Color(0x14FFFFFF), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp), Alignment.Center) { Txt(k, type.small.copy(color = Ink.mute, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1) } }
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) { for (k in listOf(commandKey(), letter)) Box(Modifier.heightIn(min = 20.dp).widthIn(min = 20.dp).background(Ink.ivory.copy(alpha = .08f), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp), Alignment.Center) { Txt(k, type.small.copy(color = Ink.mute, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1) } }
                     }
                 }
             }

@@ -3,11 +3,12 @@
 // would download is given as the address it would download it from. No signed sessions, sign-ins, files or ffmpeg.
 (function () {
   const G = globalThis;
-  let kept = {}, session = null, found = null, list = null;
+  let kept = {}, session = null, found = null, list = null, half = false, brief = false, later = 0;
   const text = v => v === undefined || v === null ? '' : String(v);
   const plain = h => { const o = {}; Object.keys(h || {}).forEach(k => { if (h[k] !== undefined && h[k] !== null) o[k] = String(h[k]); }); return o; };
   const bodyOf = b => b === undefined || b === null ? null : typeof b === 'string' ? b : JSON.stringify(b);
   function ask(url, method, headers, body) {
+    if (brief && half) return { error: 'Asked for anew' };
     headers = plain(headers);
     if (body !== null && typeof body === 'string' && !Object.keys(headers).some(k => k.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
     const t = G.sendMessage('fetch_now', JSON.stringify({ url: text(url), method: text(method || 'GET').toUpperCase(), headers: headers, body: body }));
@@ -35,6 +36,9 @@
     return { ok: !!r.ok, status: r.status, statusText: r.statusText, url: r.url, headers: r.headers || {}, text: () => text(r.body), json: () => { try { return JSON.parse(r.body); } catch (e) { return undefined; } },
       arrayBuffer: () => (r.bodyBase64 ? G.__nuvio_bytes.toU8(Uint8Array.from(G.atob(r.bodyBase64), c => c.charCodeAt(0))) : G.__nuvio_bytes.utf8(text(r.body))).buffer };
   };
+  // Its clock, put on past what it remembers of a page where that is to be asked for anew.
+  const clockNow = Date.now.bind(Date);
+  Date.now = () => clockNow() + later;
   const tell = (k, v) => G.sendMessage('sky_pref', JSON.stringify({ key: k, value: v }));
   G.storage = {
     get: (k, d) => Object.prototype.hasOwnProperty.call(kept, k) ? kept[k] : (d === undefined ? null : d),
@@ -47,8 +51,15 @@
     // Its download: the address looked at (its first bytes), so that one that is refused lets it go on to its next.
     download: function (u, path, o) {
       const headers = plain(o && o.headers);
-      const r = ask(u, 'GET', Object.assign({}, headers, { Range: 'bytes=0-1' }), null);
+      const google = /^https?:\/\/[^/?#]+\.googlevideo\.com\//i.test(text(u)), r = ask(u, 'GET', Object.assign({}, headers, { Range: 'bytes=0-1' }), null);
+      if (google && r.status === 403) half = true;
       if (r.error || !r.ok) return { success: false, error: r.error || 'HTTP ' + r.status };
+      // YouTube gives the first part of some and refuses the rest: looked at further in too.
+      const size = google ? Number((/[?&]clen=(\d+)/.exec(text(u)) || [])[1] || 0) : 0;
+      if (size > 2) {
+        const at = Math.min(size - 2, 1500000), far = ask(u, 'GET', Object.assign({}, headers, { Range: 'bytes=' + at + '-' + (at + 1) }), null);
+        if (far.error || !far.ok) { half = true; return { success: false, error: far.error || 'HTTP ' + far.status }; }
+      }
       found = { url: text(u), headers: headers };
       return { success: true, path: text(path) };
     },
@@ -129,10 +140,12 @@
       const r = x.customSearch ? x.customSearch(q, { limit: 20 }) : x.searchTracks(q, 20);
       const listed = v => Array.isArray(v) ? v : (v && (v.results || v.tracks)) || [];
       let all = listed(r);
-      // Amazon's first page has no songs in it: asked for alone then.
-      if (all.length && !songs(all).length && x.customSearch) {
+      // Songs asked for alone, and put first: where the first page has none (Amazon), or where one that plays mixes them with
+      // videos that don't say how long they are (YouTube Music, whose first page often lacks the song itself).
+      const mixed = songs(all);
+      if (all.length && x.customSearch && (!mixed.length || !G.__mornye_catalogue && mixed.some(s => !s.ms))) {
         const only = ((G.__mornye_manifest.searchBehavior || {}).filters || []).map(f => text(f.id)).find(f => /^(track|song)s?$/.test(f));
-        if (only) try { all = all.concat(listed(x.customSearch(q, { limit: 20, filter: only }))); } catch (e) {}
+        if (only) try { all = listed(x.customSearch(q, { limit: 20, filter: only })).concat(all); } catch (e) {}
       }
       const c = cards(all);
       return { tracks: songs(all), albums: c.filter(i => i.kind === 'Album'), artists: c.filter(i => i.kind === 'Artist'), playlists: c.filter(i => i.kind === 'Playlist') };
@@ -150,7 +163,16 @@
       if (G.__mornye_catalogue) throw new Error('It has no sound of its own');
       const q = (G.__mornye_manifest.qualityOptions || [])[0];
       const track = { id: s.id, name: s.title, artists: s.artist || '', album_name: s.album || '', duration_ms: s.ms || 0, provider_id: G.__mornye_manifest.name };
-      const r = x.download(s.id, q ? q.id : '', '/song.flac', function () {}, { track: track });
+      const load = () => x.download(s.id, q ? q.id : '', '/song.flac', function () {}, { track: track });
+      // YouTube refuses all the addresses it gives some visitors, by chance, and the extension stays that one for two minutes, so
+      // asking again was refused too: asked anew at once as another visitor, twice (a second each), its slower ways (8 s) only then.
+      let r;
+      for (let n = 0; n < 3; n++) {
+        brief = n < 2; half = false; found = null;
+        try { r = load(); } finally { brief = false; }
+        if (!half || found && r && r.success !== false) break;
+        later += 130000;
+      }
       if (!found || !r || r.success === false) throw new Error(wrong(r));
       return found;
     },
@@ -163,7 +185,7 @@
   G.__mornye_call = function (name, args, given) {
     const done = o => { G.sendMessage('sky_result', JSON.stringify(o)); };
     try {
-      kept = given.kept || {}; session = given.session || null; found = null; list = null;
+      kept = given.kept || {}; session = given.session || null; found = null; list = null; half = false; brief = false;
       const x = G.extension; if (!x || !(G.__mornye_catalogue ? x.customSearch || x.searchTracks : typeof x.download === 'function')) throw new Error('Not an extension that plays');
       if (x.initialize) x.initialize(given.settings || {});
       const v = calls[name].apply(null, [x].concat(args || []));

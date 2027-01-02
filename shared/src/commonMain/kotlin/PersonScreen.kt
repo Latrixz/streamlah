@@ -28,6 +28,13 @@ fun filling(room: Dp, least: Dp, gap: Dp, few: Int = 1): Pair<Int, Dp> {
     val n = maxOf(few, ((room + gap) / (least + gap)).toInt(), 1)
     return n to (room - gap * (n - 1)) / n
 }
+/** Posters across [room], or pictures as wide as those are tall ([across], a little under [wideCard]'s by [near]): one more in the line where they would come out wider than [card] may be. */
+fun filling(room: Dp, card: GridCard, across: Boolean, few: Int, near: Float = .9f): Pair<Int, Dp> {
+    val gap = 14.dp; val k = if (across) wideCard(1.dp).value * near else 1f
+    val got = filling(room, card.least * k, gap, few)
+    // Half a point over is only rounding.
+    return if (got.second <= card.most * k + .5f.dp) got else (got.first + 1).let { n -> n to (room - gap * (n - 1)) / n }
+}
 
 /**
  * One of a title's cast, in the light of what they are best known for (its picture across a phone's top): their picture beside their name, born when (and their age) and where, their pages on IMDb and TMDB;

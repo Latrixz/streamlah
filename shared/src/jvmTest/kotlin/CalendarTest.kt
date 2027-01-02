@@ -29,8 +29,23 @@ class CalendarTest {
         override val heights = emptyList<Int>(); override val chosenHeight = 0; override val speed = 1f
         override fun selectSubtitle(id: String?) {}; override fun selectAudio(id: String) {}; override fun selectHeight(height: Int) {}; override fun changeSpeed(to: Float) {}; override fun delaySubtitles(ms: Long) {}; override fun look(prefs: Prefs) {}
     }
+    private companion object { val NAMES = listOf("Night Ferry", "Lantern Street", "Harbour Nine", "Iron Petal", "Cloud Kitchen", "The Quiet Orchard") }
+    private class Shown(first: String) : TubePlayer {
+        val went = mutableListOf(first); var state = 1; var closed = false; var muted = false; var bad = false
+        override var gone by mutableStateOf(false); override var onLink: ((String?) -> Unit)? = null
+        @Composable override fun Page(modifier: Modifier) { Box(modifier.background(Color(0xFFB0433A))) }
+        override fun go(url: String) {}
+        override suspend fun ask(script: String): String? { Regex("loadVideoById\\('([\\w-]+)'\\)").find(script)?.let { went += it.groupValues[1]; state = -1; bad = false }
+            if ("p.playVideo()" in script) state = 1; if ("p.pauseVideo()" in script) state = 2; if ("p.mute()" in script) muted = true; if ("p.unMute()" in script) muted = false
+            return if ("getPlayerState()" in script) "${went.last()}|$state|${if (bad) 1 else 0}|0" else null }
+        override fun close() { closed = true }
+    }
     private val names = listOf("Night Ferry", "Lantern Street", "Harbour Nine", "Iron Petal", "Cloud Kitchen", "The Quiet Orchard", "Tomorrow Again", "Salt and Sky")
     private class P(val real: Platform, override val isTv: Boolean, val phone: Boolean, val quiet: Quiet, val clock: Long) : Platform by real {
+        /** YouTube's player, as its page answers; those it won't show in an app. */
+        var tube: Shown? = null; val shut = setOf("closed00003")
+        override val playsTube get() = !isTv
+        override suspend fun tubePlayer(url: String, headers: Map<String, String>): TubePlayer = Shown(url.substringAfter("/embed/").substringBefore('?')).also { tube = it }
         val files = HashMap<String, String>(); val asked: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
         override val hasWindow get() = !phone && !isTv
         override val hasTouch get() = phone
@@ -51,6 +66,8 @@ class CalendarTest {
                 else -> throw java.io.IOException("offline")
             } }
         override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
+            if ("/oembed?" in url) return Answer(if (shut.any { it in url }) 401 else 200, ByteArray(0))
+            if ("anilist" in url) { asked += body.orEmpty(); return Answer(200, """{"data":{"Page":{"pageInfo":{"hasNextPage":false},"media":[${NAMES.indices.joinToString(",") { i -> """{"id":${i + 1},"type":"ANIME","format":"TV","title":{"english":"${NAMES[i]}"},"coverImage":{"large":"/p$i.jpg"},"startDate":{"year":2027,"month":1,"day":${15 + i}},"genres":["Drama"],"duration":24,"description":"A lighthouse keeper's daughter crosses the strait to find the brother who stopped writing.","trailer":${if (i == 3) "null" else """{"id":"${if (i == 2) "closed00003" else "anime00000$i"}","site":"youtube"}"""}}""" }}]}}}""".encodeToByteArray()) }
             if ("imdb" !in url || body == null) throw java.io.IOException("offline")
             // The third has no trailer.
             Regex("tt000000(\\d)").find(body)?.let { m -> val n = m.groupValues[1]; if ("latestTrailer" in body) return Answer(200, (if (n == "3") """{"data":{"title":{"latestTrailer":null}}}""" else """{"data":{"title":{"latestTrailer":{"id":"vi$n"}}}}""").encodeToByteArray()) }
@@ -226,9 +243,28 @@ class CalendarTest {
     @Test fun feedLists() { lateinit var s0: Screen.Trailers
         show("trailers-lists", page = { s, n -> s0 = remember { Screen.Trailers(TrailerFeed(s, TrailerList.Soon, null)) }; TrailersScreen(s0, n) }) { _, nav, p ->
             wait { p.quiet.given.isNotEmpty() }; onNodeWithText(tr("Coming soon")).performClick(); wait { nav.sheet != null }
-            assertEquals(TrailerList.entries.map { it.label }, nav.sheet!!.actions.map { it.first })
+            assertEquals(TrailerList.Soon.beside.map { it.label }, nav.sheet!!.actions.map { it.first })
             val sheet = nav.sheet!!; runOnIdle { sheet.actions[1].second() }; assertEquals(TrailerList.Cinemas, s0.feed.list); wait { p.quiet.given.size >= 2 }; assertTrue(p.asked.any { "now_playing" in it })
         } }
+    /** Anime's, which YouTube's own player plays: one of them for all, told the next; those it won't show in an app, and those without one, passed over. */
+    @Test fun animeFeed() { for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "phone" to "ar", "lying" to "en", "lying" to "ta", "wide" to "en", "wide" to "zh")) {
+        lateinit var s0: Screen.Trailers
+        show("trailers-anime", lang, where, page = { s, n -> s0 = remember { Screen.Trailers(TrailerFeed(s, TrailerList.AnimeSoon, null)) }; if (n.stack.isEmpty()) TrailersScreen(s0, n) }) { _, nav, p ->
+            fun sit(n: Int = 8) = repeat(n) { Thread.sleep(40); waitForIdle() }
+            wait { p.tube?.went == listOf("anime000000") }; wait { there(names[0]) }; assertTrue(there(tr("Played by YouTube"))); assertTrue(p.quiet.given.isEmpty())
+            // Once it has the video: on its page's place, till then aside.
+            wait { onNodeWithTag("tube").fetchSemanticsNode().boundsInRoot.width > 300 }; val at = onNodeWithTag("tube").fetchSemanticsNode().boundsInRoot; val whole = onRoot().fetchSemanticsNode().boundsInRoot
+            assertTrue(at.left >= 0 && at.right <= whole.right && at.width > 300, "$at of $whole")
+            // Nothing of the app's lies on it.
+            for (x in listOf(tr("Details"), names[0], tr("Played by YouTube"))) for (n in onAllNodesWithText(x).fetchSemanticsNodes()) assertFalse(n.boundsInRoot.let { it.width > 0 && it.height > 0 && it.overlaps(at) }, "$x lies on it")
+            onAllNodesWithContentDescription(tr("Mute")).onFirst().performClick(); wait { p.tube!!.muted }
+            val one = p.tube!!; one.state = 0; wait { one.went.last() == "anime000001" }; wait { one.state == 1 }; sit(12)
+            // A finger on it.
+            if (where == "wide") onRoot().performKeyInput { pressKey(Key.DirectionDown) } else onRoot().performTouchInput { swipe(androidx.compose.ui.geometry.Offset(at.center.x, at.bottom - 4), androidx.compose.ui.geometry.Offset(at.center.x, at.bottom - 4 - whole.height * .16f), 700) }; wait { one.went.last() == "anime000004" }; sit(12)
+            one.bad = true; wait { one.went.last() == "anime000005" }; sit(12); assertSame(one, p.tube)
+            runOnIdle { nav.push(Screen.Browse) }; wait { one.closed }; runOnIdle { nav.pop() }; wait { p.tube !== one && p.tube!!.went == listOf("anime000005") }; sit(12)
+        }
+    } }
     /** Explore's row: opened at the one pressed. */
     @Test fun trailersRow() { for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "tv" to "en")) show("trailers-row", lang, where, page = { s, n -> LaunchedEffect(Unit) { s.explore.findTrailers() }; if (s.explore.trailers.isNotEmpty()) Box(Modifier.padding(top = 60.dp)) { TrailersRow(s.explore.trailers, 20.dp, n) {} } }) { s, nav, _ ->
         wait { there(tr("Trailers")) }; assertTrue(there(tr("In cinemas {1}", dayText(epochDay(2027, 1, 15)))))

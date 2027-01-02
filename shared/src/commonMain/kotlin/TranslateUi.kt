@@ -19,7 +19,7 @@ fun chooseTranslator(store: Store, nav: Nav) {
         if (local != null) store.models.use(local) else nav.openSetting(Part.Models)
     })
     val chosen = when { store.prefs.translator == "ai" && ready -> 1 + device.size; store.prefs.translator == DEVICE && local != null -> 1; else -> 0 }
-    nav.sheet = Sheet(tr("Translate with"), tr("Manga pages, novels and subtitles are translated by the one in use"),
+    nav.sheet = Sheet(tr("Translate with"), tr("Manga pages, novels, subtitles and lyrics are translated by the one in use"),
         listOf(tr("Google Translate") to { store.setPrefs { it.copy(translator = "") } }) + device + listOf(
             (if (ready) tr("Your own AI ({1})", k.aiModel) else tr("Your own AI")) to {
                 if (ready) store.setPrefs { it.copy(translator = "ai") } else { nav.openSetting(Part.Services); store.notice = tr("Add your own AI under Translation") }

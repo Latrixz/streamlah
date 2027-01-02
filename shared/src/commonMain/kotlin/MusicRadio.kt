@@ -1,6 +1,7 @@
 package com.streamlah
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -10,7 +11,7 @@ import kotlinx.serialization.json.*
 
 /**
  * Deezer's open catalogue: songs like an artist's, their most played, and the albums they are on. It gives no sound here: its songs play
- * from the sources that have them ([SongFinder]), as every catalogue's. Asked only for a radio ([MusicRadio]) and what is opened from one;
+ * from the sources that have them ([SongFinder]), as every catalogue's. Asked only for a radio ([MusicRadio]) where YouTube Music says nothing, and what is opened from one;
  * not among Music's sources.
  */
 class DeezerSongs(private val platform: Platform, private val finder: SongFinder) : MusicSource {
@@ -28,11 +29,22 @@ class DeezerSongs(private val platform: Platform, private val finder: SongFinder
             on?.musicText("cover_xl") ?: on?.musicText("cover_big"), (o.musicText("duration")?.toLongOrNull() ?: 0) * 1000, keepable = true)
     }
 
-    /** The artist so named, not one named nearly so. */
-    suspend fun artist(name: String): String? = SongSort.plain(name).let { n -> if (n.isEmpty()) null else list("search/artist?limit=10&q=" + encodePart(name)).firstOrNull { SongSort.plain(it.musicText("name").orEmpty()) == n }?.musicText("id") }
+    /** The artist of [s], by the song itself: several go by one name (五月天 is Mayday, and so are others). Where it isn't known, the one so named, if only one is. */
+    suspend fun artist(s: Song, name: String): String? {
+        SongMatch.best(s, list("search?limit=15&q=" + encodePart(name + " " + SongMatch.sought(s.title))).mapNotNull { song(it) }).firstOrNull()?.artistId?.let { return it }
+        val n = SongSort.plain(name).ifEmpty { return null }
+        return list("search/artist?limit=10&q=" + encodePart(name)).filter { SongSort.plain(it.musicText("name").orEmpty()) == n }.singleOrNull()?.musicText("id")
+    }
+    /** The artist of [s] called [name], by the song alone: null where it isn't there, or is another's. */
+    suspend fun artistOf(s: Song, name: String): String? {
+        val n = SongSort.plain(name)
+        return SongMatch.best(s, list("search?limit=15&q=" + encodePart(name + " " + SongMatch.sought(s.title))).mapNotNull { song(it) }).firstOrNull { SongSort.plain(it.artist.orEmpty()) == n }?.artistId
+    }
+    /** Who else is listened to by those who listen to them. */
+    suspend fun alike(artist: String): List<MusicItem> = list("artist/${encodePart(artist)}/related?limit=20").mapNotNull { o -> MusicItem(MusicKind.Artist, o.musicText("id") ?: return@mapNotNull null, o.musicText("name") ?: return@mapNotNull null, ID, art = o.musicText("picture_big")) }
     /** Songs by them and by others like them, mixed: other ones at each asking. */
     suspend fun like(artist: String): List<Song> = list("artist/${encodePart(artist)}/radio?limit=40").mapNotNull { song(it) }
-    suspend fun top(artist: String): List<Song> = list("artist/${encodePart(artist)}/top?limit=50").mapNotNull { song(it) }
+    suspend fun top(artist: String): List<Song> = list("artist/${encodePart(artist)}/top?limit=100").mapNotNull { song(it) }
 
     override suspend fun home() = emptyList<MusicShelf>()
     override suspend fun search(query: String) = MusicFound()
@@ -53,23 +65,43 @@ class DeezerSongs(private val platform: Platform, private val finder: SongFinder
 }
 
 /**
- * A radio from a song: it goes on, and songs like it follow, more of them put after as they run low. Which they are, Deezer says, by the
- * artist's name alone; where it knows none, the same artist's, then the person's own of the same genre. One that no source here has is
+ * A radio from a song: it goes on, and songs like it follow, those by the same artist first, more of them put after as they run low. Which
+ * they are, YouTube Music says, by the song ([YouTubeRadio]); where it knows none, Deezer, by its artist; else the same artist's, then the person's own of the same genre. One that no source here has is
  * passed over as its turn comes near ([MusicPlayer]): looking for all of them at once would be many searches for nothing.
+ * One begins by itself where what was chosen ends ([goOn]), unless the person doesn't want it ([MusicFlow.similar]).
  */
-class MusicRadio(private val store: Store, private val deezer: DeezerSongs) {
+class MusicRadio(private val store: Store, private val tube: YouTubeRadio, private val deezer: DeezerSongs) {
     private var job: Job? = null
+    /** The song [job] looks for others like. */
+    private var of: String? = null
     private val player get() = store.music.player
+    private val wanted get() = store.music.tones.flow.similar
+    /** Songs to follow the one playing are being looked for. */
+    val looking get() = job?.isActive == true && (player.queue.radio != null || of == player.now?.key)
 
     fun start(s: Song) {
-        job?.cancel()
-        if (player.now?.key != s.key) player.play(listOf(s))
-        job = store.scope.launch {
+        // Looked for from before it plays: as its last song it would look for them itself ([goOn]).
+        val play = player.now?.key != s.key
+        job?.cancel(); of = s.key
+        job = store.scope.launch(start = CoroutineStart.LAZY) {
             val got = like(s).filter(unlike(listOf(s)))
             // Gone on to something else meanwhile: that is left alone.
             if (player.now?.key != s.key) return@launch
-            if (got.isEmpty()) { store.notice = tr("No songs like this one were found"); return@launch }
+            if (got.isEmpty()) { store.notice = tr("No songs like this one were found"); player.goesOn(s, got); return@launch }
             player.radio(s, got); store.notice = tr("Radio from {1}", s.title)
+        }.also { it.start() }
+        if (play) player.play(listOf(s))
+    }
+
+    /** The last song plays: those like it follow, unsaid. Not a station, a book, or a sound another app gave to play. */
+    fun goOn() {
+        val s = player.now ?: return
+        if (!wanted || s.live || s.source == Books.SOURCE || store.ownSongs.passing(s) || job?.isActive == true && of == s.key) return
+        job?.cancel(); of = s.key
+        job = store.scope.launch {
+            val all = player.queue.songs.toList(); val got = like(s)
+            val new = withContext(Dispatchers.Default) { got.filter(unlike(all)) }
+            player.goesOn(s, if (wanted) new else emptyList())
         }
     }
 
@@ -77,14 +109,16 @@ class MusicRadio(private val store: Store, private val deezer: DeezerSongs) {
     fun more() {
         if (job?.isActive == true) return
         val seed = player.queue.radio ?: return
+        if (player.queue.likes.isNotEmpty() && !wanted) return
         job = store.scope.launch {
             val all = player.queue.songs.toList(); val new = unlike(all)
             val near = all.takeLast(12).filter { it.artist != null }.distinctBy { SongSort.plain(it.artist!!) }.shuffled().take(3)
             for (from in near + seed) {
-                val got = like(from).filter(new); if (got.size < 3) continue
-                if (player.queue.radio == seed) player.add(got)
+                val got = like(from, own = false).filter(new); if (got.size < 3) continue
+                if (player.queue.radio == seed) player.more(got)
                 return@launch
             }
+            player.more(emptyList())
         }
     }
 
@@ -97,19 +131,21 @@ class MusicRadio(private val store: Store, private val deezer: DeezerSongs) {
 
     private suspend fun <T> tried(f: suspend () -> List<T>): List<T> = withTimeoutOrNull(10_000) { try { f() } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }.orEmpty()
 
-    internal suspend fun like(s: Song): List<Song> {
+    /** With [own], its artist's come first: a radio begins with them, and doesn't go back to one artist after another as it goes on. */
+    internal suspend fun like(s: Song, own: Boolean = true): List<Song> {
         val by = store.music.artistOf(s)
-        val at = if (s.source == DeezerSongs.ID) s.artistId else by?.let { n -> tried { listOfNotNull(deezer.artist(n)) }.firstOrNull() }
-        if (at != null) tried { deezer.like(at) }.takeIf { it.isNotEmpty() }?.let { return it }
+        tried { tube.like(s, by, own) }.takeIf { it.isNotEmpty() }?.let { return it }
+        val at = if (s.source == DeezerSongs.ID) s.artistId else by?.let { n -> tried { listOfNotNull(deezer.artist(s, n)) }.firstOrNull() }
+        if (at != null) tried { deezer.like(at) }.takeIf { it.isNotEmpty() }?.let { l -> return if (own) l.sortedBy { it.artistId != at } else l }
         if (by != null) {
             if (at != null) tried { deezer.top(at) }.takeIf { it.size > 1 }?.let { return it.shuffled() }
             store.music.artistAt(s)?.let { i -> tried { store.music.sources.of(i.source)?.page(i)?.tracks.orEmpty() } }?.takeIf { it.size > 1 }?.let { return it.shuffled() }
         }
-        val own = store.music.yours.ready().songs
+        val kept = store.music.yours.ready().songs
         return withContext(Dispatchers.Default) {
             val n = by?.let(SongSort::plain)
-            own.filter { x -> x.key != s.key && n != null && x.artist?.let { SongSort.plain(YourSongs.lead(it)) } == n }.shuffled() +
-                own.filter { x -> x.key != s.key && s.genre != null && x.genre.equals(s.genre, true) && (n == null || x.artist?.let { SongSort.plain(YourSongs.lead(it)) } != n) }.shuffled()
+            kept.filter { x -> x.key != s.key && n != null && x.artist?.let { SongSort.plain(YourSongs.lead(it)) } == n }.shuffled() +
+                kept.filter { x -> x.key != s.key && s.genre != null && x.genre.equals(s.genre, true) && (n == null || x.artist?.let { SongSort.plain(YourSongs.lead(it)) } != n) }.shuffled()
         }.take(40)
     }
 }

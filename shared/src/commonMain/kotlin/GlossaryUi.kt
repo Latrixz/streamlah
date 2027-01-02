@@ -24,6 +24,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -152,33 +154,40 @@ private fun Sentence(text: String, modifier: Modifier, pick: (String) -> Unit) {
 /** A word asked about, or words to be [translated]: [at] in the window; [begins]: at a sentence's start. */
 class WordAsk(val at: Rect, val words: String, val begins: Boolean = false, val translated: Boolean = false)
 
+/** What words of a page in [lang] are translated into: the language novels are read in, else the app's, else English: the first the page isn't in already. */
+internal fun wordsInto(p: Prefs, lang: String?) = listOf(translateTarget(p), Lang.code, "en").firstOrNull { it != lang }
+
 /**
- * The card at words chosen in a novel: what one means, or they translated into [into] (null: there is no other language to). [lang]: the
+ * The card at words chosen in a novel: what one means, or they translated, into the language on its foot, where another is chosen. [lang]: the
  * page's own. [own]: the person's word for it in the novel's glossary, shown first; [change] opens it, [add] puts a new one there.
  */
 @Composable
-internal fun WordCard(chosen: ChosenWords, origin: Offset, lang: String?, into: String?, own: Term?, change: () -> Unit, add: (() -> Unit)?) {
+internal fun WordCard(chosen: ChosenWords, origin: Offset, nav: Nav, lang: String?, own: Term?, change: () -> Unit, add: (() -> Unit)?) {
     val ask = chosen.card ?: return
     val store = LocalStore.current; val type = LocalType.current; val p = store.platform
     p.BackHandler(true) { chosen.letGo() }
+    // The page's language as the words were chosen: a chapter read translated turns into the language chosen here, and these words don't.
+    val spoken = remember(ask) { lang }
+    val to = translateTarget(store.prefs); val into = wordsInto(store.prefs, spoken)
     var looks by remember(ask) { mutableStateOf(own == null || ask.translated) }
     var translates by remember(ask) { mutableStateOf(ask.translated) }
     var again by remember(ask) { mutableIntStateOf(0) }
     var found by remember(ask) { mutableStateOf<WordMeaning?>(null) }
-    var said by remember(ask) { mutableStateOf<WordMeaning?>(null) }
-    var none by remember(ask) { mutableStateOf(false) }; var failed by remember(ask) { mutableStateOf(false) }
-    var english by remember(ask) { mutableStateOf(false) }
-    var words by remember(ask) { mutableStateOf<String?>(null) }
+    var said by remember(ask, to) { mutableStateOf<WordMeaning?>(null) }
+    var none by remember(ask) { mutableStateOf(false) }; var failed by remember(ask, to, into) { mutableStateOf(false) }
+    // The meaning is there, in English still: the language chosen couldn't be had.
+    var unsaid by remember(ask, to) { mutableStateOf(false) }
+    var english by remember(ask, to) { mutableStateOf(false) }
+    var words by remember(ask, into) { mutableStateOf<String?>(null) }
     val keeps = store.space == null
-    LaunchedEffect(ask, looks, translates, again) {
+    LaunchedEffect(ask, looks, translates, again, to, into) {
         if (!looks) return@LaunchedEffect
-        failed = false
+        failed = false; unsaid = false
         try {
-            if (translates) { if (words == null && into != null) { val flat = ask.words.split('\n').filter { it.isNotBlank() }.map { it.take(1500) }.take(12)
-                words = translateAll(p, flat, into, fromAsWritten(lang, flat))?.joinToString("\n\n"); failed = words == null }; return@LaunchedEffect }
-            val m = found ?: Dictionary.find(p, ask.words, lang, ask.begins, keeps).also { found = it }
-            val to = translateTarget(store.prefs)
-            if (said == null && to != "en") said = runCatching { Dictionary.into(p, m, to, keeps) }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (translates) { if (into == null) words = ask.words else if (words == null) { val flat = ask.words.split('\n').filter { it.isNotBlank() }.map { it.take(1500) }.take(12)
+                words = translateAll(p, flat, into, fromAsWritten(spoken, flat))?.joinToString("\n\n"); failed = words == null }; return@LaunchedEffect }
+            val m = found ?: Dictionary.find(p, ask.words, spoken, ask.begins, keeps).also { found = it }
+            if (said == null && to != "en") { said = runCatching { Dictionary.into(p, m, to, keeps) }.onFailure { if (it is CancellationException) throw it }.getOrNull(); unsaid = said == null }
         } catch (e: CancellationException) { throw e } catch (_: NoSuchWord) { none = true } catch (_: Throwable) { failed = true }
     }
     @Composable fun key(label: String, tag: String, main: Boolean = false, run: () -> Unit) = Box(Modifier.testTag(tag).pressable(17.dp) { run() }.background(if (main) Ink.pandan else Ink.line, RoundedCornerShape(17.dp)).padding(horizontal = 14.dp, vertical = 8.dp)) { Txt(label, type.label.copy(color = if (main) Ink.on else Ink.ivory), maxLines = 1) }
@@ -193,7 +202,7 @@ internal fun WordCard(chosen: ChosenWords, origin: Offset, lang: String?, into: 
             val y = if (b.height <= under || under >= over) r.bottom.toInt() + gap else r.top.toInt() - gap - b.height
             b.place(x, y.coerceIn(0, (c.maxHeight - b.height - edge).coerceAtLeast(0)))
         }
-    }.testTag("word-card").widthIn(min = 260.dp).pointerInput(Unit) { detectTapGestures { } }.background(Ink.raised, RoundedCornerShape(20.dp)).padding(16.dp), Arrangement.spacedBy(10.dp)) {
+    }.testTag("word-card").widthIn(min = 260.dp).pointerInput(Unit) { detectTapGestures { } }.solidFloating(RoundedCornerShape(20.dp)).padding(16.dp), Arrangement.spacedBy(10.dp)) {
         val m = found; val shown = if (english) m else said ?: m
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -213,21 +222,29 @@ internal fun WordCard(chosen: ChosenWords, origin: Offset, lang: String?, into: 
                 translates -> words?.let { Txt(it, type.body.copy(color = Ink.ivory, textDirection = TextDirection.Content), Modifier.fillMaxWidth(), 200) } ?: Busy(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp))
                 none -> Txt(tr("Not in the dictionary. A name, or a word of this novel's own?"), type.body, maxLines = 4)
                 shown == null -> Busy(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp))
-                else -> shown.kinds.forEach { k -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (k.name.isNotEmpty()) Txt(k.name, type.small.copy(fontStyle = FontStyle.Italic, fontWeight = FontWeight.SemiBold))
-                    k.says.forEachIndexed { i, s -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { if (k.says.size > 1) Txt("${i + 1}", type.small, Modifier.padding(top = 2.dp)); Txt(s, type.body.copy(color = Ink.ivory, textDirection = TextDirection.Content), Modifier.weight(1f), 10) } }
-                } }
+                else -> {
+                    // English under another language's name is never left unexplained: it is being translated, or couldn't be.
+                    if (said == null && to != "en") Txt(if (unsaid) tr("Couldn't be translated just now") else tr("Translating…"), type.small.copy(color = Ink.pandan), Modifier.testTag("card-saying"), 2)
+                    shown.kinds.forEach { k -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (k.name.isNotEmpty()) Txt(k.name, type.small.copy(fontStyle = FontStyle.Italic, fontWeight = FontWeight.SemiBold))
+                        k.says.forEachIndexed { i, s -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { if (k.says.size > 1) Txt("${i + 1}", type.small, Modifier.padding(top = 2.dp)); Txt(s, type.body.copy(color = Ink.ivory, textDirection = TextDirection.Content), Modifier.weight(1f), 10) } }
+                    } }
+                }
             }
         }
-        // Whose words these are, and where all of them are read; what it was translated from.
-        if (looks && !translates && m != null) FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp)) {
-            Box(Modifier.pressable(8.dp) { p.openPage(m.page) }.padding(vertical = 3.dp)) { Txt(listOf("Wiktionary", m.tongue).filter { it.isNotEmpty() }.joinToString(" · "), type.small.copy(color = Ink.pandan)) }
-            if (said != null) Box(Modifier.testTag("card-english").pressable(8.dp) { english = !english }.padding(vertical = 3.dp)) { Txt(if (english) tr("Show translated") else tr("Show in English"), type.small.copy(color = Ink.pandan)) }
+        // Whose words these are, and where all of them are read; what it was translated from; the language it is in, pressed for another.
+        if (looks && (translates || m != null)) FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp)) {
+            if (!translates && m != null) Box(Modifier.pressable(8.dp) { p.openPage(m.page) }.padding(vertical = 3.dp)) { Txt(listOf("Wiktionary", m.tongue).filter { it.isNotEmpty() }.joinToString(" · "), type.small.copy(color = Ink.pandan)) }
+            if (!translates && said != null && said != m) Box(Modifier.testTag("card-english").pressable(8.dp) { english = !english }.padding(vertical = 3.dp)) { Txt(if (english) tr("Show translated") else tr("Show in English"), type.small.copy(color = Ink.pandan)) }
+            val name = translateLanguages[if (translates) into ?: to else to].orEmpty(); val does = tr("Translate into")
+            Row(Modifier.testTag("card-language").semantics { contentDescription = "$does: $name" }.pressable(8.dp) { chooseTarget(store, nav) }.padding(vertical = 3.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                Txt(name, type.small.copy(color = Ink.pandan), maxLines = 1); Icon(Icons.down, 12.dp, Ink.pandan)
+            }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!looks) { key(tr("Change"), "card-change", true, change); key(tr("Look it up"), "card-look") { looks = true } }
             else {
-                if (failed) key(tr("Try again"), "card-again", true) { again++ }
+                if (failed || unsaid && !translates) key(tr("Try again"), "card-again", true) { again++ }
                 if (translates && words != null) key(tr("Copy"), "card-copy") { if (p.copy(words!!)) store.notice = tr("Copied") }
                 if (!translates && into != null) key(tr("Translate"), "card-translate") { translates = true }
                 if (own != null) key(tr("Change"), "card-change", run = change) else if (add != null) key(tr("Add to glossary"), "card-add", none, add)

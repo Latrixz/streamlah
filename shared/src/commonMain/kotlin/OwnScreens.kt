@@ -358,7 +358,7 @@ private fun OwnCard(own: OwnScreens, p: Press) {
     val (glyph, text) = glyphOf(p.text)
     val note = p.note?.let { n -> glyphOf(n).let { (g, w) -> if (g != null && g == glyph) w else n } }?.takeUnless { echoes(it, text) }
     Row(Modifier.fillMaxWidth().pressable(14.dp) { if (p.enabled) own.act(p.id, "click") }.background(Ink.raised, RoundedCornerShape(14.dp)).padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        if (glyph != null) Box(Modifier.size(38.dp).background(Ink.base, RoundedCornerShape(10.dp)), Alignment.Center) { Txt(glyph, type.row) }
+        if (glyph != null) Box(Modifier.size(38.dp).background(Ink.well, RoundedCornerShape(10.dp)), Alignment.Center) { Txt(glyph, type.row) }
         Column(Modifier.weight(1f)) { Txt(text, type.label, maxLines = 2); if (note != null) Txt(note, type.small, Modifier.padding(top = 2.dp), if (LocalWide.current) 1 else 3) }
         if (p.value != null) Txt(p.value, type.small.copy(color = Ink.mute))
         Icon(Icons.forward, 18.dp, Ink.mute)
@@ -385,7 +385,7 @@ private fun OwnLine(own: OwnScreens, p: Line) {
     val t = p.turn
     Row(Modifier.fillMaxWidth().then(if (t != null) Modifier.pressable(14.dp) { if (t.enabled) own.act(t.id, "check", JsonPrimitive(!t.on)) } else Modifier).background(Ink.raised, RoundedCornerShape(14.dp)).padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) { Txt(p.text, type.label, maxLines = 2); if (p.note != null) Txt(p.note, type.small, Modifier.padding(top = 2.dp), 2) }
-        for (s in p.small) Box(Modifier.pressable(16.dp) { if (s.enabled) own.act(s.id, "click") }.background(Ink.base, RoundedCornerShape(16.dp)).height(34.dp).widthIn(min = 34.dp).padding(horizontal = if (s.icon != null) 0.dp else 10.dp), Alignment.Center) {
+        for (s in p.small) Box(Modifier.pressable(16.dp) { if (s.enabled) own.act(s.id, "click") }.background(Ink.well, RoundedCornerShape(16.dp)).height(34.dp).widthIn(min = 34.dp).padding(horizontal = if (s.icon != null) 0.dp else 10.dp), Alignment.Center) {
             if (s.icon != null) Icon(s.icon, 15.dp, Ink.mute, Modifier.graphicsLayer { rotationZ = if (s.flip) 180f else 0f }) else Txt(s.text, type.small.copy(color = Ink.ivory), maxLines = 1)
         }
         if (t != null) Txt(if (t.on) tr("On") else tr("Off"), type.small.copy(color = if (t.on) Ink.pandan else Ink.mute), Modifier.padding(start = 4.dp, end = 6.dp))

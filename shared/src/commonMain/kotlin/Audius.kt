@@ -93,7 +93,7 @@ class Audius(private val platform: Platform, private val base: String = "https:/
             val about = async { runCatching { ask("/users/${encodePart(item.id)}") as? JsonObject }.getOrNull() }
             val albums = async { runCatching { list("/users/${encodePart(item.id)}/albums?limit=30").mapNotNull(::playlist) }.getOrDefault(emptyList()) }
             val lists = async { runCatching { list("/users/${encodePart(item.id)}/playlists?limit=30").mapNotNull(::playlist) }.getOrDefault(emptyList()) }
-            val top = tracks(list("/users/${encodePart(item.id)}/tracks?sort_method=plays&sort_direction=desc&limit=20"))
+            val top = tracks(list("/users/${encodePart(item.id)}/tracks?sort_method=plays&sort_direction=desc&limit=100"))
             val o = about.await()
             MusicPage(o?.let(::artist) ?: item, top, o?.musicText("bio"), null, albums.await(), lists.await(), picture(o?.jObj("cover_photo"), true) ?: picture(o?.jObj("profile_picture"), true))
         }

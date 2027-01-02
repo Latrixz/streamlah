@@ -52,9 +52,9 @@ internal fun hereIn(all: List<Episode>, p: Progress?, marks: Map<String, Float>)
 @Composable
 private fun PreviewKey(modifier: Modifier, onClick: () -> Unit) {
     val shape = RoundedCornerShape(19.dp)
-    Row(modifier.pressable(19.dp, onClick = onClick).background(Color(0xE6181A20), shape).border(1.dp, Ink.pandan.copy(alpha = .7f), shape).heightIn(min = 38.dp).padding(start = 12.dp, end = 15.dp).testTag("previewing"),
+    Row(modifier.pressable(19.dp, onClick = onClick).smokeGlass(shape, Color(0xE6181A20), CARD_VEIL).border(1.dp, Ink.glow.copy(alpha = .7f), shape).heightIn(min = 38.dp).padding(start = 12.dp, end = 15.dp).testTag("previewing"),
         Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-        Icon(eyeOn, 17.dp, Ink.pandan); Txt(tr("Previewing"), LocalType.current.small.copy(color = Ink.pandan, fontWeight = FontWeight.SemiBold), maxLines = 1)
+        Icon(eyeOn, 17.dp, Ink.glow); Txt(tr("Previewing"), LocalType.current.small.copy(color = Ink.glow, fontWeight = FontWeight.SemiBold), maxLines = 1)
     }
 }
 

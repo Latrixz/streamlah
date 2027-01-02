@@ -189,6 +189,9 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
     /** Whether [x], on [t]'s list, is the local title [name] by its number there ([linked]), whatever it is called there. */
     fun known(t: Tracker, x: Listed, name: String) = known.isNotEmpty() && idsOf(t, x).any { known[it]?.let { n -> n == plainName(name) } == true }
 
+    /** The local names of what is read on the lists ([known]), all at once. */
+    fun namesKnown(): Set<String> = if (known.isEmpty()) emptySet() else all.flatMap { (t, l) -> l.filter { it.manga }.flatMap { x -> idsOf(t, x).mapNotNull { known[it] } } }.toSet()
+
     /** What to carry on with, newest first, each title once and none that is in this app's own Keep watching: by any of its names, or its number. */
     fun upNext(local: List<Title>, since: Long): List<Pair<Tracker, Listed>> {
         val mine = local.map { plainName(it.name) }.toHashSet()

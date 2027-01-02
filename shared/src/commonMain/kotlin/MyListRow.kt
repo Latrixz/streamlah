@@ -76,7 +76,7 @@ fun Nav.openShelf(store: Store, media: Media, row: HomeShelf) {
     // The Library opens on the category's own when that changed since: not over what is asked for here.
     libraryFor = media
     shelf = row.chosen?.id ?: if (store.prefs.categories) "media:" + media.name else null
-    downloadsPart = false; stack.clear(); tab = Tab.Library
+    downloadsPart = false; toLibrary()
 }
 
 /**

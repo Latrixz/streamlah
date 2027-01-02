@@ -27,7 +27,7 @@ enum class NsfwWay { Keep, Now, Out }
 /** How far an import is, and what it did ([Store.importMihon]). */
 class MihonCounts {
     var library by mutableStateOf(false)
-    var mine by mutableIntStateOf(0); var lists by mutableIntStateOf(0); var chapters by mutableIntStateOf(0)
+    var mine by mutableIntStateOf(0); var lists by mutableIntStateOf(0); var chapters by mutableIntStateOf(0); var bookmarks by mutableIntStateOf(0)
     var opening by mutableStateOf<Pair<Int, Int>?>(null)
     var reading by mutableIntStateOf(0)
     var missing by mutableStateOf<List<String>>(emptyList())
@@ -79,7 +79,8 @@ fun MihonImportPage(nav: Nav) {
         when (m.phase) {
             MihonPhase.Review -> {
                 item { PageHead(tr("Import your library"), nav, tr("What your backup holds. Nothing is added until you import it")) }
-                library(b, if (p.others != null && m.othersOut) tr("NSFW titles into this private space, the rest into your library") else if (store.space != null) tr("Into this private space's My list, its categories as lists of their own") else tr("Into My list, its categories as lists of their own"))
+                library(b, if (p.others != null && m.othersOut) tr("NSFW titles into this private space, the rest into your library") else if (store.space != null) tr("Into this private space's My list, its categories as lists of their own") else tr("Into My list, its categories as lists of their own"),
+                    b.bookmarks)
                 if (p.install.isNotEmpty()) {
                     heading(tr("Sources to install"))
                     for (x in p.install) item(contentType = SettingRow) { Pick(x.second.name.removePrefix("Tachiyomi: "), false, opens = false) {} }
@@ -134,11 +135,12 @@ fun MihonImportPage(nav: Nav) {
             }
             MihonPhase.Done -> {
                 val c = m.counts
-                item { PageHead(if (c.mine + c.reading + c.lists + c.chapters + (m.putIn ?: 0) > 0) tr("Your library is here") else tr("Import your library"), nav, tr("New chapters since your backup show in Updates")) }
+                item { PageHead(if (c.mine + c.reading + c.lists + c.chapters + c.bookmarks + (m.putIn ?: 0) > 0) tr("Your library is here") else tr("Import your library"), nav, tr("New chapters since your backup show in Updates")) }
                 item(contentType = SettingRow) { Pick(tr("My list"), false, value = c.mine.toString(), opens = false) {} }
                 if (c.lists > 0) item(contentType = SettingRow) { Pick(tr("Lists named as your categories"), false, value = c.lists.toString(), opens = false) {} }
                 item(contentType = SettingRow) { Pick(if (b.plain) tr("Keep reading") else tr("Keep reading and watching"), false, value = c.reading.toString(), opens = false) {} }
                 item(contentType = SettingRow) { Pick(if (b.plain) tr("Chapters marked read") else tr("Chapters and episodes marked"), false, value = c.chapters.toString(), opens = false) {} }
+                if (c.bookmarks > 0) item(contentType = SettingRow) { Pick(tr("Bookmarks"), false, value = c.bookmarks.toString(), opens = false) {} }
                 m.movedOut?.let { n -> item(contentType = SettingRow) { Pick(tr("Put in your library, outside this private space"), false, value = n.toString(), opens = false) {} } }
                 if (nsfw != null) item(contentType = SettingRow) {
                     val n = nsfw.titles
@@ -148,7 +150,7 @@ fun MihonImportPage(nav: Nav) {
                         else -> Pick(tr("NSFW titles left out"), false, value = n.toString(), opens = false) {}
                     }
                 }
-                if (c.mine + c.reading + c.lists + c.chapters == 0 && b.library.isNotEmpty()) aside(tr("Everything in that backup is here already."), top = 6.dp)
+                if (c.mine + c.reading + c.lists + c.chapters + c.bookmarks == 0 && b.library.isNotEmpty()) aside(tr("Everything in that backup is here already."), top = 6.dp)
                 if (c.missing.isNotEmpty()) {
                     heading(tr("Not found here"))
                     for (x in c.missing) item(contentType = SettingRow) { Pick(x, false, opens = false) {} }
@@ -181,7 +183,7 @@ fun MihonImportPage(nav: Nav) {
 }
 
 /** What the backup's library holds: titles, categories, chapters read. */
-private fun LazyListScope.library(b: MihonBackup, note: String) {
+private fun LazyListScope.library(b: MihonBackup, note: String, bookmarks: Int) {
     heading(tr("Your library"))
     item(contentType = SettingRow) { Pick(tr("Titles"), false, value = b.library.size.toString(), opens = false) {} }
     // Of what kinds, where there is more than manga.
@@ -189,6 +191,7 @@ private fun LazyListScope.library(b: MihonBackup, note: String) {
     if (b.usedCategories.isNotEmpty()) item(contentType = SettingRow) { Pick(tr("Categories"), false, value = b.usedCategories.size.toString(), opens = false) {} }
     if (b.chaptersRead > 0 || b.plain) item(contentType = SettingRow) { Pick(tr("Chapters read"), false, value = b.chaptersRead.toString(), opens = false) {} }
     if (b.episodesSeen > 0) item(contentType = SettingRow) { Pick(tr("Episodes watched"), false, value = b.episodesSeen.toString(), opens = false) {} }
+    if (bookmarks > 0) item(contentType = SettingRow) { Pick(tr("Bookmarks"), false, value = bookmarks.toString(), opens = false) {} }
     aside(note)
     if (b.placed) aside(tr("What you read and watched is marked as each title is opened or updated, by how far you were: it may be a little off"))
 }

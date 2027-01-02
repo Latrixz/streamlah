@@ -18,6 +18,13 @@ const val STREAM_GRACE = 2500L
 const val STREAM_GRACE_ANY = 1000L
 /** How long the one first in Watch on's order (Nuvio's scrapers, else Stremio's add-ons) is given to have a stream that plays, before the other's plays. */
 const val FIRST_GRACE = 8000L
+/** And the one the person chose by pressing its card ([Store.choseCard]): longer, as the other is only there should it have nothing. */
+const val CHOSEN_GRACE = 15_000L
+/**
+ * How long a Stremio add-on has at most to answer with its streams; one that answers sooner is taken then: AIOStreams over other add-ons says
+ * nothing until the slowest of them has answered, 22 to 36 s the first time a title is asked for (Cookie.Dept, Discord).
+ */
+const val ADDON_MS = 45_000L
 /** How long the scraper a title last played from is waited for, from the start, before the others' streams are taken ([Store.favouredScrapers]). */
 const val FAVOURED_WAIT = 8_000L
 

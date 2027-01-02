@@ -13,9 +13,10 @@ import kotlinx.coroutines.flow.collectLatest
  * The video that plays, as the system is told of it ([Platform.watching]): Android's media controls, and through them earbuds' and a
  * headset's buttons, a watch and a car (Zaidu Baidu and jeckson, Discord: a tap on the earbuds did nothing). [picture]: whose poster it is.
  * [mine]: it is theirs to change (not in a party its host leads). In a private space it is said by the app's name alone.
+ * [shown]: with its name and its card; else ([Orders.videoCard] off) nothing of it is said, and only the buttons reach it.
  */
 data class Watching(val title: String, val line: String?, val picture: Title?, val art: String?, val durationMs: Long, val speed: Float, val going: Boolean, val waiting: Boolean,
-    val mine: Boolean, val seeks: Boolean, val hasNext: Boolean, val hasPrevious: Boolean)
+    val mine: Boolean, val seeks: Boolean, val hasNext: Boolean, val hasPrevious: Boolean, val shown: Boolean = true)
 
 /** What the system's controls press: what the player's own buttons do. */
 class WatchingKeys(private val store: Store) {
@@ -39,6 +40,7 @@ internal fun Store.watchingNow(told: Screen.Play?): Watching? {
     val hush = space != null || remoteHost.hushed; 
     // A channel that can be gone back in grows all the while: no line of time of it, or it would be told anew each second.
     val seeks = v.showing && v.seeks && !v.live && s.title.type != "Live"
+    if (!prefs.orders.videoCard) return Watching("", null, null, null, 0, v.speed, v.going && !v.ended, x.loading, !party.followsOnly, seeks, s.episodes.size > s.index + 1, s.index > 0, shown = false)
     return Watching(if (hush) "Streamlah" else s.title.name, if (hush || e.number == null) null else e.full(), s.title.takeIf { !hush }, if (hush) null else s.art?.takeIf { s.feed == null } ?: s.title.poster,
         if (seeks) v.durationMs / 1000 * 1000 else 0, v.speed, v.going && !v.ended, x.loading, !party.followsOnly, seeks, s.episodes.size > s.index + 1, s.index > 0)
 }

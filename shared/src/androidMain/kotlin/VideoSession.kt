@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
  * The video's own media session (music has MusicService's): what earbuds' and a headset's buttons reach (one tap plays and pauses,
  * two go to the next episode, as Android has it), and a watch, a car and a TV's "pause". Its card among the system's media controls
  * is a notification of it, which Android lets a media session show without being asked; a TV has no place for one.
- * There only while the video is on the screen. Only on the main thread.
+ * With [Watching.shown] off it has neither card nor name, only the buttons. There only while the video is on the screen. Only on the main thread.
  */
 internal class VideoSession(private val context: Context, private val scope: CoroutineScope, private val card: Boolean) {
     private val notes = context.getSystemService(NotificationManager::class.java)
@@ -68,7 +68,7 @@ internal class VideoSession(private val context: Context, private val scope: Cor
         @Suppress("DEPRECATION") val s = session ?: MediaSession(context, "StreamLah video").also { it.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS); it.setCallback(told, Handler(Looper.getMainLooper())); it.setSessionActivity(open()); session = it }
         s.setPlaybackState(state(w, atMs))
         if (w != now) {
-            val about = now?.let { it.title != w.title || it.line != w.line || it.durationMs != w.durationMs } != false
+            val about = now?.let { it.title != w.title || it.line != w.line || it.durationMs != w.durationMs || it.shown != w.shown } != false
             now = w
             val url = w.art
             if (url != artOf) {
@@ -102,6 +102,8 @@ internal class VideoSession(private val context: Context, private val scope: Cor
 
     private fun about() {
         val w = now ?: return
+        // Nothing for a scrobbler to take for a song: the buttons need none of it.
+        if (!w.shown) { session?.setMetadata(null); return }
         session?.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, w.title).putString(MediaMetadata.METADATA_KEY_ARTIST, w.line.orEmpty())
             // No length: the card has no line of time (a live channel).
             .putLong(MediaMetadata.METADATA_KEY_DURATION, w.durationMs.takeIf { it > 0 } ?: -1).apply { art?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }.build())
@@ -110,6 +112,7 @@ internal class VideoSession(private val context: Context, private val scope: Cor
     private fun show() {
         val w = now ?: return; val s = session ?: return
         if (!card) return
+        if (!w.shown) { runCatching { notes.cancel(NOTE) }; return }
         runCatching {
             if (Build.VERSION.SDK_INT >= 26) notes.createNotificationChannel(NotificationChannel(CHANNEL, tr("Video"), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
             @Suppress("DEPRECATION") val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL) else Notification.Builder(context)

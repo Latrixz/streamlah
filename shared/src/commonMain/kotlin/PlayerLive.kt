@@ -61,7 +61,7 @@ internal fun LivePill(p: Player, at: () -> Long, kind: LiveKind, style: TextStyl
     val shape = RoundedCornerShape(14.dp)
     // A button all the while it can be one: the focus of a remote stays on it once pressed.
     Row(modifier.then(if (kind == LiveKind.Rewinds) Modifier.pressable(14.dp) { if (p.behind(at()) != null) onSeek(p.liveEdgeMs) } else Modifier)
-        .background(Color(0x59101216), shape).padding(horizontal = 10.dp, vertical = 5.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        .smokeGlass(shape, Color(0x59101216), BUTTON_VEIL).padding(horizontal = 10.dp, vertical = 5.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Box(Modifier.size(7.dp).background(if (behind == null) Color(0xFFFF4B4B) else Color(0x99FFFFFF), CircleShape))
         Txt(tr("Live"), style, maxLines = 1)
         if (behind != null) Txt(behind, style.copy(color = Color(0xCCFFFFFF), fontFeatureSettings = "tnum"), maxLines = 1)

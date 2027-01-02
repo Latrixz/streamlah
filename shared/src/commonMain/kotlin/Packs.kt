@@ -98,7 +98,7 @@ fun Saved.pack(installedOf: (Repo) -> List<Installed>) = Pack(
 fun SiteMap.taken(): SiteMap {
     fun web(u: String?) = u?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
     fun row(r: SiteRow): SiteRow? = web(r.url)?.let { SiteRow(r.name.take(80), it, r.choices.take(120).mapNotNull { c -> web(c.url)?.let { u -> SiteRow(c.name.take(80), u) } }) }
-    return copy(search = web(search), rows = rows.take(60).mapNotNull(::row), icon = web(icon), popups = false, api = api?.takeIf { it == TrpcSite.API || it == AtsuSite.API || it == TvBox.API },
+    return copy(search = web(search), rows = rows.take(60).mapNotNull(::row), icon = web(icon), popups = false, api = api?.takeIf { it == TrpcSite.API || it == AtsuSite.API || it == AnimeZoneSite.API || it == TvBox.API },
         boxes = boxes.take(24).filter { TvBox.apiAddress(it.url) == it.url }.map { it.copy(name = it.name.take(24)) })
 }
 

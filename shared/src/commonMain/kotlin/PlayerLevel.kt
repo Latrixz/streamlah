@@ -55,6 +55,20 @@ class LevelShown {
         past = (past - by).coerceIn(0f, CATCH + 1f); dark = (past - CATCH).coerceIn(0f, 1f)
         show(Swipe.Brightness, -dark)
     }
+    // What the swipe under way began from, where it changed it: the sound; the light, and how far past its least it was.
+    private var soundWas: Float? = null; private var lightWas: Pair<Float, Float>? = null
+    fun swipeBegins() { soundWas = null; lightWas = null }
+    fun swipeSound(by: Float, nudge: (Float) -> Float) { if (soundWas == null) soundWas = nudge(0f); show(Swipe.Volume, nudge(by)) }
+    fun swipeLight(by: Float, nudge: (Float) -> Float) { if (lightWas == null) lightWas = nudge(0f) to past; light(by, nudge) }
+    /**
+     * The swipe was taken away from the player (the phone took it for its own, to its home screen say): the sound and the light as they
+     * were before it. Going to an iPhone's small window could leave the sound very loud (the owner).
+     */
+    fun swipeTaken(sound: (Float) -> Float, light: (Float) -> Float) {
+        soundWas?.let { sound(it - sound(0f)) }
+        lightWas?.let { (was, dim) -> past = dim; dark = (dim - CATCH).coerceIn(0f, 1f); light(was - light(0f)) }
+        swipeBegins()
+    }
     /** The screen has its own light again. */
     fun lit() { past = 0f; dark = 0f }
 }

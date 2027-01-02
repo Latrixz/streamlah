@@ -68,7 +68,7 @@ internal fun PageBar(at: Int, count: Int, backwards: Boolean, held: MutableState
     }
     /** How far across the bar a place is, 0 to 1. */
     fun across(p: Int) = (p.coerceIn(0, count - 1).toFloat() / last).let { if (backwards) 1f - it else it }
-    val fill = Ink.pandan
+    val fill = Ink.glow
     Box(modifier.height(32.dp).testTag("page-bar")
         .semantics {
             contentDescription = said
@@ -185,7 +185,7 @@ internal fun sentenceFrom(all: List<Passage>, from: NovelPlace): Pair<Int, Int> 
 internal fun PlaceCard(said: String, all: List<Passage>, from: NovelPlace?, letters: FontFamily?) {
     val type = LocalType.current
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Txt(said, type.label.copy(color = Ink.pandan), maxLines = 1)
+        Txt(said, type.label.copy(color = Ink.glow), maxLines = 1)
         if (from == null) return@Column
         val picture = all.getOrNull(from.at) as? Passage.Picture
         if (picture != null) AsyncImage(picture.url, null, Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
@@ -228,6 +228,6 @@ internal fun PageCard(page: Int, count: Int, file: String?, failed: Boolean, fil
                 }
             }
         }
-        Txt("${page + 1} / $count", type.label.copy(color = Ink.pandan), maxLines = 1)
+        Txt("${page + 1} / $count", type.label.copy(color = Ink.glow), maxLines = 1)
     }
 }

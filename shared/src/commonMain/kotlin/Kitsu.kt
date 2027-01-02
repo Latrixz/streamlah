@@ -68,13 +68,13 @@ class Kitsu(private val platform: Platform) {
         wanted.flatMap { pages["$anime/$it"].orEmpty().entries }.associate { it.key to it.value }
     }
     private suspend fun page(anime: String, p: Int): Map<Int, EpisodeLook> {
-        val o = get("$base/anime/$anime/episodes?page[limit]=20&page[offset]=${p * 20}&sort=number&fields[episodes]=number,canonicalTitle,thumbnail,synopsis")
+        val o = get("$base/anime/$anime/episodes?page[limit]=20&page[offset]=${p * 20}&sort=number&fields[episodes]=number,canonicalTitle,thumbnail,synopsis,airdate")
         return (o["data"] as? JsonArray).orEmpty().mapNotNull { it.o()?.get("attributes").o() }.mapNotNull { a ->
             val n = (a["number"] as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null
             // Older ones have only the original (up to 1920 wide): drawn at the size shown, as the others are.
             val pic = a["thumbnail"].o()?.let { t -> (if (platform.lowMemory) listOf("small", "medium", "original") else listOf("medium", "large", "small", "original")).firstNotNullOfOrNull { t[it].s() } }
             val name = a["canonicalTitle"].s()?.takeUnless { Regex("(?i)^(episode|ep\\.?)\\s*\\d+$").matches(it) }
-            n to EpisodeLook(name, pic, a["synopsis"].s())
+            n to EpisodeLook(name, pic, a["synopsis"].s(), aired = dateDay(a["airdate"].s()))
         }.toMap()
     }
 }

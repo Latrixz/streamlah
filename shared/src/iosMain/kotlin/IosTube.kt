@@ -5,6 +5,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitView
 import kotlinx.cinterop.*
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.*
 import platform.WebKit.*
@@ -30,6 +32,7 @@ internal class IosTube(start: String, private val headers: Map<String, String>) 
         if (PrivatePages.on) websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore()
     }).apply { navigationDelegate = goes; UIDelegate = goes; opaque = false; backgroundColor = platform.UIKit.UIColor.blackColor; scrollView.scrollEnabled = false }
     init { go(start) }
+    override suspend fun ask(script: String): String? = withTimeoutOrNull(4_000) { suspendCancellableCoroutine { go -> page.evaluateJavaScript(script) { r, _ -> if (go.isActive) go.resumeWith(Result.success(r?.toString())) } } }
     @Composable override fun Page(modifier: Modifier) { UIKitView({ page }, modifier) }
     override fun go(url: String) { NSURL.URLWithString(url)?.let { u -> page.loadRequest(NSMutableURLRequest.requestWithURL(u).apply { headers.forEach { (k, v) -> setValue(v, forHTTPHeaderField = k) } }) } }
     override fun close() { onLink = null; page.stopLoading(); page.loadHTMLString("", null); page.navigationDelegate = null; page.UIDelegate = null; page.removeFromSuperview() }

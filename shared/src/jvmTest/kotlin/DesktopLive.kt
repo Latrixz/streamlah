@@ -74,7 +74,7 @@ class DesktopLive {
         val platform = DesktopPlatform(File("/tmp/slsite"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
         runBlocking(Dispatchers.Main) { store.start().join() }
         val map = runBlocking(Dispatchers.Main) { lookAtSite(platform, platform.dom!!, address, { emptyList() }) { _, _ -> } }
-        val shelf = WebsiteShelf(platform, MediaServer("live", ServerKind.Website, "live", address, site = map), platform.dom!!) { url -> store.websites.streamsOn(url) }
+        val shelf = if (map.api == AnimeZoneSite.API) AnimeZoneShelf(platform, MediaServer("live", ServerKind.Website, "live", address, site = map), store.websites::playersOn) else WebsiteShelf(platform, MediaServer("live", ServerKind.Website, "live", address, site = map), platform.dom!!) { url -> store.websites.streamsOn(url) }
         val d = runBlocking(Dispatchers.Main) { shelf.details(Title("?", page, "live")) }
         println("SITETITLE ${d.title.name} type=${d.title.type} episodes=${d.episodes.size} movie=${d.movieData}")
         d.episodes.forEach { println("SITETITLE ep s${it.season} e${it.number} ${it.label} ${it.data}") }

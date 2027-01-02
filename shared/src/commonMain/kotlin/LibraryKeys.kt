@@ -87,7 +87,7 @@ internal fun LibraryKey(icon: ImageVector, name: String, modifier: Modifier = Mo
 @Composable
 internal fun UpdatesAndBookmarks(nav: Nav, /** Bookmarks too: not where there is no room, its line is under ··· then. */ marks: Boolean = true) {
     val store = LocalStore.current
-    if (bellHere(store)) LibraryKey(Icons.bell, tr("Updates"), Modifier.focusRequester(nav.bellAt), newUnread(store, libraryOwn(store)), bright = true) { nav.shelf = UPDATES_SHELF }
+    if (bellHere(store)) LibraryKey(Icons.bell, tr("Updates"), Modifier.focusRequester(nav.bellAt), if (store.prefs.orders.updatesCount) newUnread(store, libraryOwn(store)) else 0, bright = true) { nav.shelf = UPDATES_SHELF }
     if (marks) LibraryKey(Icons.bookmarks, tr("Bookmarks"), Modifier.focusRequester(nav.marksAt)) { nav.shelf = BOOKMARKS_SHELF }
 }
 

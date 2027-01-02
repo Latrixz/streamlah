@@ -316,7 +316,7 @@ fun Scores(scores: List<Score>, modifier: Modifier = Modifier, open: ((Score) ->
                 .background(Ink.ivory.copy(alpha = .07f), RoundedCornerShape(9.dp)).padding(start = 5.dp, end = 9.dp, top = 4.dp, bottom = 4.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 RaterMark(s, 18.dp)
                 // One known there without a score says whose page it opens.
-                Txt(s.shown.ifEmpty { s.by.label }, type.small.copy(color = if (s.by == Rater.Metacritic) metaHue(s.shown.toIntOrNull() ?: 0) else Ink.ivory, fontWeight = FontWeight.SemiBold))
+                Txt(s.shown.ifEmpty { s.by.label }, type.small.copy(color = if (s.by == Rater.Metacritic) Ink.said(metaHue(s.shown.toIntOrNull() ?: 0)) else Ink.ivory, fontWeight = FontWeight.SemiBold))
             }
         }
     }

@@ -44,7 +44,7 @@ class BannerLooks(private val store: Store, private val wide: Boolean, /** Wheth
 
     private fun clean(t: Title): String? =
         // AniList's wide ones are too low for a tall banner.
-        if (!wide && t.source == ANILIST) t.poster
+        if (!wide && (t.source == ANILIST || t.source == BAKA)) t.poster
         // A manga or novel has no wide one but what its source gives, and nearly none does: its poster at once, where the banner stood
         // empty until the source had answered, only to show it then (Lims, Discord, 2026-12-28).
         else given(t)?.takeIf { wideHere == null || weighed[it] == true } ?: pictures[t.key] ?: t.poster?.takeIf { t.read }

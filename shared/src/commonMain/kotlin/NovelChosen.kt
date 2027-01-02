@@ -184,7 +184,7 @@ internal fun ChosenBar(chosen: ChosenWords, origin: Offset, does: ChosenDoes) {
             val y = if (over >= 48.dp.roundToPx()) over else (r.bottom.toInt() + 36.dp.roundToPx()).coerceAtMost(c.maxHeight - p.height - edge)
             p.place(x, y)
         }
-    }.background(Color(0xF0000000), RoundedCornerShape(22.dp)).padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    }.smokeGlass(RoundedCornerShape(22.dp), Color(0xF0000000), PAGE_VEIL).padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         does.mark?.let { mark ->
             Row(Modifier.padding(horizontal = 6.dp)) { for (p in Pen.entries) {
                 val on = does.pen == p; val name = if (on) tr("Remove highlight") else p.label

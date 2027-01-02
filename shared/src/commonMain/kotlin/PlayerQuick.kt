@@ -101,14 +101,14 @@ fun HoverTip(text: String) {
         }
     } }
     Popup(popupPositionProvider = place, properties = PopupProperties(focusable = false)) {
-        Txt(text, LocalType.current.small.copy(color = Color.White), Modifier.background(Color(0xF0181A1F), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
+        Txt(text, LocalType.current.small.copy(color = Color.White), Modifier.smokeGlass(RoundedCornerShape(8.dp), Color(0xF0181A1F), CARD_VEIL).padding(horizontal = 10.dp, vertical = 6.dp))
     }
 }
 
 /** Buttons that belong together, on one dark ground. */
 @Composable
 fun KeyPill(content: @Composable RowScope.() -> Unit) =
-    Row(Modifier.background(Color(0x8C101216), RoundedCornerShape(24.dp)).padding(horizontal = 4.dp, vertical = 2.dp), Arrangement.spacedBy(0.dp), Alignment.CenterVertically, content = content)
+    Row(Modifier.smokeGlass(RoundedCornerShape(24.dp), Color(0x8C101216), BUTTON_VEIL).padding(horizontal = 4.dp, vertical = 2.dp), Arrangement.spacedBy(0.dp), Alignment.CenterVertically, content = content)
 
 /** Volume or speed, in a card that rises from the bar: one wide line to drag, and the usual ones a tap away. */
 @Composable
@@ -132,7 +132,7 @@ fun QuickPanel(what: Quick, player: Player, title: Title, onClose: () -> Unit) {
         Column(
             (if (wide) Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 64.dp).width(360.dp) else Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 76.dp).fillMaxWidth())
                 .pointerInput(Unit) { detectTapGestures { } }
-                .background(Color(0xFF101216), RoundedCornerShape(22.dp)).border(1.dp, Color(0x1AFFFFFF), RoundedCornerShape(22.dp)).padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 16.dp),
+                .smokeGlass(RoundedCornerShape(22.dp), Color(0xFF101216), CARD_VEIL, Color(0x1AFFFFFF)).padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(if (what == Quick.Speed) tr("Speed") else tr("Volume"), type.label.copy(color = Color.White), Modifier.weight(1f))

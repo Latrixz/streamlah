@@ -58,7 +58,7 @@ fun TorrentCard(stats: TorrentStats?, waiting: Boolean, seen: Seen, small: Boole
 private fun TorrentLine(stats: TorrentStats?, waiting: Boolean, seen: Seen) {
     val type = LocalType.current; val s = seen.scale
     Row(
-        Modifier.graphicsLayer { alpha = .8f }.background(Color(0xA60E1014), RoundedCornerShape(50)).padding(horizontal = (12 * s).dp, vertical = (7 * s).dp),
+        Modifier.graphicsLayer { alpha = .8f }.smokeGlass(RoundedCornerShape(50), Color(0xA60E1014)).padding(horizontal = (12 * s).dp, vertical = (7 * s).dp),
         Arrangement.spacedBy((8 * s).dp), Alignment.CenterVertically,
     ) {
         Box(Modifier.size((7 * s).dp).background(stats?.health(waiting) ?: Color(0xFFF2BE3E), CircleShape))
@@ -78,7 +78,7 @@ private fun TorrentWhole(stats: TorrentStats?, waiting: Boolean, seen: Seen, mod
     val caption = type.small.copy(color = Color(0xB3FFFFFF), fontSize = type.small.fontSize * s)
     val value = type.label.copy(color = Color.White, fontSize = type.label.fontSize * s * 1.08f, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
     Column(
-        modifier.width(seen.width).background(Color(0xD90E1014), RoundedCornerShape(16.dp)).border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(16.dp)).padding(seen.pad),
+        modifier.width(seen.width).smokeGlass(RoundedCornerShape(16.dp), Color(0xD90E1014), CARD_VEIL, Color(0x1FFFFFFF)).padding(seen.pad),
         Arrangement.spacedBy(seen.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

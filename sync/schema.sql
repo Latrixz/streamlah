@@ -137,3 +137,46 @@ CREATE TABLE IF NOT EXISTS wrong_sends (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS wrong_sends_sender ON wrong_sends (sender, at);
+
+-- Shared playlists (lists.js). [head] (the name), [body] (a song) and [card] (what someone calls themselves) are sealed on the
+-- devices with the list's key, which is here only sealed for each of its people ([sealed]).
+CREATE TABLE IF NOT EXISTS shared_lists (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  head TEXT NOT NULL,
+  arrange INTEGER NOT NULL DEFAULT 1,  -- everyone may put it in order and name it
+  v INTEGER NOT NULL,                  -- counts every change
+  at INTEGER NOT NULL,
+  used INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS shared_lists_owner ON shared_lists (owner);
+CREATE INDEX IF NOT EXISTS shared_lists_used ON shared_lists (used);
+CREATE TABLE IF NOT EXISTS shared_people (
+  list TEXT NOT NULL,
+  key TEXT NOT NULL,
+  state TEXT NOT NULL,                 -- 'asked' or 'in'
+  sealed TEXT NOT NULL,
+  by_key TEXT NOT NULL,
+  card TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (list, key)
+);
+CREATE INDEX IF NOT EXISTS shared_people_key ON shared_people (key);
+CREATE TABLE IF NOT EXISTS shared_songs (
+  list TEXT NOT NULL,
+  id TEXT NOT NULL,                    -- made from the song with the list's key: the same song twice is one, and this says nothing of it
+  body TEXT NOT NULL,
+  by_key TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  pos REAL NOT NULL,
+  v INTEGER NOT NULL,                  -- the list's, as this last changed
+  gone INTEGER NOT NULL DEFAULT 0,     -- taken out: kept, with nothing in it, so that every device hears of it
+  PRIMARY KEY (list, id)
+);
+CREATE INDEX IF NOT EXISTS shared_songs_v ON shared_songs (list, v);
+CREATE TABLE IF NOT EXISTS shared_doors (  -- a list's invite link, while it is on
+  list TEXT PRIMARY KEY,
+  door TEXT NOT NULL,                  -- SHA-256 of the link's secret
+  sealed TEXT NOT NULL,                -- the secret sealed with the list's key, for its maker's other devices
+  at INTEGER NOT NULL
+);

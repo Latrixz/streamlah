@@ -85,11 +85,11 @@ fun ThemeMaker(top: Screen.MakeTheme, nav: Nav) {
             } }
             item { ColourPicker(tr("Background"), t.base, grounds) { t = t.copy(base = it) } }
             item { ColourPicker(tr("Accent"), t.accent, accents) { t = t.copy(accent = it) } }
-            item { Pick(tr("Glass effect"), glassy, value = if (glassy) tr("On") else tr("Off"), note = tr("Cards and bars as frosted glass over soft lights, in this theme's colours")) { glassy = !glassy } }
+            item { Pick(tr("Liquid glass"), glassy, value = if (glassy) tr("On") else tr("Off"), note = tr("Bars, cards and menus as glass, on any theme")) { glassy = !glassy } }
             item { Pick(tr("Advanced"), advanced, value = if (advanced) tr("On") else tr("Off"), note = tr("Every colour on its own: cards, lines, text and glass's lights")) { advanced = !advanced; open = null } }
             if (advanced) {
                 pal.hardToRead()?.let { warn -> item { Row(Modifier.fillMaxWidth().background(Color(0x1FFFB14A), RoundedCornerShape(14.dp)).border(1.dp, Color(0x66FFB14A), RoundedCornerShape(14.dp)).padding(12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                    Icon(Icons.info, 18.dp, Color(0xFFFFB14A)); Txt(warn, type.small.copy(color = Color(0xFFFFB14A)), Modifier.weight(1f), 3)
+                    Icon(Icons.info, 18.dp, Ink.warn); Txt(warn, type.small.copy(color = Ink.warn), Modifier.weight(1f), 3)
                 } } }
                 val rows = listOf<Triple<String, Long, (Long) -> OwnTheme>>(
                     Triple(tr("Cards"), pal.raised.rgb()) { v -> t.copy(raised = v) },
@@ -151,7 +151,7 @@ fun ColourPicker(label: String, rgb: Long, presets: List<Long>, onClose: (() -> 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(26.dp).background(opaque(rgb), CircleShape).border(1.dp, Ink.line, CircleShape))
             Txt(label, type.label, Modifier.weight(1f))
-            Field(hex, "#000000", Modifier.width(120.dp), ImeAction.Done, ground = Ink.base) {}
+            Field(hex, "#000000", Modifier.width(120.dp), ImeAction.Done, ground = Ink.well) {}
             if (onClose != null) Box(Modifier.size(36.dp).semantics { contentDescription = tr("Done") }.pressable(18.dp, onClick = onClose), Alignment.Center) { Icon(Icons.check, 18.dp, Ink.pandan) }
         }
         var lit by remember { mutableStateOf(false) }

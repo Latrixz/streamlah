@@ -21,8 +21,18 @@ interface Voice {
         set(_) {}
     /** The sentence after the one being said, asked for ahead where that takes time (an online voice). */
     suspend fun prepare(text: String, language: String?, rate: Float, voice: String?) {}
-    /** [text] said by [voice], an online one, at its own pace, as an MP3's bytes, to keep ([Downloads.addSpoken]). */
+    /** [text] said by [voice] at its own pace, to keep ([Downloads.addSpoken]): an MP3's bytes (an online voice, Windows'), or AAC's ([isAdts]). */
     suspend fun record(text: String, voice: String): ByteArray = throw UnsupportedOperationException()
+    /** How many pieces of a chapter the device's own voices say at once into files; 0 where they can't be kept ([record] is then for online ones alone). */
+    val recordsAtOnce: Int get() = 0
+    /** The most of a chapter in one of those pieces, in bytes: smaller (some half a minute) where the system says one thing at a time, as reading aloud waits for it. */
+    val ownPiece: Int get() = 1000
+    /** The system's usual voice for [language], where all it has are plain ones: some are jokes (Albert), and the first by name would be one. */
+    suspend fun usual(language: String): String? = null
+    /** How much sound a second of the device's own voices is, kept, in bytes. */
+    val ownRate: Long get() = 4500L
+    /** The system lets the app go on saying into files out of sight (not an iPhone's). */
+    val recordsAsleep: Boolean get() = true
 }
 
 /**
@@ -44,6 +54,28 @@ fun voiceFor(all: List<VoiceChoice>, chosen: String?, language: String?, region:
     val mine = voicesFor(all, language, region)
     chosen?.let { c -> if (mine.any { it.id == c }) return c }
     return mine.firstOrNull()?.takeIf { it.quality > 0 }?.id
+}
+
+/** Languages as an ebook may write them, in three letters, in the two that voices are known by. */
+private val threeLetters = mapOf("eng" to "en", "chi" to "zh", "zho" to "zh", "cmn" to "zh", "jpn" to "ja", "kor" to "ko", "spa" to "es", "por" to "pt", "fre" to "fr", "fra" to "fr", "ger" to "de", "deu" to "de",
+    "ita" to "it", "rus" to "ru", "tur" to "tr", "ara" to "ar", "hin" to "hi", "tam" to "ta", "ben" to "bn", "tha" to "th", "vie" to "vi", "ind" to "id", "may" to "ms", "msa" to "ms", "bur" to "my", "mya" to "my", "tgl" to "fil", "tl" to "fil",
+    "dut" to "nl", "nld" to "nl", "pol" to "pl", "ukr" to "uk", "heb" to "he", "gre" to "el", "ell" to "el")
+
+/** [said] ("en-US", "eng") as voices know a language ("en"); null where it is none, or several ("all", "und"). */
+internal fun oneLanguage(said: String?): String? {
+    val l = said?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_') ?: return null
+    return threeLetters[l] ?: l.takeIf { it == "fil" || it.length == 2 && it.all { c -> c in 'a'..'z' } }
+}
+
+/**
+ * The language a chapter is read aloud in, so that its voices can always be chosen: its source's ([source]), else what the book says
+ * of itself ([book]), else the [device]'s or the app's ([app]), where [texts] are written as that is, else one that is written so. An
+ * own book has no source, and an EPUB may say nothing or "und".
+ */
+fun languageRead(source: String?, book: String?, device: String?, app: String, texts: List<String>): String {
+    if (oneLanguage(source) != null) return source!!
+    val likely = listOf(book, device, app, "en").mapNotNull(::oneLanguage)
+    return (likely + listOf("zh", "ja", "ko", "ru", "ar", "hi", "ta", "bn", "th", "my", "he", "el")).firstOrNull { fromAsWritten(it, texts) != null } ?: likely.first()
 }
 
 /** Where the word [said] is in [text], at or after [from]: a voice's own count of places may start over (a Mac's, at each line it draws). */

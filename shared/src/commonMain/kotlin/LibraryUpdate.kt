@@ -48,13 +48,54 @@ fun uploadedAt(s: String?): Long? {
     val episode get() = Episode(name, season, number, data, null, null, null)
 }
 
+/** A title's new chapters found on one [day], in the order Updates has them: one line there, that opens to them where they are several. */
+class NewOf(val title: Title, val day: Int, val chapters: List<NewChapter>) {
+    val key get() = "$day|${title.key}"
+    /** From which number to which ("47–52"), where each has one and they are of one season; null where that would say less than their names. */
+    val span: String? get() {
+        val n = chapters.map { it.number ?: return null }
+        return if (chapters.distinctBy { it.season }.size > 1 || n.min() == n.max()) null else "${n.min()}–${n.max()}"
+    }
+}
+/** [news] (newest first) by the day found and, in it, by title (Discord, mckXsun: a title's many chapters of one day filled Updates), each where its newest is. */
+fun newByTitle(news: List<Pair<Title, NewChapter>>): List<NewOf> =
+    news.groupBy { (t, n) -> localDay(n.at) to t.key }.map { (k, some) -> NewOf(some[0].first, k.first, some.map { it.second }) }
+
+/**
+ * The new chapter to go on with, of a title whose chapters are [ids] (as they are read) with [news] among them: the one after the last
+ * read. Nothing left after that, the first new one that was passed over. Null where it isn't one of the new ones (one not started,
+ * or left further back), whose address isn't known here: its page finds it.
+ */
+fun nextNew(ids: List<String>, news: List<NewChapter>, marks: Map<String, Float>): NewChapter? {
+    // Found together, they are in the order they are read; those found before come after them in the log.
+    fun first() = news.filter { marks[it.id] != 1f }.minByOrNull { it.at }
+    val last = ids.indexOfLast { marks[it] == 1f }
+    if (last < 0) return null
+    val after = ids.getOrNull(last + 1) ?: return first()
+    return news.firstOrNull { it.id == after }
+}
+
 /** What the library's update knows: each title by its key, the new chapters found (newest first), and when the whole library was last asked. */
-@Serializable data class ChapterLog(val titles: Map<String, Shelved> = emptyMap(), val news: List<NewChapter> = emptyList(), val at: Long = 0) {
+@Serializable data class ChapterLog(
+    val titles: Map<String, Shelved> = emptyMap(), val news: List<NewChapter> = emptyList(), val at: Long = 0,
+    /** When all of one kind (a [Media]'s name) was last asked by itself, from that kind's Library. */
+    val kinds: Map<String, Long> = emptyMap(),
+    /** When an update last went over each title, by its key, whether or not its source answered: a shelf updated by itself is told by it. */
+    val asked: Map<String, Long> = emptyMap(),
+) {
+    /** An update of [keys] just ended: of the whole library, of all of one [kind], or of a [shelf] alone. */
+    fun updated(keys: Collection<String>, kind: Media?, shelf: Boolean, now: Long): ChapterLog {
+        val l = copy(asked = asked + keys.associateWith { now })
+        return if (shelf) l else if (kind != null) l.copy(kinds = kinds + (kind.name to now)) else l.copy(at = now)
+    }
+    /** When the library, all of one [kind], or a [shelf] (its titles' keys) was last updated: with more than it or by itself. 0 where it never was. */
+    fun lastOf(kind: Media?, shelf: Collection<String>?): Long =
+        maxOf(at, kind?.let { kinds[it.name] } ?: 0, shelf?.minOfOrNull { asked[it] ?: 0 } ?: 0)
     /** [t] as just found ([s]), with the chapters new in it. */
     fun with(t: Title, s: Shelved, fresh: List<Episode>): ChapterLog =
         copy(titles = titles + (t.key to s), news = if (fresh.isEmpty()) news else (fresh.map { NewChapter(t.key, it.id, it.name, it.season, it.number, it.data, s.at) } + news).take(NEWS_KEPT))
     /** What hasn't been asked in two months (a title no longer saved) goes, and new chapters older than that. */
-    fun trimmed(now: Long) = ChapterLog(titles.filterValues { now - it.at < KEPT_MS }, news.filter { now - it.at < KEPT_MS }, at)
+    fun trimmed(now: Long) = copy(titles = titles.filterValues { now - it.at < KEPT_MS }, news = news.filter { now - it.at < KEPT_MS }, asked = asked.filterValues { now - it < KEPT_MS })
     companion object {
         const val NEWS_KEPT = 600
         const val KEPT_MS = 60 * 86_400_000L
@@ -98,19 +139,40 @@ enum class LibrarySort(val word: String) {
     val label get() = tr(word)
 }
 
-/** What the library shows only ([Prefs.libraryOnly]): each a chip, together narrowing it. */
-enum class LibraryOnly(val word: String) { Unread("Unread"), Downloaded("Downloaded"), Started("Started"); val label get() = tr(word) }
+/** What the library is narrowed by, together ([narrowed]): those marked [later] are kept in [Orders.onlyToo], not in [Prefs.libraryOnly]. */
+enum class LibraryOnly(val word: String, val later: Boolean = false) {
+    Unread("Unread"), Downloaded("Downloaded"), Started("Started"), Bookmarked("Has bookmarks", true), Finished("Finished series", true), Tracked("On a tracker", true);
+    val label get() = tr(word)
+}
+
+/** How one of them narrows it: not at all, only its titles, or all but its titles (Silent Monarch, Discord: "like Mihon"). */
+enum class Narrow(val word: String) { Any("Any"), Only("Only"), Hide("Hide"); val label get() = tr(word) }
+
+/** How [o] narrows the library. */
+fun Prefs.narrowed(o: LibraryOnly) = if (o.name in orders.leftOut) Narrow.Hide else if (o in libraryOnly || o.name in orders.onlyToo) Narrow.Only else Narrow.Any
+
+/** [o] narrowing it as [n]. */
+fun Prefs.narrow(o: LibraryOnly, n: Narrow) = copy(
+    libraryOnly = if (n == Narrow.Only && !o.later) libraryOnly + o else libraryOnly - o,
+    orders = orders.copy(leftOut = if (n == Narrow.Hide) orders.leftOut + o.name else orders.leftOut - o.name, onlyToo = if (n == Narrow.Only && o.later) orders.onlyToo + o.name else orders.onlyToo - o.name))
 
 /**
- * [list] (newest saved first) narrowed to [only] and put in [sort]'s order. [unread] counts a title's chapters not read,
+ * [list] (newest saved first) narrowed to [only], without what is [hide], and put in [sort]'s order. [unread] counts a title's chapters not read,
  * [downloaded] says whether any of it is kept here, [started] whether any of it was read or watched, [lastAt] when it last was,
  * [newAt] when its source last had a new chapter: when that was put up, as Mihon's Latest chapter goes, else when it was found.
  */
 fun arrangeLibrary(list: List<Title>, sort: LibrarySort, only: Set<LibraryOnly>, unread: (Title) -> Int, downloaded: (Title) -> Boolean,
-                   started: (Title) -> Boolean, lastAt: (Title) -> Long, newAt: (Title) -> Long): List<Title> {
-    val some = list.filter { t ->
-        (LibraryOnly.Unread !in only || t.forReading && unread(t) > 0) && (LibraryOnly.Downloaded !in only || downloaded(t)) && (LibraryOnly.Started !in only || started(t))
+                   started: (Title) -> Boolean, lastAt: (Title) -> Long, newAt: (Title) -> Long, hide: Set<LibraryOnly> = emptySet(),
+                   bookmarked: (Title) -> Boolean = { false }, finished: (Title) -> Boolean = { false }, tracked: (Title) -> Boolean = { false }): List<Title> {
+    fun has(o: LibraryOnly, t: Title) = when (o) {
+        LibraryOnly.Unread -> t.forReading && unread(t) > 0
+        LibraryOnly.Downloaded -> downloaded(t)
+        LibraryOnly.Started -> started(t)
+        LibraryOnly.Bookmarked -> bookmarked(t)
+        LibraryOnly.Finished -> finished(t)
+        LibraryOnly.Tracked -> tracked(t)
     }
+    val some = if (only.isEmpty() && hide.isEmpty()) list else list.filter { t -> only.all { has(it, t) } && hide.none { has(it, t) } }
     return when (sort) {
         LibrarySort.Saved -> some
         LibrarySort.First -> some.asReversed()

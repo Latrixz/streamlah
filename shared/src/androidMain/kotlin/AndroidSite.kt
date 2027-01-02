@@ -98,7 +98,7 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
                 val u = r.url.toString(); val host = r.url.host.orEmpty()
                 // The lists' servers too (EasyList's, EasyPrivacy's), as an ad blocker refuses them; their $third-party ones only from another site's page.
                 // None on a site the person let ads on; nor the page itself, which shouldOverrideUrlLoading answers for: an address typed came up blank.
-                if (!r.isForMainFrame && !FilterLists.offOn(at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, at) == true)) { main.post { stopped(BlockKind.Request, host) }; return refused() }
+                if (!r.isForMainFrame && !FilterLists.offOn(at) && (AdShield.blocks(host) || AdShield.shaped(u, at) || FilterLists.now?.refuses(host, at) == true)) { main.post { stopped(BlockKind.Request, host) }; return refused() }
                 // As the page asks for it: a video's server may let in only the player's own site.
                 val by = r.requestHeaders?.entries?.firstOrNull { it.key.equals("Referer", true) }?.value
                 main.post { asked(u, by) }
@@ -134,6 +134,9 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT))
             script = runCatching { androidx.webkit.WebViewCompat.addDocumentStartJavaScript(page, AdShield.script(TELL, popups), setOf("*")) }.getOrNull()
     }
+
+    /** The script has the sites the person let ads on: put in again as they change. */
+    override fun shield(on: Boolean) = put()
 
     override val pointer get() = tv
 

@@ -192,6 +192,10 @@ class CastAware(first: Player) : Player, TakesFrames {
     override fun selectHeight(height: Int) = on.selectHeight(height)
     override fun changeSpeed(to: Float) = on.changeSpeed(to)
     override fun delaySubtitles(ms: Long) = on.delaySubtitles(ms)
+    // This device's own: a TV's player takes none.
+    override fun delaySound(ms: Long) = local.delaySound(ms)
+    override val soundDelayMs get() = local.soundDelayMs
+    override val delaysSound get() = on === local && local.delaysSound
     override fun look(prefs: Prefs) = local.look(prefs)
     override fun subFont(f: SubFont?) = local.subFont(f)
     override fun upscale(shaders: List<String>) = local.upscale(shaders)
@@ -214,6 +218,9 @@ class CastAware(first: Player) : Player, TakesFrames {
     /** This device's frame; none while a TV plays it. */
     override suspend fun frame(path: String) = remote == null && (local as? TakesFrames)?.frame(path) == true
     // Timed by speech here, from this device's own sound; a TV's player takes no delay.
+    override suspend fun glance() = if (remote == null) local.glance() else null
+    override val ownBars get() = local.ownBars
+    override fun startNote() = if (remote == null) local.startNote() else null
     override fun listen(ear: Ear?) = local.listen(ear)
     override suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear) = local.hearAhead(fromMs, toMs, ear)
     override suspend fun subtitleFile() = on.subtitleFile()

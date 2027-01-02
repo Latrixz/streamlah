@@ -12,17 +12,17 @@ import kotlinx.serialization.json.*
  * catalogs, and each tracker's. [id] is as it is kept in the person's settings ("explore" was TMDB's before the others came).
  */
 enum class Catalog(val id: String, val tracker: Tracker?) {
-    Nuvio("nuvio", null), Addons("addons", null), Trakt("trakt", Tracker.Trakt), Simkl("simkl", Tracker.Simkl), Tmdb("explore", Tracker.Tmdb), AniList("anilist", Tracker.AniList), Mal("mal", Tracker.Mal);
+    Nuvio("nuvio", null), Addons("addons", null), Trakt("trakt", Tracker.Trakt), Simkl("simkl", Tracker.Simkl), Tmdb("explore", Tracker.Tmdb), AniList("anilist", Tracker.AniList), Mal("mal", Tracker.Mal), Baka("mangabaka", Tracker.MangaBaka);
     /** On the switch: a service's name stays its own. */
     val label get() = when (this) { Nuvio -> "Nuvio"; Addons -> tr("Add-ons"); else -> tracker!!.label }
     /** It has something of [k]. */
     fun has(k: Exploring) = when (this) {
         Nuvio, Trakt -> k == Exploring.Films; Addons, Simkl -> k == Exploring.Films || k == Exploring.Anime
-        Tmdb -> k.tmdb; AniList -> !k.tmdb; Mal -> !k.tmdb
+        Tmdb -> k.tmdb; AniList -> !k.tmdb; Mal -> !k.tmdb; Baka -> k == Exploring.Manga || k == Exploring.Novels
     }
     /** Asked of its own service, not TMDB's or AniList's: [Catalogs] reads it. */
-    val apart get() = this == Trakt || this == Simkl || this == Mal
-    /** This build can ask it: Trakt and MyAnimeList want the app's own number there. Simkl's files are open to all. */
+    val apart get() = this == Trakt || this == Simkl || this == Mal || this == Baka
+    /** This build can ask it: Trakt and MyAnimeList want the app's own number there. Simkl's files and MangaBaka are open to all. */
     val usable get() = when (this) { Trakt, Mal -> tracker!!.client.isNotEmpty(); else -> true }
     companion object {
         fun of(id: String?) = entries.firstOrNull { it.id == id }
@@ -96,14 +96,14 @@ private val malFormats = mapOf("TV" to listOf("tv"), "MOVIE" to listOf("movie"),
 private val malStatuses = mapOf("RELEASING" to listOf("currently_airing", "currently_publishing"), "FINISHED" to listOf("finished_airing", "finished"), "NOT_YET_RELEASED" to listOf("not_yet_aired", "not_yet_published"), "HIATUS" to listOf("on_hiatus"), "CANCELLED" to listOf("discontinued"))
 
 /** The genres, topics, formats and statuses [this] can be narrowed by, for [k], in Explore's words; null: all of them, as TMDB's and AniList's. */
-fun Catalog.genresOf(k: Exploring): Set<String>? = when (this) { Catalog.Trakt -> traktGenres.keys; Catalog.Simkl -> if (k == Exploring.Anime) simklAnime.keys else simklFilms.keys; Catalog.Mal -> malGenres.keys; else -> null }
-fun Catalog.topicsOf(k: Exploring): Set<String>? = when (this) { Catalog.Trakt -> emptySet(); Catalog.Simkl -> if (k == Exploring.Anime) simklTopics.keys else emptySet(); Catalog.Mal -> malTopics.keys; else -> null }
-fun Catalog.formatsOf(): Set<String>? = when (this) { Catalog.Simkl -> simklFormats.keys; Catalog.Mal -> malFormats.keys; else -> null }
+fun Catalog.genresOf(k: Exploring): Set<String>? = when (this) { Catalog.Trakt -> traktGenres.keys; Catalog.Simkl -> if (k == Exploring.Anime) simklAnime.keys else simklFilms.keys; Catalog.Mal -> malGenres.keys; Catalog.Baka -> bakaGenres.keys + HENTAI; else -> null }
+fun Catalog.topicsOf(k: Exploring): Set<String>? = when (this) { Catalog.Trakt -> emptySet(); Catalog.Simkl -> if (k == Exploring.Anime) simklTopics.keys else emptySet(); Catalog.Mal -> malTopics.keys; Catalog.Baka -> bakaTopics; else -> null }
+fun Catalog.formatsOf(): Set<String>? = when (this) { Catalog.Simkl -> simklFormats.keys; Catalog.Mal -> malFormats.keys; Catalog.Baka -> emptySet(); else -> null }
 fun Catalog.statusesOf(): Set<String>? = when (this) { Catalog.Simkl -> simklStatuses.keys; Catalog.Mal -> malStatuses.keys; else -> null }
 /** [this] without what [c] can't be narrowed by: chosen in another catalog, it waits there. */
-fun Seek.on(c: Catalog, k: Exploring): Seek = if (!c.apart) this else copy(
+fun Seek.on(c: Catalog, k: Exploring): Seek = if (!c.apart) (if (k == Exploring.Novels) copy(language = null) else this) else copy(
     genre = genre?.takeIf { it in c.genresOf(k)!! }, topic = topic?.takeIf { it in c.topicsOf(k)!! },
-    language = language?.takeIf { k.tmdb }, format = format?.takeIf { c.formatsOf()?.contains(it) != false }, status = status?.takeIf { c.statusesOf()?.contains(it) != false },
+    language = language?.takeIf { k.tmdb || c == Catalog.Baka && it in bakaLanguages }, format = format?.takeIf { c.formatsOf()?.contains(it) != false }, status = status?.takeIf { c.statusesOf()?.contains(it) != false },
 )
 
 private fun JsonObject?.s(k: String) = (this?.get(k) as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
@@ -197,7 +197,7 @@ class Catalogs(private val platform: Platform, private val scope: CoroutineScope
 
     /** The rows of [c] for [k] with [s] chosen, told as they come ([told]); throws where none could be read. */
     suspend fun rows(c: Catalog, k: Exploring, s: Seek, told: (List<ExploreRow>) -> Unit) = when (c) {
-        Catalog.Trakt -> trakt(s, told); Catalog.Simkl -> simkl(k, s, told); Catalog.Mal -> mal(k, s, told); else -> error("not one of these")
+        Catalog.Trakt -> trakt(s, told); Catalog.Simkl -> simkl(k, s, told); Catalog.Mal -> mal(k, s, told); Catalog.Baka -> baka(k, s, told); else -> error("not one of these")
     }
     private suspend fun get(url: String, vararg head: Pair<String, String>): JsonElement = withContext(Dispatchers.Default) {
         val a = withTimeout(30_000) { platform.send(url, mapOf(agent, *head), null) }
@@ -334,6 +334,20 @@ class Catalogs(private val platform: Platform, private val scope: CoroutineScope
             if (p.first.size > PAGE * 2) { if (n == 2) Page(malTitles(p.first.drop(PAGE * 2), manga), p.second) else nodes(d.second, n - 1).let { Page(malTitles(it.first, manga), it.second) } }
             else nodes(d.second, n).let { Page(malTitles(it.first, manga), it.second) }
         }, "MyAnimeList") })
+    }
+
+    // MangaBaka
+
+    /** Told a title's other names, as its search says them: the sources are searched by them. */
+    internal var named: BakaNamed = { _, _ -> }
+    private suspend fun baka(k: Exploring, s: Seek, told: (List<ExploreRow>) -> Unit) {
+        val novels = k == Exploring.Novels
+        class Row(val name: String, val sort: String, val query: String)
+        fun from(name: String, l: String) = if (s.language != null) null else Row(name, "popularity_asc", bakaQuery(s, novels, false, bakaLanguages.getValue(l)))
+        val all = bakaQuery(s, novels, false)
+        // Five at once is as many as it takes.
+        firsts(listOfNotNull(Row(tr("Trending"), "trending_30d", all), Row(tr("Popular"), "popularity_asc", all), from(if (novels) tr("From Korea") else tr("Manhwa"), "ko"), from(if (novels) tr("From China") else tr("Manhua"), "zh"), Row(tr("Best rated"), "score_desc", all)),
+            told, { bakaList(platform, it.query, it.sort, 1, named) }) { r, p -> ExploreRow(r.name, Pager(scope, p) { n -> bakaList(platform, r.query, r.sort, n, named) }, "MangaBaka") }
     }
 
     private companion object { const val PAGE = 24; const val HOUR = 3_600_000L }

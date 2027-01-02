@@ -4,10 +4,12 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -36,13 +38,21 @@ object Ink {
     private var isGlass by mutableStateOf(false)
     private var panelColour by mutableStateOf(Color(Room.Ink.panel))
     private var onColour by mutableStateOf(Color(0xFF0B0C0F))
+    private var glowColour by mutableStateOf(Color(Accent.Lime.argb))
     /** [night]: over a video it is dark, whatever is set. */
     private var bright by mutableStateOf(false)
     /** Nothing see-through: glass's cards are as solid as what lies over a page. */
     var solid by mutableStateOf(false); private set
     /** [Prefs.glassy]: this theme as glass. */
     private var frosted by mutableStateOf(false)
-    /** [day]: by the clock, where [Prefs.timed] (light by day, the chosen dark theme or Dark at night). */
+    /** How the pages are lit, and what glass is made of ([Lights]). */
+    var lit by mutableStateOf(PageLight()); private set
+    var glassAs by mutableStateOf(GlassStyle()); private set
+    /** Panels spring, stretch and are lit under the finger, and short menus pop out of what was pressed (Bounce.kt): where everything moves, never on a TV. */
+    var springs by mutableStateOf(false)
+    /** Glass moves as a liquid ([liquidMoves]): wanted, and this device has things move freely. */
+    var flows by mutableStateOf(false)
+    /** [night]: the video player (or trailers) is shown, where there is glass only if it is wanted there too ([GlassStyle.player]). [day]: by the clock, where [Prefs.timed] (light by day, the chosen dark theme or Dark at night). */
     fun use(p: Prefs, dark: Boolean = true, night: Boolean = false, day: Boolean = !dark) {
         val own = p.theme?.takeIf { p.room == Room.Custom }?.palette()
         fun lit(r: Room) = if (r == Room.Custom) own?.light == true else r.light
@@ -56,7 +66,8 @@ object Ink {
         val now = if (!byMedia) made else p.mediaNow.color.let { c -> with(made) { Palette(base, raised, line, text, mute, if (light) deeper(c) else c, light, glowA, glowB) } }
         pal = now; isGlass = room.glass; panelColour = if (room == Room.Custom) now.raised else Color(room.panel)
         onColour = if (room == Room.Custom || byMedia) (if (luma(now.accent) > .3f) Color(0xFF0B0C0F) else Color.White) else if (room.light) Color.White else Color(0xFF0B0C0F)
-        bright = p.contrast; solid = p.solid; frosted = p.glassy
+        glowColour = if (!now.light) now.accent else if (byMedia) p.mediaNow.color else if (room != Room.Custom) Color(p.accent.argb) else now.accent.let { c -> if (luma(c) > .45f) c else Color(c.red + (1f - c.red) * .55f, c.green + (1f - c.green) * .55f, c.blue + (1f - c.blue) * .55f) }
+        bright = p.contrast; solid = p.solid || (night && !p.lights.glass.player); frosted = p.glassy; lit = p.lights.pages; glassAs = p.lights.glass
     }
     val light get() = pal.light
     val base get() = pal.base
@@ -67,6 +78,10 @@ object Ink {
     fun raisedAt(k: Float) = raised.let { it.copy(alpha = it.alpha * k) }
     /** Over a page: never see-through. */
     val panel get() = panelColour
+    /** Set into a card (a field in it, the track of a switch, a card of its own): as dark as the page; with glass on, more glass, where the page's near black was a black hole in it (Discord, KnightX). */
+    val well get() = if (glass && !Lite.on) (if (light) base.copy(alpha = .55f) else Color.White.copy(alpha = .08f)) else base
+    /** A card in a page that is as dark as a panel there: with glass on, glass as the page's other cards are. */
+    val card get() = if (glass) raised else panelColour
     val glass get() = (isGlass || frosted) && !solid
     /** The two lights the glass is over, besides [pandan]: of the theme's own colour, so Forest stays green and Coffee brown. */
     val lights get() = pal.glowA to pal.glowB
@@ -76,11 +91,23 @@ object Ink {
     /** [line] fainter by [k]: of its own see-through, never more (glass's line at 22% made 50% was a light grey under white words). */
     fun lineAt(k: Float) = line.let { it.copy(alpha = it.alpha * k) }
     val ivory get() = pal.text
-    val mute get() = pal.mute.let { if (bright) mix(it, pal.text, .55f) else it }
+    val mute get() = pal.mute.let { if (bright) mix(it, pal.text, .55f) else lit.wordsLift().let { k -> if (k > 0f && !Lite.on) mix(it, pal.text, k) else it } }
     private fun mix(a: Color, b: Color, k: Float) = Color(a.red + (b.red - a.red) * k, a.green + (b.green - a.green) * k, a.blue + (b.blue - a.blue) * k, maxOf(a.alpha, .9f))
     val pandan get() = pal.accent
+    /** [pandan] on what is dark in every theme (the readers' bars, a pill over a picture, the party's panel): a light theme's own is too deep to be read there. */
+    val glow get() = glowColour
     /** What is written on [pandan]. */
     val on get() = onColour
+    /** A warning and what went well, in words or a sign on a page: deep on a light theme, whose pale orange and green can't be read. */
+    val warn get() = if (light) Color(0xFFA85F00) else Color(0xFFFFB14A)
+    val good get() = if (light) Color(0xFF1E7A50) else Color(0xFF5FE3B5)
+    /** A colour of its own (who is online, a frame's rarity, a score) as words on a page: on a light theme made deep enough to be read, no less of its hue. */
+    fun said(c: Color): Color {
+        if (!light) return c
+        var at = c; var n = 0
+        while ((luma(base) + .05f) / (luma(at) + .05f) < 4.6f && n++ < 20) at = Color(at.red * .9f, at.green * .9f, at.blue * .9f, at.alpha)
+        return at
+    }
     val chili get() = if (light) Color(0xFFC0392B) else Color(0xFFFF6A4D)
 }
 
@@ -135,11 +162,43 @@ fun DrawScope.glassLight() {
 fun Modifier.glassy(shape: androidx.compose.ui.graphics.Shape): Modifier {
     if (Ink.solid) return background(Ink.panel, shape).border(1.dp, Ink.line, shape)
     LocalBehind.current?.let { return then(LiquidGlass(it, shape, barGlass())) }
-    val l = Ink.light
-    return background(Ink.base.copy(alpha = if (l) .8f else .78f), shape)
-        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (l) .5f else .14f), Color.White.copy(alpha = if (l) .2f else .04f))), shape)
-        .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = if (l) .95f else .34f), Color.White.copy(alpha = if (l) .35f else .06f))), shape)
+    return pane(shape, if (Ink.light) .8f else .72f, .2f)
 }
+
+/** [glassy] with small words on it over a picture (Explore's AniList | MyAnimeList): never so clear that they are lost on a white one. */
+@Composable
+internal fun Modifier.wordsGlass(shape: androidx.compose.ui.graphics.Shape): Modifier {
+    val behind = LocalBehind.current
+    if (Ink.solid || behind == null) return glassy(shape)
+    return then(LiquidGlass(behind, shape, barGlass().let { g -> g.copy(tint = g.tint.copy(alpha = g.tint.alpha.coerceAtLeast(if (Ink.light) .72f else .66f))) }))
+}
+
+/** What lies over a picture at the top of a wide page (Explore's category, switch and Filters on a computer and a television): glass thick enough for words, else a ground nothing is seen through. [Ink.raised] alone is a faint white with glass on, lost on a bright cover. */
+internal fun Modifier.overArt(shape: androidx.compose.ui.graphics.Shape): Modifier = thickPane(shape, Ink.raised.compositeOver(Ink.base))
+
+/** Glass where nothing behind it can be blurred: only a tint, its colour, its edge's light and how see-through as the glass is set; never clearer than words can be read on. On a dark theme lit through: the page's own near black over a page was a black pane (Discord, KnightX). */
+private fun Modifier.pane(shape: androidx.compose.ui.graphics.Shape, thick: Float, clears: Float, /** Much to read on it, small and grey too: less light and colour in it. */ words: Boolean = false, /** How much white a dark theme's colour has in it. */ light: Float = .12f): Modifier {
+    val l = Ink.light; val d = Ink.glassAs.dials
+    val veil = if (d.clear <= 50) thick + (.97f - thick) * (50 - d.clear) / 50f else thick - clears * (d.clear - 50) / 50f
+    val own = if (l) Ink.base else mixed(Ink.base, Color.White, light)
+    val of = d.colour(Ink.pandan)?.let { mixed(own, it, if (words) .2f else .3f) } ?: own; val rim = d.rim / 50f
+    return background(of.copy(alpha = veil), shape)
+        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (l) .5f else if (words) .09f else .14f), Color.White.copy(alpha = if (l) .2f else if (words) .02f else .04f))), shape)
+        .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = ((if (l) .95f else .34f) * rim).coerceAtMost(1f)), Color.White.copy(alpha = ((if (l) .35f else .06f) * rim).coerceAtMost(1f)))), shape)
+}
+
+/** A menu's or a card's over a page where the page isn't kept to be blurred ([panelled]): thick, as there is much to read on it. */
+internal fun Modifier.thickPane(shape: androidx.compose.ui.graphics.Shape, /** What it is without glass. */ plain: Color = Ink.panel): Modifier = if (!Ink.glass || Lite.on) background(plain, shape) else pane(shape, .9f, .08f, words = true)
+
+/** A panel's over the video (its settings, effects, cards with choices): the video seen through it, as the page is through the app's other menus (Discord, KnightX: it was solid beside them).
+ *  Darker than [thickPane] for that: the video is the light in it, and white words are read over a white scene too. */
+internal fun Modifier.videoPane(shape: androidx.compose.ui.graphics.Shape, /** What it is without glass. */ plain: Color = Ink.base): Modifier = if (!Ink.glass || Lite.on) background(plain, shape) else pane(shape, VIDEO_VEIL, .06f, words = true, light = .02f)
+internal const val VIDEO_VEIL = .84f
+
+/** A card that floats over a page: [Ink.panel] with a line around it and its shadow ([lift]); with glass on, glass (whose shadow would be seen through it). */
+@Composable
+fun Modifier.floating(shape: androidx.compose.ui.graphics.Shape, lift: androidx.compose.ui.unit.Dp = 0.dp): Modifier =
+    if (Ink.glass && !Lite.on) panelled(shape) else (if (lift > 0.dp) shadow(lift, shape) else this).background(Ink.panel, shape).border(1.dp, Ink.line, shape)
 
 @Immutable
 class Type(display: FontFamily, body: FontFamily, ivory: Color, mute: Color, at: androidx.compose.ui.text.intl.LocaleList?, big: Boolean = false) {
@@ -168,16 +227,25 @@ val LocalTabsBelow = staticCompositionLocalOf { false }
 @Composable fun railed() = LocalWide.current && !LocalTabsBelow.current
 
 @Composable
-fun rememberType(big: Boolean = false, letters: AppLetters = AppLetters.Own): Type {
+fun rememberType(big: Boolean = false, letters: AppLetters = AppLetters.Own): Type = typeOf(facesOf(letters), Ink.ivory, Ink.mute, big)
+
+/** The letters of titles, and of the rest. */
+@Composable
+fun facesOf(letters: AppLetters): Pair<FontFamily, FontFamily> {
     val ownDisplay = FontFamily(Font(Res.font.display_bold, FontWeight.Bold))
     val ownBody = FontFamily(Font(Res.font.body_400, FontWeight.Normal), Font(Res.font.body_600, FontWeight.SemiBold))
-    val (display, body) = when (letters) {
+    return when (letters) {
         AppLetters.Own -> ownDisplay to ownBody
         AppLetters.Device -> FontFamily.Default to FontFamily.Default
         AppLetters.Serif -> FontFamily.Serif to FontFamily.Serif
         else -> lettersOf(letters) ?: (ownDisplay to ownBody)
     }
-    val ivory = Ink.ivory; val mute = Ink.mute
+}
+
+/** [Type] in letters and inks of one's own (a look of Music's player). */
+@Composable
+fun typeOf(faces: Pair<FontFamily, FontFamily>, ivory: Color, mute: Color, big: Boolean): Type {
+    val (display, body) = faces
     // Chinese, Japanese and Korean share characters that each draws its own way.
     val code = Lang.code
     return remember(display, body, ivory, mute, code, big) { Type(display, body, ivory, mute, if (code == "en") null else androidx.compose.ui.text.intl.LocaleList(when (code) { "zh" -> "zh-Hans"; else -> code }), big) }

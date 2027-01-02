@@ -44,7 +44,7 @@ class Seed(val title: Title, val weight: Double, val at: Long, val watched: Bool
 private const val LIKED_FROM = 8
 private const val DISLIKED_TO = 4
 /** A title For you suggests: how well it fits, and the names of the profile's titles that point to it, the most first. */
-@Immutable class Suggestion(val title: Title, val score: Double, val because: List<String>)
+@Immutable class Suggestion(val title: Title, val score: Double, val because: List<String>, /** For adults, as TMDB or AniList says. */ val adult: Boolean = false)
 
 /** For you's answer for one kind (films and shows, or anime): the best first, the rows of Because you watched, and the genres it sees most. */
 @Immutable class Picks(
@@ -121,13 +121,13 @@ fun rankForYou(seeds: List<Pair<Seed, Seeded>>, seenKeys: Set<String>, seenNames
     }
     val scores = acc.mapValues { score(it.value) }
     val out = acc.values.filter { it.sum > 0 && !no(it.c.title) && !seen(it.c.title) }
-    val all = out.map { a -> Suggestion(a.c.title, scores.getValue(a.c.title.key), a.by.entries.sortedByDescending { it.value }.map { it.key }.take(2)) }.sortedByDescending { it.score }
+    val all = out.map { a -> Suggestion(a.c.title, scores.getValue(a.c.title.key), a.by.entries.sortedByDescending { it.value }.map { it.key }.take(2), a.c.adult) }.sortedByDescending { it.score }
     // Because you watched: two of the four last watched, other ones each day; each its own recommendations, in this profile's order.
     val watched = liked.filter { it.first.watched }.sortedByDescending { it.first.at }.distinctBy { plain(it.first.title.name) }.take(4)
     val rows = if (watched.isEmpty()) emptyList() else {
         val n = watched.size
         listOf(day.mod(n), (day + 1).mod(n)).distinct().map { watched[it] }.mapNotNull { (s, info) ->
-            val l = info.recs.filter { c -> !no(c.title) && (!c.adult || adult) && !seen(c.title) && (acc[c.title.key]?.sum ?: 0.0) > 0 }.map { c -> Suggestion(c.title, scores[c.title.key] ?: 0.0, listOf(s.title.name)) }.sortedByDescending { it.score }
+            val l = info.recs.filter { c -> !no(c.title) && (!c.adult || adult) && !seen(c.title) && (acc[c.title.key]?.sum ?: 0.0) > 0 }.map { c -> Suggestion(c.title, scores[c.title.key] ?: 0.0, listOf(s.title.name), c.adult) }.sortedByDescending { it.score }
             if (l.size >= 4) s.title.name to l else null
         }
     }

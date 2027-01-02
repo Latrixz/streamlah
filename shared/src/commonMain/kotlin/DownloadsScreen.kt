@@ -74,7 +74,7 @@ fun sizeName(s: Int) = if (s == 0) tr("The best there is") else "${s}p"
 /** Asks which, how large, and whether it fits, and begins. */
 fun askDownload(store: Store, nav: Nav, t: Title, choices: List<Pair<String, List<Episode>>>, film: Boolean, art: String?, reading: Boolean, chosen: Int = 0, hint: String? = null, seeKept: Boolean = false, pool: List<Episode> = emptyList()) {
     val kept = choices.filter { it.second.isNotEmpty() }
-    if (kept.isEmpty()) { if (seeKept) { nav.stack.clear(); nav.showDownloads() } else store.notice = tr("There is nothing left to download"); return }
+    if (kept.isEmpty()) { if (seeKept) { nav.toDownloads() } else store.notice = tr("There is nothing left to download"); return }
     nav.downloadAsk = DownloadAsk(t, kept, chosen.coerceIn(0, kept.size - 1), film, art, reading, hint, seeKept, pool)
 }
 
@@ -288,7 +288,7 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
                 if (!a.reading && list.size == 1) MenuRow(tr("Stream"), Icons.lines, value = tr("Picked for you"), opens = true) { choosing = true; close(); chooseStream(store, nav, store.scope, a.t, list, a.film, a.art, found!!) { nav.downloadAsk = a } } else null,
                 // Over mobile data or not, where this device has it.
                 if (store.platform.hasMobile) MenuRow(tr("Only over Wi-Fi"), Icons.wifi, toggle = store.prefs.downloadWifi) { store.setPrefs { it.copy(downloadWifi = !it.downloadWifi) } } else null,
-                if (a.seeKept) MenuRow(tr("See what is downloaded"), Icons.download, opens = true) { close(); nav.stack.clear(); nav.showDownloads() } else null)
+                if (a.seeKept) MenuRow(tr("See what is downloaded"), Icons.download, opens = true) { close(); nav.toDownloads() } else null)
             if (more.isNotEmpty()) MenuCard(more)
         } }
         Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
@@ -395,7 +395,7 @@ private fun ColumnScope.SubtitleChooser(nav: Nav, langs: List<String>, offered: 
         val shown = own + others
         MenuCard(shown.mapIndexed { i, l ->
             val on = l in langs; val online = on && offered != null && l !in has
-            MenuRow(tr(l), tick = on, waiting = on && offered == null, valueHue = if (online) Hue.amber else null, focus = if (i == 0) first else null,
+            MenuRow(tr(l), tick = on, waiting = on && offered == null, valueHue = if (online) Ink.said(Hue.amber) else null, focus = if (i == 0) first else null,
                 value = if (l == keptFor) tr("To translate from") else if (!on) null else if (online) tr("Search online") else if (l in inVideo) tr("In the video") else source) { change(if (on) langs - l else langs + l) }
         } + MenuRow(tr("More languages"), Icons.plus, opens = true, focus = if (shown.isEmpty()) first else null) {
             // Its source's others first, saying so.
@@ -439,7 +439,7 @@ private fun ColumnScope.SoundChooser(nav: Nav, sounds: List<String>, has: List<S
             MenuRow(tr("All languages"), one = every) { change(listOf(ALL_SOUNDS)) }))
         MenuCard(shown.map { l ->
             val on = l in chosen; val lacks = on && has.isNotEmpty() && l !in has
-            MenuRow(tr(l), tick = on, valueHue = if (lacks) Hue.amber else null, value = if (l in has) source else if (lacks) tr("Not in this video") else null) { change(if (on) chosen - l else chosen + l) }
+            MenuRow(tr(l), tick = on, valueHue = if (lacks) Ink.said(Hue.amber) else null, value = if (l in has) source else if (lacks) tr("Not in this video") else null) { change(if (on) chosen - l else chosen + l) }
         } + MenuRow(tr("More languages"), Icons.plus, opens = true) {
             val rest = languagesOf.keys.filter { it !in shown }.sortedBy { tr(it) }
             nav.sheet = Sheet(tr("More languages"), null, rest.map { l -> tr(l) to { if (l !in own) own += l; change(chosen + l) } })
@@ -489,7 +489,7 @@ private fun TranslateTooCard(t: Title, nav: Nav) {
                 Chip(translatorName(store), false, after = Icons.down) { chooseTranslator(store, nav) }
             }
             val ai = ownAiOf(p, store.saved.keys)
-            if (manga) Txt(tr("Each page's words are read and translated once it is downloaded: a chapter takes a few minutes."), type.small.copy(color = Hue.amber), Modifier.padding(horizontal = 16.dp), 4)
+            if (manga) Txt(tr("Each page's words are read and translated once it is downloaded: a chapter takes a few minutes."), type.small.copy(color = Ink.said(Hue.amber)), Modifier.padding(horizontal = 16.dp), 4)
             else Txt(if (ai?.onDevice == true) tr("Each chapter is translated on this device; nothing is sent.") else if (ai != null) tr("Each chapter's words are sent to your own AI at {1}.", aiPlace(ai)) else tr("Each chapter's words are sent to Google Translate, free and without an account."), type.small, Modifier.padding(horizontal = 16.dp), 4)
             Txt(tr("Kept beside each chapter, so it reads translated with no connection."), type.small, Modifier.padding(horizontal = 16.dp), 4)
         }
@@ -650,7 +650,7 @@ fun DownloadRow(d: Download, named: Boolean, nav: Nav, modifier: Modifier = Modi
             else if (d.translating) DownloadBar(d.copy(state = Saved2.Running, part = if (d.toTurn > 0) d.turned.toFloat() / d.toTurn else 0f), Modifier.padding(top = 7.dp, bottom = 3.dp))
             // How far, and beside it how fast and how long it has to go.
             Row(Modifier.padding(top = 2.dp), Arrangement.spacedBy(10.dp)) {
-                Txt(said(d), type.small.copy(color = if (d.state == Saved2.Failed) Ink.chili else if (done && d.unsaid > 0) Hue.amber else Ink.mute), Modifier.weight(1f), 2)
+                Txt(said(d), type.small.copy(color = if (d.state == Saved2.Failed) Ink.chili else if (done && d.unsaid > 0) Ink.said(Hue.amber) else Ink.mute), Modifier.weight(1f), 2)
                 paceText(all, d)?.let { Txt(it, type.small, maxLines = 2) }
             }
             // Its subtitles, pressed to see and change them.
@@ -679,12 +679,12 @@ private fun TextsLine(d: Download, onClick: () -> Unit) {
     val doing = store.downloads.translating[d.id]
     // What couldn't be had, and what is being made: in amber after them.
     val short = d.missing.filter { it !in names && it != doing?.first }
-    val hue = if (names.isEmpty() && !burnt) Hue.amber else Ink.ivory
+    val hue = if (names.isEmpty() && !burnt) Ink.said(Hue.amber) else Ink.ivory
     if (names.isNotEmpty() && (short.isNotEmpty() || doing != null)) Row(Modifier.padding(top = 8.dp).pressable(9.dp, onClick = onClick).background(Ink.ivory.copy(alpha = .08f), RoundedCornerShape(9.dp)).padding(horizontal = 9.dp, vertical = 5.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
         Icon(Icons.captions, 15.dp, Ink.ivory)
         Txt(androidx.compose.ui.text.buildAnnotatedString {
             append(names.joinToString("  ·  ") { tr(it) })
-            pushStyle(androidx.compose.ui.text.SpanStyle(color = Hue.amber)); run {
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = Ink.said(Hue.amber))); run {
                 for (l in short) append("  ·  " + tr("{1} not found", tr(l)))
                 doing?.let { (l, p) -> append("  ·  " + tr("{1}: translating, {2}%", tr(l), (p * 100).toInt())) }
             }; pop()
@@ -794,7 +794,7 @@ fun DownloadsPill(nav: Nav, modifier: Modifier = Modifier) {
     // The person's own downloads in the bar; songs fetched by themselves from what the other devices have, a card a moment, then a ring.
     val going = running.filter { !it.quiet }
     if (going.isNotEmpty()) {
-        DownloadsBar(going, going.sumOf { all.rate(it) }, modifier.swipeAway(Unit) { all.away = running.map { it.id }.toSet() }, { nav.stack.clear(); nav.showDownloads() }) { all.pauseAll() }
+        DownloadsBar(going, going.sumOf { all.rate(it) }, modifier.swipeAway(Unit) { all.away = running.map { it.id }.toSet() }, { nav.toDownloads() }) { all.pauseAll() }
         return
     }
     val fetched = running.filter { it.quiet }

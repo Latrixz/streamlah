@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
@@ -62,7 +63,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     LaunchedEffect(r) {
         if (!r.partial) return@LaunchedEffect
         val d = try { store.details(r.title) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return@LaunchedEffect
-        val at = d.episodes.indexOfFirst { it.data == chapter.data }.takeIf { it >= 0 } ?: d.episodes.indexOfFirst { it.number != null && it.number == chapter.number }
+        val at = d.episodes.indexOfFirst { it.data == chapter.data }.takeIf { it >= 0 } ?: sameAddress(d.episodes, chapter.data)?.let(d.episodes::indexOf) ?: d.episodes.indexOfFirst { it.number != null && it.number == chapter.number }
         if (at >= 0) { r.chapters = d.episodes; r.index = at }
     }
     var raw by remember(chapter.data) { mutableStateOf<List<Passage>?>(null) }
@@ -155,14 +156,14 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         return Bookmark(r.title, chapter.data, chapter.name, chapter.season, chapter.number, page = i, within = ((i + .5f) / count.coerceAtLeast(1)).coerceIn(0f, 1f), words = words)
     }
     // Its highlights, where their words are in what is shown (translated, the original's aren't).
-    val marks = remember(store.saved.bookmarks, store.saved.profile, store.space, text, chapter.data) { store.bookmarks(r.title).filter { it.second.mark != null && it.second.data == chapter.data }.mapNotNull { (k, b) -> spanOf(b, text.orEmpty())?.let { k to it } } }
-    val lines = remember(marks, text) { linesOf(marks.map { (k, s) -> s to (store.saved.bookmarks[k]?.mark?.pen ?: Pen.Orange) }, text.orEmpty()) }
+    val marks = remember(store.bookmarked, store.saved.profile, store.space, text, chapter.data) { store.bookmarks(r.title).filter { it.second.mark != null && it.second.data == chapter.data }.mapNotNull { (k, b) -> spanOf(b, text.orEmpty())?.let { k to it } } }
+    val lines = remember(marks, text) { linesOf(marks.map { (k, s) -> s to (store.bookmarked[k]?.mark?.pen ?: Pen.Orange) }, text.orEmpty()) }
     // Words chosen to copy (or highlight): the reader's own bar over them.
     val chosen = remember(chapter.data) { ChosenWords() }
     OwnWordsBar()
     SideEffect { chosen.passed = shown && store.platform.keyed }
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    val keptHere = store.space == null && count > 0 && store.bookmarks(r.title).any { it.second.mark == null && it.second.data == chapter.data && it.second.page == (mark?.first ?: 0) }
+    val keptHere = count > 0 && store.bookmarks(r.title).any { it.second.mark == null && it.second.data == chapter.data && it.second.page == (mark?.first ?: 0) }
     // Gone to straight, along the bar: where it was read before the first of such jumps, for Back to; the place the bar is held at,
     // before it is let go; and while it goes, no scrolling of the person's (the bars stay).
     var back by remember(chapter.data) { mutableStateOf<Left?>(null) }
@@ -187,7 +188,9 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         list.animateScrollToItem(i + 1); list.animateScrollBy(-h * .2f)
     }
     // Read aloud in the language it is shown in.
-    val lang = if (into != null && translated != null) into else source
+    val ofBook = if (r.title.ownBook) store.ownBooks.book(r.title.url)?.lang else null
+    val written = remember(raw, source, ofBook) { languageRead(source, ofBook, store.platform.language, Lang.code, raw.orEmpty().asSequence().filterIsInstance<Passage.Text>().take(40).map { it.text }.toList()) }
+    val lang = if (into != null && translated != null) into else written
     // The words the spot is in: translated (or shown as the original again) while it is read, it goes on in the new words from as far.
     var spoken by remember(chapter.data) { mutableStateOf<List<Passage>?>(null) }
     LaunchedEffect(aloud, chapter.data, count, restart, text) {
@@ -209,10 +212,10 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                 // The next sentence asked for while this one is said: an online voice takes a moment to answer.
                 val after = parts.getOrNull(k + 1)?.let { x.text.substring(it.first, it.last + 1) }
                     ?: all.drop(i + 1).firstNotNullOfOrNull { (it as? Passage.Text)?.text?.let { t -> sentences(t).firstOrNull()?.let { r -> t.substring(r.first, r.last + 1) } } }
-                if (after != null) launch { runCatching { v.prepare(after, lang, store.prefs.bookRate, lang?.let { store.prefs.bookVoices[it] }) } }
+                if (after != null) launch { runCatching { v.prepare(after, lang, store.prefs.bookRate, store.prefs.bookVoices[lang]) } }
                 // Only onward: a word told late, or counted again from somewhere else, never lights one behind.
                 var last = -1
-                v.say(x.text.substring(s.first, s.last + 1), lang, store.prefs.bookRate, lang?.let { store.prefs.bookVoices[it] }) { a, b -> if (a > last) { last = a; word = (s.first + a) until (s.first + b) } }
+                v.say(x.text.substring(s.first, s.last + 1), lang, store.prefs.bookRate, store.prefs.bookVoices[lang]) { a, b -> if (a > last) { last = a; word = (s.first + a) until (s.first + b) } }
             }
         }
         // The chapter said: on to the next, still aloud.
@@ -359,7 +362,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         if (panel) return@onPreviewKeyEvent false
         if (chosen.card != null && k.key == Key.Escape) { if (k.type == KeyEventType.KeyDown) chosen.letGo(); return@onPreviewKeyEvent true }
         // B, on a keyboard: a bookmark at the paragraph at the top, or taken away; from the bars too.
-        if (k.key == Key.B) { if (k.type == KeyEventType.KeyDown && count > 0 && store.space == null) markHere(store, nav, here()); return@onPreviewKeyEvent true }
+        if (k.key == Key.B) { if (k.type == KeyEventType.KeyDown && count > 0) markHere(store, nav, here()); return@onPreviewKeyEvent true }
         if (shown && (topIn || bottomIn || midIn)) {
             if (k.key != Key.Back && k.key != Key.Escape) return@onPreviewKeyEvent false
             // A place held on the bar is let go of first.
@@ -441,40 +444,38 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
             fade = true, sides = maxOf(24.dp, sideRoom), high = if (paged) 30.dp else 26.dp, above = if (paged) 6.dp + endRoom else 0.dp, plain = paged) { if (paged) null else tr("{1}%", (within * 100).toInt()) }
         if (short) MemoryShortBar(Modifier.align(Alignment.TopCenter), { google = true }, { again++ })
         // Over words chosen: the pens (another colour, or the one they have, which takes it away), and what they mean, are called or say. Where which words can't be told, a bookmark at their paragraph.
-        if (chosen.bar != null || chosen.card != null) WordsChosen(store, nav, r.title, chosen, origin, got.orEmpty(), raw, lang, terms, plain = into == null, pens = if (count > 0 && store.space == null) ChosenPens(marks, ::here) { if (paged) turns.page() else 0 } else null)
+        if (chosen.bar != null || chosen.card != null) WordsChosen(store, nav, r.title, chosen, origin, got.orEmpty(), raw, lang, terms, plain = into == null, pens = if (count > 0) ChosenPens(marks, ::here) { if (paged) turns.page() else 0 } else null)
         // Over the bars, as high as they are: the way back from a jump, and reading aloud's own small bar (over the words without them).
         var barsHigh by remember { mutableIntStateOf(0) }
         Column(Modifier.align(Alignment.BottomCenter).onFocusChanged { midIn = it.hasFocus }
             .then(if (shown) Modifier.padding(bottom = with(density) { barsHigh.toDp() } + 14.dp) else Modifier.navigationBarsPadding().padding(bottom = if (p.ambience.clock.on) 40.dp else 22.dp)), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             val from = back
             if (shown && from != null) Row(Modifier.pressable(20.dp) { goBack(); if (store.platform.keyed) toBar++ }
-                .background(Color(0xE6000000), RoundedCornerShape(20.dp)).padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                Icon(Icons.back, 16.dp, Ink.pandan)
+                .smokeGlass(RoundedCornerShape(20.dp), Color(0xE6000000), PAGE_VEIL).padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Icon(Icons.back, 16.dp, Ink.glow)
                 Txt(if (paged) tr("Back to page {1}", turns.spreadOf(from.place) * turns.per + 1) else tr("Back to {1}%", from.percent ?: (from.place.at * 100 / count.coerceAtLeast(1))), type.small.copy(color = Color.White))
             }
             // Reading aloud: its own small bar.
             if (voice != null && (aloud || spot != null)) Row(
-                Modifier.background(Color(0xF0000000), RoundedCornerShape(26.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+                Modifier.smokeGlass(RoundedCornerShape(26.dp), Color(0xF0000000), PAGE_VEIL).padding(horizontal = 8.dp, vertical = 4.dp),
                 Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
             ) {
                 PlayerKey(if (aloud) Icons.pause else Icons.play, if (aloud) tr("Pause") else tr("Read aloud"), 44, Color.White) { aloud = !aloud }
                 val rates = listOf(.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
                 Box(Modifier.pressable(16.dp) { store.setPrefs { it.copy(bookRate = rates[(rates.indexOf(it.bookRate) + 1) % rates.size]) }; if (aloud) restart++ }
                     .background(Color.White.copy(alpha = .14f), RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 7.dp)) { Txt(speedLabel(p.bookRate), type.small.copy(color = Color.White)) }
-                if (lang != null) {
-                    val chosen = voiceFor(voices, p.bookVoices[lang], lang, store.platform.language)
-                    Box(Modifier.pressable(16.dp) { chooseVoice(store, nav, voice, lang, voices, reading = aloud) { if (aloud) restart++ } }
-                        .background(Color.White.copy(alpha = .14f), RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 7.dp)) {
-                        Txt(voices.firstOrNull { it.id == chosen }?.name ?: tr("Voice"), type.small.copy(color = Color.White))
-                    }
+                val chosen = voiceFor(voices, p.bookVoices[lang], lang, store.platform.language)
+                Box(Modifier.pressable(16.dp) { chooseVoice(store, nav, voice, lang, voices, reading = aloud) { if (aloud) restart++ } }
+                    .background(Color.White.copy(alpha = .14f), RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 7.dp)) {
+                    Txt(voices.firstOrNull { it.id == chosen }?.name ?: tr("Voice"), type.small.copy(color = Color.White))
                 }
-                if (voice.canGoOnline && count > 0) PlayerKey(Icons.download, tr("Save as audio"), 44, Color.White) { saveAudio() }
+                if ((voice.canGoOnline || voice.recordsAtOnce > 0) && count > 0) PlayerKey(Icons.download, tr("Save as audio"), 44, Color.White) { saveAudio() }
                 PlayerKey(Icons.close, tr("Stop reading aloud"), 44, Color.White) { aloud = false; spot = null; word = null }
             }
         }
         if (shown) {
             Column(Modifier.fillMaxWidth().onFocusChanged { topIn = it.hasFocus }) {
-            Row(Modifier.fillMaxWidth().background(Color(0xE6000000)).clearOfTop().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().smokeGlass(RectangleShape, Color(0xE6000000), PAGE_VEIL, rim = false).clearOfTop().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 BackKey(nav)
                 // The chapter's name opens the list of them, to go to any.
                 Box(Modifier.weight(1f)) { Row(Modifier.focusRequester(barFirst).pressable(10.dp) {
@@ -488,14 +489,14 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                     Icon(Icons.down, 18.dp, Color.White.copy(alpha = .7f))
                 } }
                 // A bookmark at the paragraph at the top (lit where there is one), or taken away.
-                if (count > 0 && store.space == null) PlayerKey(Icons.bookmark, if (keptHere) tr("Remove bookmark") else tr("Bookmark"), 40, if (keptHere) Ink.pandan else Color.White) { markHere(store, nav, here()) }
+                if (count > 0) PlayerKey(Icons.bookmark, if (keptHere) tr("Remove bookmark") else tr("Bookmark"), 40, if (keptHere) Ink.glow else Color.White) { markHere(store, nav, here()) }
             }
             if (r.preview) ReaderPreview(r.title, chapter, nav, { if (store.platform.keyed) toBar++ }) { r.preview = false; opened(); if (count > 0) left(chapter, (within * WHOLE).toLong().coerceIn(1, WHOLE), WHOLE, within) }
             }
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onFocusChanged { bottomIn = it.hasFocus }.onSizeChanged { barsHigh = it.height }.background(Color(0xE6000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onFocusChanged { bottomIn = it.hasFocus }.onSizeChanged { barsHigh = it.height }.smokeGlass(RectangleShape, Color(0xE6000000), PAGE_VEIL, rim = false).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(2.dp)) {
                 // Dimmed while the bar is held: the card over it says what is there.
                 AmbienceBar(store, Modifier.padding(bottom = 6.dp).graphicsLayer { alpha = if (held.value != null) .25f else 1f })
-                if (!text.isNullOrEmpty()) NovelBar(text, paged, turns, within, held, rtl, letters, if (store.space == null) store.bookmarks(r.title).map { it.second }.filter { it.data == chapter.data } else emptyList(), ::goTo)
+                if (!text.isNullOrEmpty()) NovelBar(text, paged, turns, within, held, rtl, letters, store.bookmarks(r.title).map { it.second }.filter { it.data == chapter.data }, ::goTo)
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     PlayerKey(Icons.previous, tr("Chapter before"), 40, if (before != null) Color.White else Color.White.copy(alpha = .3f)) { go(r.index - 1) }
                     Box(Modifier.weight(1f)) { if (count > 0) NovelWhere(nav, paged, turns, within, held, ::goTo) }
@@ -503,7 +504,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                     if (voice != null) PlayerKey(if (aloud) Icons.pause else Icons.sound, if (aloud) tr("Pause") else tr("Read aloud"), 40, Color.White) { aloud = !aloud }
                     // The reader's settings, as the manga reader's: a gear.
                     PlayerKey(Icons.settings, tr("Reader settings"), 40, Color.White) { panel = true }
-                    PlayerKey(PlayerIcons.translate, if (translating) tr("Translating…") else tr("Translate"), 40, if (into != null) Ink.pandan else Color.White) { turnTranslate(store, nav, false) }
+                    PlayerKey(PlayerIcons.translate, if (translating) tr("Translating…") else tr("Translate"), 40, if (into != null) Ink.glow else Color.White) { turnTranslate(store, nav, false) }
                     PlayerKey(Icons.next, tr("Next chapter"), 40, if (next != null) Color.White else Color.White.copy(alpha = .3f)) { go(r.index + 1) }
                 }
             }
@@ -539,8 +540,7 @@ private fun WordsChosen(store: Store, nav: Nav, t: Title, chosen: ChosenWords, o
         }
         nav.term = TermAsk(t, word = if (sentence == null) w else "", sentence = sentence, said = if (sentence == null) "" else w, plain = plain); chosen.letGo()
     }
-    // Into the language novels are read in, else the app's, else English: the first the page isn't in already.
-    val into = listOf(translateTarget(store.prefs), Lang.code, "en").firstOrNull { it != lang }
+    val into = wordsInto(store.prefs, lang)
     fun ask(translated: Boolean) {
         val at = chosen.spot ?: return
         last = word?.let { w -> span?.let { w to it } }
@@ -548,7 +548,7 @@ private fun WordsChosen(store: Store, nav: Nav, t: Title, chosen: ChosenWords, o
         chosen.card = WordAsk(at, if (translated) chosen.words() else word ?: return, begins, translated)
     }
     val under = pens?.let { p -> span?.let { s -> p.marks.filter { s in it.second }.map { it.first } } }.orEmpty()
-    val pen = under.firstOrNull()?.let { store.saved.bookmarks[it]?.mark?.pen }
+    val pen = under.firstOrNull()?.let { store.bookmarked[it]?.mark?.pen }
     ChosenBar(chosen, origin, ChosenDoes(pen, pens?.let { p -> { c ->
         if (under.isNotEmpty() && c == pen) { under.forEach(store::removeBookmark); store.notice = tr("Highlight removed") }
         else if (under.isNotEmpty()) store.recolour(under, c)
@@ -556,7 +556,7 @@ private fun WordsChosen(store: Store, nav: Nav, t: Title, chosen: ChosenWords, o
         else chosen.passage(p.page())?.let { markHere(store, nav, p.here(it)) }
         chosen.letGo()
     } }, define = if (word != null) ({ ask(false) }) else null, glossary = if (word != null) ::add else null, translate = if (into != null) ({ ask(true) }) else null))
-    WordCard(chosen, origin, lang, into, own?.second, ::add, if (about != null) ::add else null)
+    WordCard(chosen, origin, nav, lang, own?.second, ::add, if (about != null) ::add else null)
 }
 
 /** Where a novel was read before the bar was used: the place in its words, and scrolled, how far down it was, exactly. */

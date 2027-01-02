@@ -97,4 +97,4 @@ private fun Head(name: String) = Txt(name.uppercase(), LocalType.current.small.c
 
 @Composable
 private fun Round(icon: androidx.compose.ui.graphics.vector.ImageVector, what: String, size: Dp = 42.dp, onClick: () -> Unit) =
-    Box(Modifier.pressable(size / 2, onClick = onClick).semantics { contentDescription = what }.size(size).background(Ink.base, CircleShape), Alignment.Center) { Icon(icon, 18.dp, Ink.ivory) }
+    Box(Modifier.pressable(size / 2, onClick = onClick).semantics { contentDescription = what }.size(size).background(Ink.well, CircleShape), Alignment.Center) { Icon(icon, 18.dp, Ink.ivory) }

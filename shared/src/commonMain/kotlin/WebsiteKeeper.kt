@@ -58,7 +58,9 @@ class WebsiteKeeper(private val store: Store) {
     val signedIn = mutableStateMapOf<String, Boolean>()
 
     init {
-        store.library.website = { s -> if (s.site?.api == TrpcSite.API) TrpcShelf(platform, s) { url -> streamsOn(url) }.also { ahead() } else if (s.site?.api == AtsuSite.API) AtsuShelf(platform, s) else if (s.site?.tvBox == true) TvBoxShelf(platform, s) else platform.dom?.let { dom -> WebsiteShelf(platform, s, dom) { url -> streamsOn(url) }.also { ahead() } } }
+        store.library.website = { s -> if (s.site?.api == TrpcSite.API) TrpcShelf(platform, s) { url -> streamsOn(url) }.also { ahead() } else if (s.site?.api == AtsuSite.API) AtsuShelf(platform, s)
+            else if (s.site?.api == AnimeZoneSite.API) AnimeZoneShelf(platform, s, ::playersOn).also { ahead() }
+            else if (s.site?.tvBox == true) TvBoxShelf(platform, s) else platform.dom?.let { dom -> WebsiteShelf(platform, s, dom) { url -> streamsOn(url) }.also { ahead() } } }
         store.library.kept = { s -> if (s.kind.web) store.scope.launch { took(s) } }
         store.scope.launch { loadSignIns() }
     }
@@ -145,7 +147,8 @@ class WebsiteKeeper(private val store: Store) {
             // One added already keeps the kind it was given ([SiteReader.keptKind]).
             try { l.map = lookAtSite(platform, platform.dom!!, address, ::catchOn, { l.comics = true }) { step, said -> l.steps[step] = said }.let { m -> 
                 if (m.tvBox && !l.box) boxed()
-                if (m.tvBox) m else m.copy(kind = SiteReader.keptKind(m.kind, all.firstOrNull { it.id == l.id }?.site?.kind)) } }
+                // Nor one whose kind its API says: AnimeZone, kept as a site of comics before (issue 74).
+                if (m.tvBox || m.api == AnimeZoneSite.API) m else m.copy(kind = SiteReader.keptKind(m.kind, all.firstOrNull { it.id == l.id }?.site?.kind)) } }
             catch (e: CancellationException) { throw e } catch (x: Throwable) { l.map = SiteMap(); l.steps[SiteStep.Opens] = StepSaid(StepState.None, x::class.simpleName ?: "Error") }
             // Not inside a private space: the file isn't sealed, and would say which site was looked at.
             if (store.space == null) l.map?.let { saveDiagnostic(l, it) }
@@ -345,10 +348,20 @@ class WebsiteKeeper(private val store: Store) {
             dry.remove(host)
             return got
         }
+        return played(players, url, choices, sounds)
+    }
+
+    /** What an episode's [players] play, named by its site's API and not its [page] (AnimeZone's): in the person's sound, best first. */
+    suspend fun playersOn(players: List<String>, page: String, choices: Map<String, SiteReader.PlayerChoice>): Streams {
+        val first = SiteReader.byChoice(players, choices, soundLanguages(store.prefs)).take(8)
+        return played(first, page, choices, first.mapNotNull { choices[it]?.audio }.distinct().size > 1)
+    }
+
+    private suspend fun played(players: List<String>, url: String, choices: Map<String, SiteReader.PlayerChoice>, sounds: Boolean): Streams {
         val found = coroutineScope { players.map { p -> async { runCatching { withTimeout(40_000) { fromPlayer(p, url) } }.getOrNull()?.let { chosen(it, p, choices[p], sounds) } } }.awaitAll() }.filterNotNull()
         val links = found.flatMap { it.links }.distinctBy { it.url }.sortedBy { l -> if ((hostIn(l.url) ?: "").contains("dailymotion")) 1 else 0 }
         if (links.isEmpty()) throw ServerError(tr("No video was caught on its page"))
-        dry.remove(host)
+        dry.remove(hostIn(url) ?: url)
         return Streams(links, found.flatMap { it.subtitles }.distinctBy { it.url })
     }
 
@@ -412,6 +425,8 @@ class WebsiteKeeper(private val store: Store) {
     private suspend fun fromPlayer(p: String, page: String): Streams {
         // Dailymotion's, read as its own player reads it (CloudStream's extractor doesn't know its players of today).
         Dailymotion.idOf(p)?.let { id -> runCatching { withTimeout(30_000) { Dailymotion.streams(platform, id) } }.getOrNull()?.takeIf { it.links.isNotEmpty() }?.let { return it } }
+        // Google Drive's page plays its file a piece at a time by its scripts: the file itself.
+        TrpcSite.fileOf(p).takeIf { it != p }?.let { file -> return Streams(listOf(Stream(tr("Caught on {1}", hostIn(p) ?: p), file, 0, streamKindOf(file), emptyMap(), false, from = PAGE_FROM)), emptyList()) }
         val host = hostIn(p) ?: p
         // A player no extractor knows, whose own page gave its video (cinezo.st's player.cinezo.live): not asked of them again, 1.5 to 3 s each time.
         val skip = host in ownPlayers

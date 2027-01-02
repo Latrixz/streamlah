@@ -314,15 +314,14 @@ private fun GrownBar(nav: Nav, editing: Boolean, edit: (Boolean) -> Unit, fancy:
                     Txt(now.label, type.label, maxLines = 1)
                     Txt(face.line, type.small, Modifier.padding(top = 2.dp), 2)
                 }
-                if (now != Media.Music) Row(Modifier.pressable(16.dp) { choose(now); nav.push(Screen.PickSource) }.background(Ink.panel, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 9.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                if (now != Media.Music) Row(Modifier.pressable(16.dp) { choose(now); nav.push(Screen.PickSource) }.background(Ink.card, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 9.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                     Icon(Icons.options, 16.dp, Ink.mute); Txt(tr("Sources"), type.small.copy(color = Ink.ivory))
                 }
             }
         }
         Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(top = 12.dp).height(1.dp).background(Ink.line))
         // The bar's own tabs, where they were: Home's is a cross now.
-        val music = now == Media.Music
-        val tabs = store.prefs.tabs(store.platform.mobile).filter { !(music && it == Tab.Explore) }
+        val tabs = store.prefs.barTabs(store.platform.mobile)
         Row(Modifier.fillMaxWidth().height(60.dp), Arrangement.SpaceAround, Alignment.CenterVertically) {
             for (t in tabs) {
                 if (t == Tab.Home) Box(Modifier.pressable(24.dp) { nav.mediaOpen = false }.size(48.dp).background(now.color, CircleShape), Alignment.Center) { Icon(Icons.close, 20.dp, Ink.base) }

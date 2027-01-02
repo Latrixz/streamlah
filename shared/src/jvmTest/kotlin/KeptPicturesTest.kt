@@ -63,7 +63,7 @@ class KeptPicturesTest {
             override val there get() = video > 0
             override fun owners() = if (video > 0) mapOf("a" to System.currentTimeMillis()) else emptyMap()
             override fun drop(owners: Set<String>) { if ("a" in owners) video = 0 }
-            override fun used() = video
+            override fun drop(owner: String, before: Long) {}; override fun used() = video
             override fun most(bytes: Long) {}
             override fun free() = 100_000_000_000L
             override fun finished() = emptySet<String>()

@@ -32,6 +32,8 @@ class MpvLiveTest {
         override fun fresh() = false
         override fun picture(w: Int, h: Int): org.jetbrains.skia.Image? = null
         override fun stopPictures() {}
+        @Volatile var back: (String?) -> Unit = {}
+        override fun pictureBack(f: (String?) -> Unit) { back = f }
         override fun end() {}
     }
     private object Host : MpvHost {
@@ -47,13 +49,22 @@ class MpvLiveTest {
     }
     private fun until(what: String, ms: Long = 5000, ok: () -> Boolean) { val end = System.currentTimeMillis() + ms; while (!ok()) { assertTrue(System.currentTimeMillis() < end, what); Thread.sleep(20) } }
     /** Opened, begun and showing a picture. */
-    private fun playing(type: String): Pair<Core, MpvVideo> {
-        val core = Core(); val video = MpvVideo(Host, core, 64, false)
+    private fun playing(type: String, host: MpvHost = Host): Pair<Core, MpvVideo> {
+        val core = Core(); val video = MpvVideo(host, core, 64, false)
         video.open(Stream("Channel 8", "https://tv.example/ch8", 0, type, emptyMap(), false), emptyList(), 0, false, 0, emptyList())
         until("opened") { core.opened.size == 1 }
         core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
         until("showing") { video.showing }
         return core to video
+    }
+
+    /** The sound moved against the picture, on top of a delay the person's own mpv.conf sets, which is there again at none. */
+    @Test fun movesTheSound() {
+        val (core, video) = playing("VIDEO"); core.says["audio-delay"] = "0.100000"
+        video.delaySound(150); until("later") { core.props["audio-delay"] == "0.25" }
+        core.says["audio-delay"] = "0.250000"
+        video.delaySound(-50); until("earlier") { core.props["audio-delay"] == "0.05" }
+        video.delaySound(0); until("as it was") { core.props["audio-delay"] == "0.1" }
     }
 
     /** An HLS list with no length (FFmpeg gives a live one none) says it is live, for it to play at 1x; one with a length (an episode) and a file don't. */
@@ -70,6 +81,28 @@ class MpvLiveTest {
         listOf(video, episode, file).forEach { it.release() }
     }
 
+    /** All of it loaded at once (its last minute, or from the video cache): a DASH list says itself whether it is a recording, whose length is there at once; a live one's isn't. */
+    @Test fun dashSaysWhich() {
+        for (type in listOf("static", "dynamic")) {
+            val host = object : MpvHost by Host { override suspend fun load(url: String, headers: Map<String, String>, most: Int) = url to "<?xml version=\"1.0\"?><MPD type=\"$type\"><Period/></MPD>".toByteArray() }
+            val (core, video) = playing("DASH", host).also { (c, _) -> c.says["file-format"] = "dash"; c.says["duration"] = "90.0"; c.says["demuxer-cache-time"] = "90.0" }
+            if (type == "static") { until("its length", 2000) { video.durationMs == 90_000L }; assertFalse(video.live) }
+            else { Thread.sleep(500); assertEquals(0, video.durationMs); core.says["duration"] = "98.0"; core.says["demuxer-cache-time"] = "98.0"; until("live") { video.live } }
+            video.release()
+        }
+    }
+    /** HLS too, by its list's end: a list of pieces, a list of sizes, and one with subtitles in it, whose pieces' list is read beside what plays. Without its end it may be a channel. */
+    @Test fun hlsSaysWhich() {
+        val sizes = "#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720"
+        for (top in listOf("", "#EXTM3U\n$sizes\nlow.m3u8\n", "#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"English\",URI=\"en.m3u8\"\n$sizes,SUBTITLES=\"s\"\nlow.m3u8\n")) for (whole in listOf(true, false)) {
+            val pieces = "#EXTM3U\n#EXTINF:4,\none.ts\n" + if (whole) "#EXT-X-ENDLIST\n" else ""
+            val host = object : MpvHost by Host { override suspend fun load(url: String, headers: Map<String, String>, most: Int) = url to (if (top.isEmpty() || url == "low.m3u8") pieces else top).toByteArray() }
+            val (core, video) = playing("M3U8", host).also { (c, _) -> c.says["file-format"] = "hls"; c.says["duration"] = "90.0"; c.says["demuxer-cache-time"] = "90.0" }
+            if (whole) { until("its length", 2000) { video.durationMs == 90_000L }; assertFalse(video.live) }
+            else { Thread.sleep(500); assertEquals(0, video.durationMs); core.says["duration"] = "98.0"; core.says["demuxer-cache-time"] = "98.0"; until("live") { video.live } }
+            video.release()
+        }
+    }
     /** What mpv really says of a live stream (measured of Channel U and CNA Originals): a "duration" as far as it has loaded, growing. It is live and has no length; a recording's is there at once and stays. */
     @Test fun lengthThatGrows() {
         for (format in listOf("hls", "dash", "mpegts")) {
@@ -205,12 +238,14 @@ class MpvLiveTest {
 
     /** Android's mpv, whose every stream comes through the app's relay: one to be kept goes through the cache by its own address (the relay's is another at each start), and by the relay where that fails or it isn't kept. */
     @Test fun keptByItsOwnAddress() {
-        val shelf = object : VideoShelf { override val there = false; override fun owners() = emptyMap<String, Long>(); override fun drop(owners: Set<String>) {}; override fun used() = 0L; override fun most(bytes: Long) {}
+        val shelf = object : VideoShelf { override val there = false; override fun owners() = emptyMap<String, Long>(); override fun drop(owners: Set<String>) {}; override fun drop(owner: String, before: Long) {}; override fun used() = 0L; override fun most(bytes: Long) {}
             override fun free() = 1L shl 40; override fun finished() = emptySet<String>(); override fun finished(owners: Set<String>) {} }
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
         val rules = VideoCache(shelf, scope, kotlinx.coroutines.Dispatchers.Default, System::currentTimeMillis)
-        val keep = object : VideoKeep { override val rules = rules; override val asApp = true; override val others = kotlinx.coroutines.flow.MutableSharedFlow<String>()
-            override fun through(url: String, owner: String, list: Boolean, called: String, looked: Boolean) = "kept:$owner:$called" }
+        val keep = object : VideoKeep { override val rules = rules; override val asApp = true; override val others = kotlinx.coroutines.flow.MutableSharedFlow<String>(); override val stale = kotlinx.coroutines.flow.MutableSharedFlow<String>()
+            override suspend fun list(url: String, owner: String, headers: Map<String, String>, called: String, most: Int): Pair<String, ByteArray>? = null
+            override fun told(owner: String): String? = null; override fun forget(owner: String) {}
+            override fun through(url: String, owner: String, list: Boolean, called: String, looked: Boolean, dash: Boolean) = "kept:$owner:$called" }
         val core = Core(); val video = MpvVideo(Host, core, 64, false) { u, _, _, _ -> "http://127.0.0.1:1/w/" + u.substringAfterLast('/') }; video.keeps = keep
         fun open(url: String, n: Int): String { video.open(Stream("Episode", url, 0, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0, emptyList()); until("opened") { core.opened.size == n }; return core.opened.last() }
         try {
@@ -563,6 +598,49 @@ class MpvLiveTest {
             video.open(Stream("Film", "https://video.example/film.mkv", 1080, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
             until("opened") { core.opened.size == 1 }
             assertEquals("0", core.props["hr-seek-demuxer-offset"], "a file seeks back to its whole picture itself")
+        } finally { video.release() }
+    }
+
+    /**
+     * An iPhone's picture made another way (its small window, and back): sought exactly where it was, whatever a seek before left HLS's
+     * reading back at; HLS jumped ahead by up to a piece each time, and a file's picture stood still until it caught up (the owner). Not
+     * what has no length, nor anything not yet begun.
+     */
+    @Test fun pictureBackStaysInItsPlace() {
+        for (type in listOf("M3U8", "VIDEO")) {
+            val (core, video) = playing(type)
+            try {
+                fun seeks(at: String?): List<List<String>> { core.commands.clear(); core.back(at); Thread.sleep(200); return core.commands.filter { it.firstOrNull() == "seek" } }
+                core.props["hr-seek-demuxer-offset"] = "2.0"
+                assertTrue(seeks(null).isEmpty())
+                if (type == "VIDEO") assertTrue(seeks("125.2").isEmpty(), "no length")
+                core.says["duration"] = "2700"
+                assertEquals(listOf(listOf("seek", "125.2", "absolute+exact")), seeks("125.2"))
+                if (type == "M3U8") { assertEquals(HLS_BACK.toDouble(), core.props["hr-seek-demuxer-offset"]?.toDouble()); seeks("4.0"); assertEquals(3.5, core.props["hr-seek-demuxer-offset"]?.toDouble(), "never from before its start") }
+                assertEquals(1, core.opened.size, "not opened again")
+            } finally { video.release() }
+        }
+    }
+    /**
+     * A list of MP4 pieces is opened again where it was, to the moment: mpv found every piece it had read before over as it began, the
+     * picture still with the sound going on. It says where it was until mpv is there.
+     */
+    @Test fun pictureBackOfPiecesOpensAgain() {
+        val list = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"i.mp4\"\n#EXTINF:6.0,\n1.m4s\n#EXTINF:6.0,\n2.m4s\n#EXT-X-ENDLIST\n"
+        val host = object : MpvHost by Host { override suspend fun load(url: String, headers: Map<String, String>, most: Int) = url to list.encodeToByteArray() }
+        val (core, video) = playing("M3U8", host)
+        try {
+            assertTrue(core.opened.single().endsWith("-pieces.edl"), "${core.opened}")
+            core.says += mapOf("time-pos" to "125.2", "duration" to "2700"); until("there") { video.positionMs == 125_200L }
+            core.says -= "time-pos"; core.commands.clear(); core.back("125.2")
+            until("opened again") { core.opened.size == 2 }
+            assertEquals(listOf("loadfile", core.opened[0], "replace", "-1", "start=125.2,hr-seek=yes"), core.commands.single { it.first() == "loadfile" })
+            assertTrue(core.commands.none { it.first() == "seek" })
+            Thread.sleep(900); assertEquals(125_200L, video.positionMs, "not at its start while it opens")
+            // Back at once, before it is there: opened there again, not at the start.
+            core.back(null); until("again") { core.opened.size == 3 }
+            assertEquals("start=125.2,hr-seek=yes", core.commands.last { it.first() == "loadfile" }.last())
+            core.says["time-pos"] = "126.0"; until("goes on") { video.positionMs == 126_000L }
         } finally { video.release() }
     }
 

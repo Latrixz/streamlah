@@ -125,11 +125,11 @@ fun Prefs.offTop(s: Source, m: Media): Prefs {
 }
 
 /** The categories the person keeps; Music too where its tab was left out before there were categories. */
-fun Prefs.mediaShown() = Media.entries.filter { (!Lite.on || it in Lite.media) && it !in hiddenMedia && !(it == Media.Music && Tab.Music in hiddenTabs) && (it != Media.Audiobooks || Books.here()) }.ifEmpty { listOf(Media.Films) }
+fun Prefs.mediaShown() = Media.entries.filter { (!Lite.on || it in Lite.media) && it.on && it !in hiddenMedia && !(it == Media.Music && Tab.Music in hiddenTabs) && (it != Media.Audiobooks || Books.here()) }.ifEmpty { listOf(Media.Films) }
 /** Those of Streamlah TV's pill (Home, Library, Search): none with one Home for everything ([Prefs.categories]), where there is nothing to choose. */
 fun Prefs.mediaPill() = if (categories) mediaShown() else emptyList()
 /** The categories to choose among (Settings, editing the switcher): Audiobooks only once a source is in it. */
-fun mediaChoices() = Media.entries.filter { (!Lite.on || it in Lite.media) && (it != Media.Audiobooks || Books.here()) }
+fun mediaChoices() = Media.entries.filter { it.on && (!Lite.on || it in Lite.media) && (it != Media.Audiobooks || Books.here()) }
 /** The one in use, never one put away; with no categories ([Prefs.categories]) Home is of everything, and the rest goes as for films. */
 val Prefs.mediaNow get() = if (!categories) Media.Films else media.takeIf { it in mediaShown() } ?: mediaShown().first()
 
@@ -142,6 +142,8 @@ fun Prefs.mediaOfTitle(t: Title, source: Source?): Media = if (categories) media
 fun Prefs.mediaOfTitleAlways(t: Title, source: Source?): Media = when {
     t.type == MangaParts.KIND -> Media.Manga
     t.type == NovelParts.KIND -> Media.Novels
+    // A novel's chapters kept as sound have no source to say so: they were among the films (Great_love_immortal, Discord). Beside their novel where Audiobooks isn't shown.
+    t.spoken -> if (Media.Audiobooks in mediaShown()) Media.Audiobooks else Media.Novels
     t.source.startsWith(MangaParts.ANIYOMI) -> Media.Anime
     else -> source?.let { mediaOf(it) }?.takeIf { it.size == 1 }?.first()
         ?: if (t.type in animeTypes || t.source == ANILIST) Media.Anime else Media.Films

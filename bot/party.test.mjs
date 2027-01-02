@@ -63,3 +63,23 @@ test("the room is asked through the party worker's binding", async () => {
   assert.deepEqual((await party(env, req({ code: "Q6QDH4" }))).body, { error: "gone" });
   assert.deepEqual(asked, ["https://streamlah-party.airroom.workers.dev/v1/rooms/Q6QDH4"]);
 });
+
+test("an invite to listen together says so, and a watch party's is as it was", () => {
+  assert.match(page("K7M2QX", true), /Listen together/);
+  assert.doesNotMatch(page("K7M2QX", true), /watch party/i);
+  assert.match(page("K7M2QX"), /Watch party/);
+});
+
+test("a room for listening together has its own card and channel, and only such a room", async (t) => {
+  const posted = []; const real = globalThis.fetch; t.after(() => { globalThis.fetch = real; });
+  globalThis.fetch = async (u, init) => { posted.push([String(u), JSON.parse(init.body)]); return Response.json({ id: "m" }); };
+  const asks = []; const env = { STATE: kv(), STREAMLAH_DISCORD_BOT_TOKEN: "t", STREAMLAH_DISCORD_PARTY: "films", STREAMLAH_DISCORD_LISTEN: "songs",
+    PARTY: { fetch: async (u) => { asks.push(String(u)); return Response.json({ kind: String(u).includes("Q6QDH4") ? "music" : "watch" }); } } };
+  assert.deepEqual((await party(env, req({ code: "Q6QDH4", name: "Mark", title: "Kopi at Dawn", artist: "@everyone", poster: "https://image.tmdb.org/a.jpg", music: true }))).body, { ok: true });
+  assert.match(asks[0], /\?kinds=1$/); assert.match(posted[0][0], /\/channels\/songs\/messages$/);
+  const c = posted[0][1]; assert.equal(c.embeds[0].title, "🎧 Mark is listening to Kopi at Dawn · everyone"); assert.equal(c.embeds[0].thumbnail, undefined);
+  assert.match(c.components[0].components[0].url, /\/party\/Q6QDH4\?listen$/); assert.deepEqual(c.allowed_mentions, { parse: [] });
+  assert.deepEqual((await party(env, req({ code: "ABCDEF", name: "Mark", music: true }))).body, { error: "gone" });
+  assert.equal(card(asked({ code: "Q6QDH4", name: "Mark", music: true })).embeds[0].title, "🎧 Mark is listening to music");
+  assert.equal(posted.length, 1);
+});

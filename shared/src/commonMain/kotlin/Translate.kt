@@ -17,6 +17,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlin.math.abs
 
@@ -280,6 +281,23 @@ internal suspend fun googleOnce(platform: Platform, text: String, from: String, 
     if (!a.ok) { platform.note("translate: Google said ${a.code}"); return null }
     return parseGoogle(a.text)
 }
+
+/**
+ * How each of [texts] sounds, in Latin letters, as Google Translate spells it ([from]: its code; all in that one language). A "|" goes
+ * between them: Japanese comes back with its line breaks gone. Empty lines where it has nothing to say; null where it couldn't be asked.
+ */
+internal suspend fun googleLetters(platform: Platform, texts: List<String>, from: String): List<String>? {
+    val a = platform.send("${GOOGLE.removeSuffix("t")}rm&sl=$from&tl=en", mapOf("Content-Type" to "application/x-www-form-urlencoded;charset=utf-8"), "q=" + form(texts.joinToString("\n|\n") { it.replace('|', ' ') }), "POST")
+    if (!a.ok) { platform.note("letters: Google said ${a.code}"); return null }
+    val got = parseLetters(a.text) ?: return null
+    return if (got.size == texts.size) got else if (got.all { it.isEmpty() }) texts.map { "" } else { platform.note("letters: ${texts.size} lines of $from came back as ${got.size}"); texts.map { "" } }
+}
+
+/** [[[null,null,null,"romanized"]],…]: the letters alone, a line each; nothing where it has none. */
+internal fun parseLetters(text: String): List<String>? = runCatching {
+    val parts = lax.parseToJsonElement(text).jsonArray[0] as? JsonArray ?: return listOf("")
+    parts.joinToString("") { ((it as? JsonArray)?.getOrNull(3) as? JsonPrimitive)?.contentOrNull.orEmpty() }.split('|').map { it.trim() }
+}.getOrNull()
 
 /** Google's other free address (its Chrome extension's), asked where the first turns one away: each text a q of its own, answered in turn. */
 private const val GOOGLE_MANY = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex"

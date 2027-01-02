@@ -16,3 +16,8 @@ tools/lnreader/node_modules/
 tools/mangayomi/node_modules/
 tools/vega/node_modules/
 shared/bin/
+# What a crashed Java or app leaves behind: it names this Mac's user, folders and settings.
+hs_err_pid*.log
+replay_pid*.log
+*.hprof
+*.mdmp

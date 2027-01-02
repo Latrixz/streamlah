@@ -25,15 +25,21 @@ interface MpvCore {
     fun fresh(): Boolean
     /** Null where it shows them itself. */
     fun picture(w: Int, h: Int): MpvImage?
+    /** The picture it shows itself, read small ([Player.glance]). */
+    suspend fun glance(): IntArray? = null
     fun stopPictures()
+    /** [f] is told where it played (mpv's time-pos) each time the picture was let go and asked back, to be drawn another way (an iPhone's, going out of sight and back). */
+    fun pictureBack(f: (String?) -> Unit) {}
     fun end()
     /** The hardware decoding whose pictures it takes as they are. */
     val hwdec: String get() = "auto-copy"
     /**
      * Where mpv draws the pictures itself (an iPhone's graphics chip): these shader files of mpv's over them as they are drawn, in
-     * order (Anime4K's, then the look's, [EffectShader.mpv]), or none. Where Skia draws them, [MpvPicture] draws the look instead.
+     * order (Anime4K's, then the look's, [EffectShader.mpv]), or none; the person's own by their path ([ownShader]). Where Skia draws them, [MpvPicture] draws the look instead.
      */
     fun shaders(glsl: List<String>) {}
+    /** Pictures are to be drawn on the graphics chip even with no shaders given: the person's mpv.conf ([OwnMpvReady]) may ask for what only it does (debanding, its scalers). Where they always are, nothing. */
+    fun chipAlways() {}
     /**
      * Given the look's shader alone too. False on a computer: there mpv draws on the graphics chip only for Anime4K, and the look
      * alone is Skia's ([MpvPicture]); given Anime4K, mpv draws the look after it.
@@ -67,6 +73,8 @@ interface MpvHost {
      * off, and the video playing stopped as a player aside was silenced to ready the next (Swipe); silenced there with mpv's mute instead.
      */
     val muteByTrack: Boolean get() = true
+    /** Its pictures are drawn by the app, which can let what is beneath show in their black bars ([MpvPicture]): computers. */
+    val drawn: Boolean get() = false
     /** Its sound in two channels unless the person chose surround ([Prefs.surround]): computers. Elsewhere as the system says. */
     val surroundChoice: Boolean get() = false
     fun now(): Long
@@ -96,6 +104,8 @@ interface MpvHost {
 expect class MpvImage
 expect fun dropImage(i: MpvImage)
 expect fun MpvImage.bitmap(): androidx.compose.ui.graphics.ImageBitmap
+/** Read as small as [Player.glance] is, without the black bars around a picture of [ratio]. */
+expect fun MpvImage.glance(ratio: Float): IntArray?
 
 /** Wakes whoever waits, once for any number of times. */
 expect class Signal() { fun wake(); fun await() }
@@ -138,6 +148,8 @@ fun lavfOptions(s: Stream): String {
     return "$LAVF_OPTIONS,cenc_decryption_key=$first,decryption_key=$first" + byKid?.let { ",cenc_decryption_keys=[$it],decryption_keys=[$it]" }.orEmpty()
 }
 
+/** What an HLS list ends with where nothing more is to come. */
+private const val ENDS = "#EXT-X-ENDLIST"
 /** From this many sounds beside the picture on, an HLS stream has them fetched at once before it opens ([MpvVideo.gather]); and how long each may take. */
 private const val MANY_SOUNDS = 3
 private const val GATHER_MS = 4_000L
@@ -151,7 +163,7 @@ private const val SLOW_WAIT = "10"
 private const val DRAW_EVERY_MS = 60L
 
 /** A video in this app's own window: mpv decodes and lays subtitles in, the picture is handed over as it comes. */
-class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val bufferMb: Int, private var software: Boolean, private val sound: () -> Float = { 1f }, /** Where a source changes its requests: the address, its headers and whose link it belongs to; the address to ask instead, or null; always, if it is to come that way regardless. */ private val relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }) : Player, Previews, TakesFrames {
+class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val bufferMb: Int, private var software: Boolean, private val sound: () -> Float = { 1f }, /** The person's own mpv files, where this device uses them. */ private val ownFiles: OwnMpvReady? = null, /** Where a source changes its requests: the address, its headers and whose link it belongs to; the address to ask instead, or null; always, if it is to come that way regardless. */ private val relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }) : Player, Previews, TakesFrames, OwnMpvNow.Plays {
     override var positionMs by mutableLongStateOf(0L); private set
     override var durationMs by mutableLongStateOf(0L); private set
     override var bufferedMs by mutableLongStateOf(0L); private set
@@ -287,7 +299,10 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             // An ASS file's lines take the person's style as any other's (force); libass leaves a sign it places itself (\pos, \move, \clip, a drawing) as the file drew it.
             opt("sub-ass-override", "force"); opt("sub-visibility", "yes"); opt("blend-subtitles", "no")
             host.options.forEach { (k, v) -> opt(k, v) }
+            // Their folder in the place of mpv's own, read as it starts, over what is set above. Of keys only theirs: never mpv's own (q would end it).
+            ownFiles?.let { o -> opt("config-dir", o.dir); opt("config", "yes"); opt("load-scripts", "yes"); opt("load-auto-profiles", "auto"); opt("input-builtin-bindings", "no"); opt("input-default-bindings", "yes"); opt("log-file", o.log) }
             // Between a stream being read and its tracks being chosen, a hook: one chosen later begins with its next piece.
+            mpv.pictureBack { at -> go { pictureBack(at) } }
             if (mpv.start { wake.wake() }) drawing = inThread("video", ::draw)
             listening = inThread("mpv", ::listen)
         }
@@ -319,6 +334,15 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         mpv.end()
     }
 
+    /** The keys of the person's own files, read again now and then: a script may ask for one at any time. */
+    @Volatile private var keys: Map<String, MpvBinding> = emptyMap()
+    private var keysAt = 0L
+    override fun ownKey(keys: List<String>): Boolean {
+        val b = keys.firstNotNullOfOrNull { this.keys[it] }?.takeIf { !it.apps } ?: return false
+        // A key a script only wished for isn't heard by mpv here (its priority is below none): what it does is asked for by name.
+        go { b.script?.takeIf { b.weak }?.let { command("script-binding", it) } ?: command("keypress", b.key) }
+        return true
+    }
     private fun get(name: String): String? = mpv?.get(name)
     private fun set(name: String, value: String) { if (!over) mpv?.set(name, value) }
     private fun command(vararg a: String) = if (over || mpv == null) -1 else mpv.command(*a)
@@ -372,6 +396,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
                 val aspect = get("video-params/aspect")?.toDoubleOrNull()?.let { a -> if (a > 0 && (get("video-params/rotate")?.toIntOrNull() ?: 0) % 180 != 0) 1 / a else a }
                 if (mpv.tellsLate) { val out = get("frame-drop-count")?.toIntOrNull(); val at = get("estimated-frame-number")?.toIntOrNull(); if (out != null && at != null) counted = at - out to out }
                 val asked = host.now()
+                if (ownFiles != null && now - keysAt > 1500) { keysAt = now; keys = mpvBindings(get("input-bindings")) }
                 if (mine == opened && begun == mine) redial(mine, pos, dur, ahead, paused, asked)
                 scope.launch {
                     if (mine != opened) return@launch
@@ -435,7 +460,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         hearing = mine; val headers = askedWith.filterKeys { !it.equals("Range", true) }
         scope.launch {
             val langs = runCatching {
-                val (base, list) = host.load(at, headers, 600_000) ?: return@runCatching null
+                val (base, list) = listed(at, headers, 600_000) ?: return@runCatching null
                 val piece = firstPiece(list.decodeToString())?.let { host.resolve(base, it) } ?: return@runCatching null
                 tsSoundLanguages(host.load(piece, headers, 400_000)?.second ?: return@runCatching null)
             }.getOrNull()
@@ -448,6 +473,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val videos = all.filter { it.str("type") == "video" }
         val program = videos.firstOrNull { it.str("selected") == "true" }?.str("program-id")
         val sounds = all.filter { it.str("type") == "audio" }.let { a -> a.filter { program == null || it.str("program-id") == null || it.str("program-id") == program }.ifEmpty { a } }
+        // No such sound after all: as mpv would have begun.
+        soundKept?.let { k -> if (sounds.isNotEmpty()) { soundKept = null; if (sounds.none { it.str("id") == k }) set("aid", "auto") } }
         // An HLS stream's own sounds without their languages (mpv 0.36's FFmpeg drops them): as its first piece says them.
         heardOrNext(sounds, judged)
         val inner = sounds.filter { it.str("external") != "true" }
@@ -461,11 +488,12 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         // The files made for this stream, then the stream's own tracks (timed for it), then the source's others, timed for other copies.
         val (near, far) = mineNow.partition { it.subtitle.near }
         val given = near.map { it.subtitle.lang }
-        val real = inside.filter { (it.str("title") ?: language(it.str("lang"))) !in given }
-        val names = named(near.map { it.subtitle.lang } + real.map { it.str("title") ?: language(it.str("lang")) } + far.map { it.subtitle.lang }, "Other")
+        fun JsonObject.called() = forcedName(str("title") ?: language(str("lang")), str("forced") == "true")
+        val real = inside.filter { it.called() !in given }
+        val names = named(near.map { it.subtitle.lang } + real.map { it.called() } + far.map { it.subtitle.lang }, "Other")
         fun file(o: Own, i: Int) = Track(o.id, names[i], o.subtitle.lang, o.sid != null && o.sid == on)
         pictureSubs = inside.filter { it.str("codec") in PICTURES }.map { "m" + it.str("id") }.toSet()
-        val subs = near.mapIndexed { i, o -> file(o, i) } + real.mapIndexed { i, t -> Track("m" + t.str("id"), names[near.size + i], t.str("lang"), t.str("id") == on, t.str("codec") == "eia_608") } +
+        val subs = near.mapIndexed { i, o -> file(o, i) } + real.mapIndexed { i, t -> Track("m" + t.str("id"), names[near.size + i], t.str("lang"), t.str("id") == on, t.str("codec") == "eia_608", t.str("forced") == "true") } +
             far.mapIndexed { i, o -> file(o, near.size + real.size + i) }
         val off = offByTrack
         val audio = sounds.mapIndexed { i, t -> Track(t.str("id")!!, soundNames[i], t.lang(), t.str("selected") == "true" || off && t.str("id") == soundAsked) }
@@ -499,28 +527,33 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     override fun ready(stream: Stream, subtitles: List<Subtitle>, software: Boolean, maxHeight: Int, others: List<Stream>) { holding = true; hushed = muted; begin(stream, subtitles, 0, software, maxHeight, others) }
     /** The video cache, where this device has one for mpv ([VideoKeep]). */
     var keeps: VideoKeep? = null
-        set(v) { field = v; if (v != null) scope.launch { v.others.collect { if (it == owner && !ended) anew() } } }
+        set(v) { field = v; if (v != null) scope.launch { v.others.collect { if (it == owner && !ended) anew() } }; if (v != null) scope.launch { v.stale.collect { if (it == owner && !ended) { if (showing) anew() else byItself() } } } }
     /** Whose video this is in the cache ([VideoCache.ownerOf]), while it is to be kept. */
     @Volatile private var owner: String? = null
     /** Not through the cache this time: that way it didn't play, or not all of it could go that way. */
     @Volatile private var unkept = 0
     /** Another stream opens in this player ([to] its owner), or none: the one before is done with here, and deleted where it was finished. */
-    private fun ownedBy(to: String?) {
+    private fun ownedBy(to: String?, url: String? = null) {
         val was = owner; owner = to; val c = keeps?.rules ?: return
-        if (to != null) c.open(to)
+        if (to != null) c.open(to, url)
         if (was != null) c.letGo(was, live || finished(positionMs, durationMs))
     }
     /** [url] as mpv is given it: through the cache where it is to be kept, else as it is. [list]: an HLS list. */
     private fun through(url: String, list: Boolean = false, called: String = url, looked: Boolean = false): String = through(url, list, called, owner, opened, looked)
     private fun through(url: String, list: Boolean, called: String, whose: String?, mine: Int, looked: Boolean): String =
-        if (whose == null || unkept == mine || !url.startsWith("http", true)) url else keeps?.through(url, whose, list, called, looked) ?: url
+        if (whose == null || unkept == mine || !url.startsWith("http", true)) url else (url in dashLists || called in dashLists).let { dash -> keeps?.through(url, whose, list && !dash, called, looked, dash) } ?: url
+    /** The addresses of the DASH list that is open: by them its pieces come through the cache too. */
+    @Volatile private var dashLists: Set<String> = emptySet()
     /** Once, where it was read through the cache and nothing showed: by its own address. */
     @Volatile private var straight: (suspend () -> Boolean)? = null
     /** Another file is at its address now than the one kept: opened again where it is. */
     private fun anew() { val at = positionMs; val mine = opened; val url = loadedUrl ?: return
         go { if (mine == opened) { set("start", if (at > 0) "${at / 1000.0}" else "none"); command("loadfile", through(url, liveKind && !url.startsWith("/"), from), "replace") } } }
     private fun begin(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
-        ownedBy(if (stream.type == "DASH") null else keeps?.rules?.ownerOf(stream.url)); straight = null
+        // A DASH one with its key given (ClearKey) is mpv's alone: mostly a channel.
+        dashLists = emptySet(); ownedBy(if (stream.type == "DASH" && stream.keys.isNotEmpty()) null else keeps?.rules?.ownerOf(stream.url), stream.url); straight = null
+        // What the log says of this start is of it alone ([startNote]).
+        owner?.let { keeps?.told(it) }
         soundOf = null
         failure = null; ended = false; showing = false; height = 0; buffering = false; positionMs = startMs; durationMs = 0; bufferedMs = 0; seekTo = -1; live = false
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
@@ -601,6 +634,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     private suspend fun led(url: String, headers: Map<String, String>): String? = runCatching { host.load(url, headers, 1)?.first }.getOrNull()?.takeIf { it != url && it.startsWith("http") }
     /** The address last given to mpv, to open again. */
     @Volatile private var loadedUrl: String? = null
+    /** The one whose list says it is all there ([load]; HLS's by its end, DASH's by its type): never taken for a channel. */
+    @Volatile private var recording = 0
     private var endlessOf = 0; private var lengthFirst = 0L; private var lengthAt = 0L; private var grows: Boolean? = null
     /**
      * Whether what plays is sent as it happens, by what mpv says of it; null while that can't be told yet. mpv gives a live stream a
@@ -610,6 +645,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
      */
     private fun endless(mine: Int, length: Long, ahead: Long, now: Long): Boolean? {
         if (endlessOf != mine) { endlessOf = mine; lengthFirst = 0; grows = null }
+        // Read to its end at once (its last minute, a short one, from the cache) it had no length for 12 seconds, nor pictures on its line of time.
+        if (recording == mine) return false
         if (grows == true) return true
         val format = get("file-format").orEmpty()
         if (length <= 0 || LIVE_FORMATS.none { it in format }) return false
@@ -670,6 +707,36 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
      */
     @Volatile private var jumps: Boolean? = null
     /**
+     * The picture let go and asked back ([MpvCore.pictureBack]): mpv reads it again by itself, the sound playing on meanwhile, the picture
+     * still until it has caught up; and FFmpeg's HLS goes on to a whole picture after that, up to a piece later, so the video jumped ahead
+     * going to an iPhone's small window and again coming back (the owner). Both are sought exactly where it was instead ([HLS_BACK]). A list
+     * of MP4 pieces is opened again there ([openedAgain]). Not a server that sends no parts, nor what has no length.
+     */
+    private fun pictureBack(at: String?) {
+        if (loadedUrl == null) return
+        if (pieced) { if (showing && !ended) openedAgain(at?.toDoubleOrNull()?.let { (it * 1000).toLong() } ?: positionMs); return }
+        val t = at?.toDoubleOrNull() ?: return
+        if (hlsBack) exactly(t) else if (jumps != false && (get("duration")?.toDoubleOrNull() ?: 0.0) > 0) command("seek", at, "absolute+exact")
+    }
+    /**
+     * A list of MP4 pieces opened again at [ms], to the very moment. mpv (0.41) keeps each piece it has read open, at its end, and takes up
+     * only the one sought back to from its start: the next one was over as it began, and the picture stood still from there with the sound
+     * going on (the owner, an iPhone's small window). No seek mends that. The subtitle file put on is put on again.
+     */
+    private fun openedAgain(ms: Long) {
+        val url = loadedUrl ?: return; val mine = opened
+        positionMs = ms; seekTo = ms
+        val on = wantedSub?.takeIf { w -> own.any { it.id == w && it.sid != null } }
+        own.forEach { it.sid = null }
+        command("loadfile", url, "replace", "-1", "start=${ms / 1000.0},hr-seek=yes")
+        if (on != null) scope.launch { if (mine == opened) selectSubtitle(on) }
+        // Where it was is said until mpv says where it is: 0 while it opens.
+        scope.launch {
+            for (n in 0 until 60) { delay(250); if (mine != opened || seekTo != ms) return@launch; if (withContext(work) { get("time-pos") } != null) break }
+            if (mine == opened && seekTo == ms) seekTo = -1
+        }
+    }
+    /**
      * Another sound, picture or subtitle track chosen while it plays: read again from [at]. A file mpv holds unseekable (a server that
      * doesn't say it sends parts, as Google's downloads) isn't read again for it by mpv itself, and the new track began only where it had
      * read up to, minutes on: the sound was gone. What it holds is let go, as it holds nothing of the new track. Not where its server
@@ -713,8 +780,33 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         go { if (mine == opened) { command("drop-buffers"); command("seek", "${pos / 1000.0}", "absolute+exact") } }
     }
     private fun toEnd() { playing = false; ended = true; if (!live) owner?.let { keeps?.rules?.ended(it) } }
+    /** Nothing showed through the cache: once by its own address, its lists asked for anew. False where it was tried, or isn't kept. */
+    private fun byItself(): Boolean {
+        val way = straight ?: return false
+        straight = null; begun = -1; println("mpv: not through the video cache"); owner?.let { o -> keeps?.forget(o) }; go { runCatching { way() } }
+        return true
+    }
+    /** An HLS list: through the cache where the video is, which asks for it once ([VideoKeep.list]). */
+    private suspend fun listed(url: String, headers: Map<String, String>, most: Int, called: String = url): Pair<String, ByteArray>? {
+        val o = owner; val k = keeps
+        return if (o != null && k != null && k.rules.on && unkept != opened && url.startsWith("http", true)) k.list(url, o, headers, called, most) else host.load(url, headers, most)
+    }
+    /**
+     * What says which sounds a list of sizes' video has, in turn, where it has more than one of its own; null else. mpv begins with the first
+     * and the page then picks the person's: two pieces of the first were had before that, one after another, at every start (2.5 s on an iPhone).
+     * So a kept video begins with the sound it was last heard in ([VideoKeep.sound]), by its number, which is the same while its list is.
+     */
+    private fun soundsOf(m: Master?): String? {
+        val v = m?.let { fit(it.all, if (chosenHeight > 0) chosenHeight else wanted) } ?: return null
+        val its = m.others.filter { it.type == "AUDIO" && it.group == v.audio }.takeIf { it.size > 1 } ?: return null
+        return "${sides.size} $pieced " + its.joinToString("|") { (attributes(it.line) - "URI").toString() }
+    }
+    @Volatile private var soundsHere: String? = null
+    /** Begun with the sound kept: its number, until it is seen to be there. */
+    @Volatile private var soundKept: String? = null
+    override fun startNote(): String? = owner?.let { keeps?.told(it) }
     private fun failed(mine: Int) {
-        straight?.takeIf { !showing }?.let { way -> straight = null; begun = -1; println("mpv: not through the video cache"); go { runCatching { way() } }; return }
+        if (!showing && byItself()) return
         if (again()) return
         val ways = listOfNotNull(asPlayer, refused); asPlayer = null; refused = null
         if (ways.isEmpty() || showing) { failure = Failure.Other; return }
@@ -732,7 +824,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             // The cache asks as the relay would ([VideoKeep.asApp]): by the stream's own address, which it is kept under.
             val itself = kept && relayed != null && keeps?.asApp == true
             val by = if (itself) null else relayed; val at = if (itself) stream.url else address
-            master = if (stream.type == "M3U8" && at.startsWith("http")) runCatching { master(at, if (by != null) emptyMap() else headers) }.getOrNull() else null
+            master = if (stream.type == "M3U8" && at.startsWith("http")) runCatching { master(at, if (by != null) emptyMap() else headers, stream.url) }.getOrNull() else null
             master?.let { m -> scope.launch { if (mine == opened) heights = m.heights.takeIf { it.size > 1 }.orEmpty() } }
             if (mine != opened) return
             val small = master?.let { m -> m.all.filter { it.height > 0 }.minByOrNull { it.height }?.let { host.resolve(m.base, it.url) } }
@@ -741,8 +833,15 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             val asked = headers
             if (stream.keys.isEmpty()) aside = MpvThumbs.Source(small ?: plain, asked.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: host.agent, asked.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "",
                 asked.filter { (k, _) -> !k.equals("User-Agent", true) && !k.equals("Referer", true) && !k.equals("Range", true) }.map { (k, v) -> "$k: $v" }, file = stream.type != "M3U8", list = master != null || single != null)
-            val led = if (by == null && stream.type == "DASH" && plain.startsWith("http")) led(plain, headers) else null
+            val dash = stream.type == "DASH" && plain.startsWith("http")
+            // Its beginning says whether it is sent as it happens: nothing of that is kept, and it goes as it is, as does what isn't a DASH list at all.
+            val top = if (dash && (kept || by == null)) runCatching { host.load(plain, if (by != null) emptyMap() else headers, 64_000) }.getOrNull() else null
             if (mine != opened) return
+            if (kept && top != null && top.second.decodeToString().let { "MPD" !in it || VideoRelay.dashLive(it) }) { unkept = mine; straight = null; load(stream, relayed, address, headers, mine); return }
+            val led = if (!dash || by != null) null else top?.first?.takeIf { it != plain && it.startsWith("http") }
+            if (top != null && top.second.decodeToString().let { "<MPD" in it && !VideoRelay.dashLive(it) }) recording = mine
+            if (mine != opened) return
+            dashLists = if (dash) setOfNotNull(plain, led) else emptySet()
             sentOn = plain.takeIf { led != null }
             // The proxy set, unless it is this device's or its network's (the relay, TorrServer, a server at home).
             set("http-proxy", if (kept) "" else Proxying.forUrl(plain)?.url ?: "")
@@ -752,12 +851,21 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             if (mine != opened) return
             // Its own list of pieces: a recording, not HLS as live channels are, and sought as a file is.
             pieced = split != null
+            if (stream.type == "M3U8") {
+                val picture = master?.let { m -> fit(m.all, if (chosenHeight > 0) chosenHeight else wanted)?.let { host.resolve(m.base, it.url) } }
+                val list = if (master != null) picture?.let { master?.read?.get(it)?.second } else single?.second
+                if (list != null) { if (ENDS in list) recording = mine }
+                // Not read on the way here (its subtitles are in the list of sizes, [pieces]): beside what plays, which doesn't wait for it.
+                else if (picture != null) scope.launch(Dispatchers.Default) { if (runCatching { listed(picture, headers.filterKeys { !it.equals("Range", true) }, 8_000_000) }.getOrNull()?.second?.decodeToString()?.contains(ENDS) == true && mine == opened) recording = mine }
+            }
             if (split != null) liveKind = false
             loadedUrl = url; relaying = false; jumps = null
             listAt = if (stream.type == "M3U8" && stream.url.startsWith("http")) master?.let { m -> fit(m.all, if (chosenHeight > 0) chosenHeight else wanted)?.let { host.resolve(m.base, it.url) } } ?: stream.url else null
             hlsBack = stream.type == "M3U8" && split == null; set("hr-seek-demuxer-offset", if (hlsBack) "$HLS_BACK" else "0")
             if (far(url)) scope.launch { val r = host.ranges(url, headers); if (mine == opened) jumps = r }
             lavf = lavfOptions(stream); set("demuxer-lavf-o", lavf)
+            soundsHere = if (kept) soundsOf(master) else null; soundKept = null
+            if (get("aid") == "auto") soundsHere?.let { s -> whose?.let { keeps?.sound(it, s) } }?.let { soundKept = it; set("aid", it) }
             // Played or paused as asked by now, held ([ready]) or not.
             set("pause", if (going) "no" else "yes")
             // What is on the disk already (its pieces, a list put together here) has them through the cache in it.
@@ -771,8 +879,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         @kotlin.concurrent.Volatile var heard: Map<String, String> = emptyMap()
     }
     @Volatile private var master: Master? = null
-    private suspend fun master(url: String, headers: Map<String, String>): Master? {
-        val a = host.load(url, headers.filterKeys { !it.equals("Range", true) }, 600_000) ?: return null
+    private suspend fun master(url: String, headers: Map<String, String>, called: String): Master? {
+        val a = listed(url, headers.filterKeys { !it.equals("Range", true) }, 600_000, called) ?: return null
         val text = a.second.decodeToString()
         if (text.startsWith("#EXTM3U") && "#EXT-X-STREAM-INF" !in text) single = a.first to text
         return if (!text.startsWith("#EXTM3U") || "#EXT-X-STREAM-INF" !in text) null else Master(a.first, variants(text), renditions(text))
@@ -786,7 +894,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val (at, text) = master?.let { m ->
             val v = fit(m.all, if (chosenHeight > 0) chosenHeight else wanted) ?: return null
             if (m.others.any { it.group == v.audio || it.group == v.subs }) return null
-            host.load(host.resolve(m.base, v.url) ?: return null, heads, 8_000_000)?.let { (at, b) -> at to b.decodeToString() }
+            listed(host.resolve(m.base, v.url) ?: return null, heads, 8_000_000)?.let { (at, b) -> at to b.decodeToString() }
         } ?: single ?: return null
         val key = keyOf(text)?.let { host.resolve(at, it) }?.let { host.load(it, heads, 64)?.second }
         return heldList(text, key) { host.resolve(at, it)?.let { u -> through(u) } }?.let { host.keep("$mine-list.m3u8", it) }
@@ -799,7 +907,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
      */
     private fun piecesAlone(mine: Int): String? {
         val (at, text) = single ?: return null
-        if ("#EXT-X-ENDLIST" !in text) return null
+        if (ENDS !in text) return null
         return mp4Pieces(text) { host.resolve(at, it)?.let { u -> through(u) } }?.let { host.keep("$mine-pieces.edl", it) }
     }
     /**
@@ -815,7 +923,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val sounds = m.others.filter { it.type == "AUDIO" && it.group == v.audio }.sortedByDescending { it.default }.take(16)
         val heads = askedWith.filterKeys { !it.equals("Range", true) }
         val all = listOf(picture) + sounds.map { host.resolve(m.base, it.url) ?: return null }
-        val lists = coroutineScope { all.map { u -> async { m.read[u] ?: runCatching { host.load(u, heads, 8_000_000) }.getOrNull()?.let { (at, b) -> at to b.decodeToString() } } }.awaitAll() }
+        val lists = coroutineScope { all.map { u -> async { m.read[u] ?: runCatching { listed(u, heads, 8_000_000) }.getOrNull()?.let { (at, b) -> at to b.decodeToString() } } }.awaitAll() }
         m.read = m.read + all.zip(lists).mapNotNull { (u, l) -> l?.let { u to it } }
         val made = lists.map { l -> l?.let { (at, text) -> mp4Pieces(text) { host.resolve(at, it)?.let { u -> through(u) } } } }
         if (made.any { it == null } || mine != opened) return null
@@ -838,7 +946,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val heads = askedWith.filterKeys { !it.equals("Range", true) }
         // Beside this one, not within it: a request under way isn't stopped by a time limit, and would be waited for.
         val asked = sounds.mapIndexed { i, u -> scope.async(Dispatchers.Default) { if (u in m.heard) null else runCatching {
-            val (at, text) = m.read[u] ?: host.load(u, heads, 8_000_000)?.let { (at, b) -> at to b.decodeToString() } ?: return@runCatching null
+            val (at, text) = m.read[u] ?: listed(u, heads, 8_000_000)?.let { (at, b) -> at to b.decodeToString() } ?: return@runCatching null
             // A locked piece, or one that is part of a file or needs another before it, is left to FFmpeg.
             if (Regex("#EXT-X-KEY:(?!.*METHOD=NONE)").containsMatchIn(text) || "#EXT-X-BYTERANGE" in text || "#EXT-X-MAP" in text) return@runCatching null
             val list = heldList(text, null) { host.resolve(at, it)?.let { p -> through(p) } }?.lines() ?: return@runCatching null
@@ -912,7 +1020,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         return host.keep("$opened-${o.id}.${if (kind == "ssa") "ass" else kind}", text)
     }
     override fun selectAudio(id: String) = go {
-        soundAsked = id
+        soundAsked = id; soundKept = null
+        soundsHere?.let { s -> owner?.let { keeps?.sound(it, s, id) } }
         if (soundless) { soundOf = id; return@go }
         // Muted by its track: chosen, and heard once unmuted ([mute]); its sound isn't put on now.
         if (offByTrack) { readTracks(); return@go }
@@ -932,6 +1041,11 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     }
     override fun changeSpeed(to: Float) { speed = to; go { set("speed", "$to") } }
     override fun delaySubtitles(ms: Long) = go { set("sub-delay", "${ms / 1000.0}") }
+    override var soundDelayMs = 0L; private set
+    /** A delay the person's own mpv.conf sets, which the dial's is added to. */
+    private var ownDelay: Double? = null
+    override fun delaySound(ms: Long) { soundDelayMs = ms; go { val own = ownDelay ?: (get("audio-delay")?.toDoubleOrNull() ?: 0.0).also { ownDelay = it }; set("audio-delay", "${own + ms / 1000.0}") } }
+    override val delaysSound get() = true
     /** The font file subtitles are lettered in ([Player.subFont]): its folder is libass's, and its family the one asked for. */
     @Volatile private var font: SubFont? = null
     /** The folder libass was given: each time it is given one, it is set up again and reads every font there, so only when it changes. */
@@ -963,7 +1077,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         return going { mpv?.let { m ->
             val video = c?.video ?: -1f; val shown = c?.shown ?: -1f; val live = m.dials
             if (live) m.dial(LiveDials.of(e, shown, upscaleStrength, video))
-            val all = if (up.isEmpty() && !m.looksAlone) emptyList() else Anime4K.mixed(up, upscaleStrength, video, live) + listOfNotNull(if (e.none) null else EffectShader.mpv(e, shown, live))
+            val all = if (up.isEmpty() && !m.looksAlone && ownFiles == null) emptyList() else ownFiles?.shaders.orEmpty() + Anime4K.mixed(up, upscaleStrength, video, live) + listOfNotNull(if (e.none) null else EffectShader.mpv(e, shown, live))
             if (!live || all != given) { given = all; m.shaders(all) }
             // Held still, mpv keeps the picture it drew, whatever the dials are.
             else if (!playing) { nudge = !nudge; m.shaders(nudged(all, nudge)) }
@@ -974,11 +1088,16 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
      * gave mpv all its subtitle and picture settings again, and on a computer the video stuttered a moment as the speed changed.
      */
     private val told = HashMap<String, String>()
-    private fun tell(name: String, value: String): Boolean = (told.put(name, value) != value).also { if (it) set(name, value) }
+    /** What the person's mpv.conf sets is theirs: Settings' own isn't put over it. */
+    private fun tell(name: String, value: String): Boolean = if (ownFiles != null && mpvName(name) in ownFiles.names) false else (told.put(name, value) != value).also { if (it) set(name, value) }
+    // Only here, where all it draws with is set.
+    init { if (ownFiles != null && mpv != null) { OwnMpvNow.players += this; mpv.chipAlways(); drawOver() } }
     override fun tune(e: VideoEffects) { val changed = e.drawn != looks.effects.drawn; looks = looks.copy(effects = e); if (changed) drawSoon() }
     override val canUpscale get() = mpv?.shades ?: false
     /** Of [framesDrawn]: where mpv is in the video, in pictures, less those it left out. A jump along it isn't steady playing, and begins the count again ([Struggle]). */
     @kotlin.concurrent.Volatile private var counted = 0 to 0
+    override val ownBars get() = !host.drawn
+    override suspend fun glance(): IntArray? = if (!showing) null else frame?.glance(ratio) ?: mpv?.glance()
     override fun framesDrawn() = if (mpv?.tellsLate == true) counted else null
     override fun look(prefs: Prefs) {
         val effects = prefs.effects.drawn != looks.effects.drawn
@@ -992,6 +1111,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             if (font != null && font.dir != fontsDir) { fontsDir = font.dir; set("sub-fonts-dir", font.dir) }
             tell("sub-font", font?.family ?: when (prefs.font) { Letters.Serif -> "Georgia"; Letters.Mono -> "Courier New"; else -> host.plain })
             tell("sub-font-size", "${40 * prefs.size / 100}"); tell("sub-bold", if (prefs.bold) "yes" else "no"); tell("sub-color", colour(prefs.textArgb)); tell("sub-pos", "${(103 - prefs.raise).coerceIn(0, 100)}"); tell("sub-scale", "1")
+            tell("sub-filter-sdh", if (prefs.subtitles.noSounds) "yes" else "no")
             tell("sub-border-size", if (prefs.edge == Edge.Outline) "${2.6f * prefs.outline / 100}" else "0"); tell("sub-border-color", colour(prefs.edgeArgb))
             tell("sub-shadow-offset", if (prefs.edge == Edge.Shadow) "2" else "0")
             // mpv 0.36 (Linux) boxes when the back colour is seen; from 0.40 (Mac's, iPhone's, Windows') only by its border style, and its shadow colour is the back colour (set last there).
@@ -1082,61 +1202,11 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val headers = askedWith; val audio = sides
         val aid = withContext(work) { get("aid") }?.takeIf { it != "no" } ?: "auto"
         val core = withContext(Dispatchers.Default) { make() } ?: return false
-        val file = withContext(Dispatchers.Default) { host.keep("$mine-sound.pcm", "") }
-        fun opt(k: String, v: String) = core.option(k, v)
-        listOf("config" to "no", "terminal" to "no", "msg-level" to "all=no", "vid" to "no", "video" to "no", "vo" to "null", "sid" to "no", "sub-auto" to "no", "audio-file-auto" to "no",
-            "ytdl" to "no", "load-scripts" to "no", "input-default-bindings" to "no", "osc" to "no", "idle" to "yes", "keep-open" to "no", "audio-display" to "no",
-            "ao" to "pcm", "ao-pcm-file" to file, "ao-pcm-waveheader" to "no", "untimed" to "yes", "audio-samplerate" to "$RATE", "audio-channels" to "mono", "audio-format" to "s16",
-            "hr-seek" to "yes", "cache" to "yes", "network-timeout" to "15", "force-seekable" to "yes", "demuxer-lavf-o" to lavf, "stream-lavf-o" to "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
-            "user-agent" to (headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: host.agent),
-            "referrer" to (headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: ""),
-            "http-proxy" to (Proxying.forUrl(url)?.url ?: "")).forEach { (k, v) -> opt(k, v) }
-        core.startSound()
-        val flags = Flags()
-        val listening = inThread("speech") {
-            runCatching {
-                headers.forEach { (k, v) -> if (!k.equals("User-Agent", true) && !k.equals("Referer", true) && !k.equals("Range", true)) core.command("change-list", "http-header-fields", "append", "$k: $v") }
-                audio.forEach { core.command("change-list", "audio-files", "append", it.url) }
-                core.set("aid", aid); core.set("start", "${fromMs / 1000.0}"); core.set("end", "${toMs / 1000.0}")
-                core.command("loadfile", if (url.startsWith("file:")) host.path(url) else url, "replace")
-                while (!flags.stop) { val e = core.wait(.25); if (e.id == 1 || e.id == 7) break }
-            }
-            flags.done = true
-            core.end()
-        }
-        var at = 0L; var whole = true
-        try {
-            var left: Byte? = null
-            while (true) {
-                val finished = flags.done
-                // Read, turned into samples and heard away from the window's thread: on it, a file still being written
-                // (Windows, its virus scan) held the window 6 s.
-                val got = withContext(Dispatchers.Default) {
-                    val bytes = host.piece(file, at, 1 shl 20)
-                    if (bytes.isEmpty()) return@withContext 0
-                    at += bytes.size
-                    val all = if (left != null) byteArrayOf(left!!) + bytes else bytes
-                    val n = all.size / 2; left = if (all.size % 2 == 1) all.last() else null
-                    val pcm = ShortArray(n) { ((all[2 * it + 1].toInt() shl 8) or (all[2 * it].toInt() and 0xff)).toShort() }
-                    val heardUs = fromMs * 1000 + (at / 2 - n) * 1_000_000L / RATE
-                    ear.hear16(pcm, n, 1, RATE, heardUs)
-                    bytes.size
-                }
-                if (got > 0) continue
-                if (finished || mine != opened || over) break
-                delay(150)
-            }
-        } catch (x: CancellationException) { whole = false; throw x } finally {
-            // Seen within a quarter of a second by its thread, which ends it.
-            flags.stop = true
-            withContext(NonCancellable + Dispatchers.Default) { listening.join(3000); host.drop(file) }
-        }
-        return whole && at > 0
+        return hearWith(core, host, "$mine-sound.pcm", url, headers, fromMs, toMs, ear, aid, audio.map { it.url }, lavf) { mine == opened && !over }
     }
     private class Flags { @Volatile var done = false; @Volatile var stop = false }
     private class Read { @Volatile var cues: List<Cue> = emptyList(); @Volatile var failed = false }
     private companion object {
-        const val RATE = 16000
         /** Subtitles that are pictures (Blu-ray's, DVD's, DVB's): no words to read. */
         val PICTURES = setOf("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub", "dvb_teletext")
     }
@@ -1229,6 +1299,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     }
 
     override fun release() {
+        if (ownFiles != null) OwnMpvNow.players -= this
         if (over) return
         ownedBy(null)
         over = true

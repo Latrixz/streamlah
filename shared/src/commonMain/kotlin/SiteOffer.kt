@@ -32,8 +32,8 @@ enum class OfferStep { Found, Sizes }
 const val AUDIO_ONLY = -1
 
 /** The design's success and warning (tokens.json): done, and failed. */
-private val Good = Color(0xFF5FE3B5)
-private val Warn = Color(0xFFFFB14A)
+private val Good get() = Ink.good
+private val Warn get() = Ink.warn
 
 /** The card's state, one for each video offered: its step, the sizes found for it and how large each is, its sound's, the room left. */
 @Stable class VideoOffer {
@@ -192,7 +192,7 @@ internal fun DownloadsDrawer(store: Store, nav: Nav, modifier: Modifier, left: (
     Column(modifier.overPage(RoundedCornerShape(22.dp)).padding(14.dp).focusGroup(), Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Txt(tr("Downloads"), type.label, Modifier.weight(1f), 1)
-            Txt(tr("See what is downloaded"), type.small.copy(color = Ink.pandan, fontWeight = FontWeight.Bold), Modifier.clip(RoundedCornerShape(10.dp)).pressable(10.dp) { left(); nav.stack.clear(); nav.showDownloads() }.padding(4.dp), 1)
+            Txt(tr("See what is downloaded"), type.small.copy(color = Ink.pandan, fontWeight = FontWeight.Bold), Modifier.clip(RoundedCornerShape(10.dp)).pressable(10.dp) { left(); nav.toDownloads() }.padding(4.dp), 1)
         }
         if (going.isEmpty()) Txt(tr("Nothing is downloading"), type.small, maxLines = 2)
         // A finished one opens where it went: a film plays, a show's episodes open in Library's Downloads, a song in Music's YouTube.
@@ -211,7 +211,7 @@ internal fun DownloadsDrawer(store: Store, nav: Nav, modifier: Modifier, left: (
                     else -> listOfNotNull("${(d.part * 100).toInt()}%", paceText(store.downloads, d)).joinToString("  ·  ")
                 }
                 Txt(line, type.small, maxLines = 1)
-                Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = .1f), RoundedCornerShape(2.dp))) {
+                Box(Modifier.fillMaxWidth().height(3.dp).background(Ink.ivory.copy(alpha = .1f), RoundedCornerShape(2.dp))) {
                     Box(Modifier.fillMaxWidth(d.part.coerceIn(0f, 1f)).fillMaxHeight().background(Ink.pandan, RoundedCornerShape(2.dp)))
                 }
             }
@@ -250,7 +250,7 @@ internal fun LandedLine(l: Landed, open: () -> Unit, close: () -> Unit, modifier
 
 /** The glass of what is laid over a page: darker than the bar's, as a page's own words and pictures are beneath it, not the app's. */
 @Composable
-internal fun Modifier.overPage(shape: androidx.compose.ui.graphics.Shape) = background(Ink.base.copy(alpha = .6f), shape).glassy(shape)
+internal fun Modifier.overPage(shape: androidx.compose.ui.graphics.Shape) = if (Ink.glass && !Ink.light) thickPane(shape) else background(Ink.base.copy(alpha = .6f), shape).glassy(shape)
 
 /** Its ground, lit under the mouse: lighter, and edged in the accent, so that it shows on the card's glass. */
 @Composable

@@ -81,7 +81,7 @@ internal fun Store.planMove(from: Title, to: Title, d: Details, old: Details?): 
         return if (finished(q.positionMs, q.durationMs)) settle(q.copy(positionMs = 1, durationMs = 1), d) else q
     }
     val moved = if (p == null) null else if (there != null) placed(there, p.caughtUp) else at?.number?.let { same.before(at.season, it) }?.let { placed(it, true) }
-    val marked = if (space != null) emptyList() else bookmarks(from)
+    val marked = bookmarks(from)
     val books = marked.mapNotNull { (k, b) -> match(b.season, b.number, b.name)?.let { e -> k to b.copy(title = to, data = e.data, name = e.name ?: b.name, season = e.season, number = e.number) } }.toMap()
     val now = platform.now()
     val news = if (!from.forReading) emptyList() else chapterLog.news.filter { it.key == from.key }.mapNotNull { n -> match(n.season, n.number, n.name)?.let { e -> NewChapter(to.key, e.id, e.name, e.season, e.number, e.data, n.at) } }
@@ -93,7 +93,7 @@ internal fun Store.planMove(from: Title, to: Title, d: Details, old: Details?): 
 @Immutable internal class KeptOf(val library: Int = -1, /** By collection: its place among the titles, and in the order arranged. */ val lists: Map<String, Pair<Int, Int>> = emptyMap(), val plans: Map<String, Int> = emptyMap(),
     val history: Progress? = null, val marks: Map<String, Float>? = null, val done: Done? = null, val taste: Taste? = null, val pick: Picked? = null, val match: Match? = null, val cover: Boolean = false, val bookmarks: Map<String, Bookmark> = emptyMap(), val terms: Map<String, Term> = emptyMap())
 
-/** [own]: what is the profile's alone (Completed, bookmarks) too: never while its private space is open. */
+/** [own]: what is the profile's beside its shelf (Completed, bookmarks) too: never while its private space is open. */
 internal fun Saved.keptOf(t: Title, own: Boolean): KeptOf {
     val k = t.key; val m = md5(k); val pk = "$profile|$k"
     return KeptOf(library.indexOfFirst { it.key == k }, collections.mapNotNull { c -> c.items.indexOfFirst { it.key == k }.takeIf { it >= 0 }?.let { c.id to (it to c.order.indexOf(m)) } }.toMap(),
@@ -140,7 +140,8 @@ internal fun Saved.moving(p: MovePlan, keep: Boolean, own: Boolean, now: Long): 
 }
 
 /** Titles just moved, and how each was before: undone, the last first. */
-class Moved internal constructor(internal val plans: List<MovePlan>, internal val before: List<Pair<KeptOf, KeptOf>>, internal val log: ChapterLog, internal val profile: String, internal val space: String?) {
+class Moved internal constructor(internal val plans: List<MovePlan>, internal val before: List<Pair<KeptOf, KeptOf>>, internal val log: ChapterLog, internal val profile: String, internal val space: String?,
+    /** An open space's bookmarks before. */ internal val books: Map<String, Bookmark> = emptyMap()) {
     val size get() = plans.size
     val from get() = plans.first().from
     val to get() = plans.first().to
@@ -250,12 +251,12 @@ private suspend fun Store.fresh(plans: List<MovePlan>): List<MovePlan> = plans.f
 suspend fun Store.move(plans: List<MovePlan>, keep: Boolean = false): Moved? {
     readChapterLog()
     val now = platform.now(); val own = space == null; val all = fresh(plans).distinctBy { it.from.key }; if (all.isEmpty()) return null
-    val before = ArrayList<Pair<KeptOf, KeptOf>>(); val log = chapterLog; var s = saved
-    for (p in all) { copyTerms(p.from, p.to); before += s.keptOf(p.from, own) to s.keptOf(p.to, own); s = s.moving(p, keep, own, now) }
-    val gone = if (keep) emptyList() else all.map { it.from }; val done = Moved(all, before, log, saved.profile, spaceNow)
+    val before = ArrayList<Pair<KeptOf, KeptOf>>(); val log = chapterLog; var s = saved; val books = if (own) emptyMap() else bookmarked
+    for (p in all) { copyTerms(p.from, p.to); moveSpaceBooks(p, keep, now); before += s.keptOf(p.from, own) to s.keptOf(p.to, own); s = s.moving(p, keep, own, now) }
+    val gone = if (keep) emptyList() else all.map { it.from }; val done = Moved(all, before, log, saved.profile, spaceNow, books)
     setMoved(s, gone, all.mapNotNull { it.progress }, chapterLog.let { l ->
         val out = gone.mapTo(HashSet()) { it.key }; val came = all.flatMap { it.news }; val has = came.mapTo(HashSet()) { it.key + "|" + it.id }
-        ChapterLog(l.titles - out + all.mapNotNull { p -> p.shelved?.let { p.to.key to it } }, (came + l.news.filter { it.key !in out && it.key + "|" + it.id !in has }).sortedByDescending { it.at }, l.at) })
+        l.copy(titles = l.titles - out + all.mapNotNull { p -> p.shelved?.let { p.to.key to it } }, news = (came + l.news.filter { it.key !in out && it.key + "|" + it.id !in has }).sortedByDescending { it.at }) })
     moved = done
     return done
 }
@@ -266,7 +267,8 @@ fun Store.undoMove(m: Moved) {
     val own = space == null; var s = saved
     for (i in m.plans.indices.reversed()) { val (a, b) = m.before[i]; s = s.withKept(m.plans[i].to, b, own).withKept(m.plans[i].from, a, own) }
     val keys = m.plans.flatMap { listOf(it.from.key, it.to.key) }.toSet()
-    setMoved(s, m.plans.map { it.to }, m.before.flatMap { listOfNotNull(it.first.history, it.second.history) }, chapterLog.let { l -> ChapterLog(l.titles - keys + m.log.titles.filterKeys { it in keys }, (m.log.news.filter { it.key in keys } + l.news.filter { it.key !in keys }).sortedByDescending { it.at }, l.at) })
+    putBackSpaceBooks(keys, m.books)
+    setMoved(s, m.plans.map { it.to }, m.before.flatMap { listOfNotNull(it.first.history, it.second.history) }, chapterLog.let { l -> l.copy(titles = l.titles - keys + m.log.titles.filterKeys { it in keys }, news = (m.log.news.filter { it.key in keys } + l.news.filter { it.key !in keys }).sortedByDescending { it.at }) })
 }
 
 /** All the titles of a source, or those chosen, moved together: where to look, what was found, and what came of it. */

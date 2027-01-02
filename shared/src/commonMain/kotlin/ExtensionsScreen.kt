@@ -271,7 +271,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                     // Off, it is kept as it is but not asked for anything: its switch is beside it.
                     Wide(a.logo, a.name, "", if (s.opened == a.base) Modifier.focusRequester(back) else Modifier, dim = a.off, pills = listOfNotNull(if (a.off) Pill(tr("Off")) else null) + gives.map { Pill(it, if (a.setUpFirst) Ink.chili else null) } + listOfNotNull(a.version.ifEmpty { null }?.let { Pill(it) }), end = {
                         // Its settings a press away where it has them, as an extension's are.
-                        if (a.configurable) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { s.opened = a.base; store.configureAddon(a) } }
+                        if (a.configurable) Box(Modifier.background(Ink.well, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { s.opened = a.base; store.configureAddon(a) } }
                         Box(Modifier.pressable(16.dp) { store.turnAddon(a) }.padding(8.dp)) { Toggle(!a.off) }
                     }) {
                         nav.sheet = menuOf(a.name, a.version.ifEmpty { null }, listOf(if (a.configurable) Doing(tr("Its settings"), Icons.settings) { s.opened = a.base; store.configureAddon(a) } else null,
@@ -372,7 +372,7 @@ private fun Wide(icon: String?, name: String, note: String, modifier: Modifier, 
 /** A cup for who keeps a list. */
 @Composable
 private fun TipButton(modifier: Modifier, onClick: () -> Unit) =
-    Box(modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.coffee, tr("Tip the creator"), 40, if (Ink.light) Color(0xFFA86A00) else Color(0xFFFFDD00), onClick) }
+    Box(modifier.background(Ink.well, RoundedCornerShape(20.dp))) { PlayerKey(Icons.coffee, tr("Tip the creator"), 40, if (Ink.light) Color(0xFFA86A00) else Color(0xFFFFDD00), onClick) }
 
 /** Each kind's mark, as Settings' pages have theirs. */
 internal val Kind.mark get() = when (this) {
@@ -404,7 +404,7 @@ private fun TurnBar(sites: Boolean, all: List<Pair<String, Boolean>>, picked: Se
     val chosen = all.filter { it.first in picked }; val n = chosen.size; val every = n == all.size
     val on = chosen.filter { !it.second }.map { it.first }.toSet(); val off = chosen.filter { it.second }.map { it.first }.toSet()
     fun said(k: Int) = counted(k, if (sites) "website" else "extension")
-    Column(Modifier.padding(top = 10.dp).widthIn(max = 900.dp).fillMaxWidth().background(Ink.panel, RoundedCornerShape(16.dp)).border(1.dp, Ink.line, RoundedCornerShape(16.dp)).padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.padding(top = 10.dp).widthIn(max = 900.dp).fillMaxWidth().background(Ink.card, RoundedCornerShape(16.dp)).border(1.dp, Ink.line, RoundedCornerShape(16.dp)).padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             PlayerKey(Icons.close, tr("Cancel"), 40, Ink.ivory) { set(null) }
             Txt(if (n > 0) tr("{1} selected", n) else if (sites) tr("Choose websites") else tr("Choose extensions"), type.label, Modifier.weight(1f), 2)
@@ -595,14 +595,14 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
             }
         }
         // Its settings a press away, and seen to be there; removing stays behind the row's own press.
-        if (have?.hasSettings == true) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { onPress(p.internalName); if (repo.manga || repo.myo || repo.vega || repo.yorin || repo.aidoku) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have) } }
+        if (have?.hasSettings == true) Box(Modifier.background(Ink.well, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { onPress(p.internalName); if (repo.manga || repo.myo || repo.vega || repo.yorin || repo.aidoku) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have) } }
         if (store.busy[repo.url + p.internalName] == true) Busy()
         // Added: a bin, as pressing it takes it out at once (issue 65: a tick didn't say so). The notice it leaves puts it back, its settings with it.
-        else if (have != null) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) {
+        else if (have != null) Box(Modifier.background(Ink.well, RoundedCornerShape(20.dp))) {
             PlayerKey(Icons.bin, tr("Remove it"), 40, Ink.ivory) { onPress(p.internalName); store.removeExtension(have) }
         }
         // One that can't run here has nothing to add.
-        else if (!p.dart) Box(Modifier.size(40.dp).background(Ink.base, RoundedCornerShape(20.dp)), Alignment.Center) { Icon(Icons.plus, 18.dp, Ink.ivory) }
+        else if (!p.dart) Box(Modifier.size(40.dp).background(Ink.well, RoundedCornerShape(20.dp)), Alignment.Center) { Icon(Icons.plus, 18.dp, Ink.ivory) }
     }
 }
 
@@ -670,11 +670,11 @@ fun NuvioScreen(s: Screen.InNuvio, nav: Nav) {
                                         t.played > 0 -> tr("Found streams {1} of {2}, played {3}", t.gave, t.asked, t.played)
                                         else -> tr("Found streams {1} of {2}", t.gave, t.asked)
                                     }
-                                    Txt(tried ?: listOfNotNull(if (x.id in l.pinned) tr("Your place") else null, how).joinToString("  ·  "), type.small.copy(color = if (t != null && t.asked >= 3 && t.gave == 0) Hue.amber else Ink.mute), Modifier.padding(top = 2.dp))
+                                    Txt(tried ?: listOfNotNull(if (x.id in l.pinned) tr("Your place") else null, how).joinToString("  ·  "), type.small.copy(color = if (t != null && t.asked >= 3 && t.gave == 0) Ink.said(Hue.amber) else Ink.mute), Modifier.padding(top = 2.dp))
                                 }
                                 val on = l.on(x); Txt(if (on) tr("On") else tr("Off"), type.small.copy(color = if (on) Ink.pandan else Ink.mute))
                                 // Its own settings, only where its list says it has them (or some are set), as a Stremio add-on's.
-                                if (x.settings || x.id in l.values) Box(Modifier.pressable(20.dp) { nav.push(Screen.InScraper(l.url, x.id)) }.size(40.dp).background(Ink.base, RoundedCornerShape(20.dp)), Alignment.Center) {
+                                if (x.settings || x.id in l.values) Box(Modifier.pressable(20.dp) { nav.push(Screen.InScraper(l.url, x.id)) }.size(40.dp).background(Ink.well, RoundedCornerShape(20.dp)), Alignment.Center) {
                                     Icon(Icons.settings, 18.dp, if (x.id in l.values) Ink.pandan else Ink.mute)
                                 }
                             }
@@ -763,7 +763,7 @@ fun ScraperScreen(s: Screen.InScraper, nav: Nav) {
                                         } }
                                     else -> Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                         Txt(f.label, type.label, Modifier.padding(bottom = 10.dp))
-                                        Field(textOf(f), f.hint ?: "", Modifier.fillMaxWidth(), ImeAction.Done, numeric = f.type == "number", most = 12, hidden = f.secret, ground = Ink.base) { }
+                                        Field(textOf(f), f.hint ?: "", Modifier.fillMaxWidth(), ImeAction.Done, numeric = f.type == "number", most = 12, hidden = f.secret, ground = Ink.well) { }
                                         if (f.about != null) Txt(f.about, type.small, Modifier.padding(top = 8.dp), 3)
                                     }
                                 }
@@ -774,7 +774,7 @@ fun ScraperScreen(s: Screen.InScraper, nav: Nav) {
             }
         } }
         // Saving stays at hand however long the settings are.
-        if (settable && form?.isSuccess == true) Box(Modifier.fillMaxWidth().background(Ink.panel).padding(horizontal = edge, vertical = 12.dp)) {
+        if (settable && form?.isSuccess == true) Box(Modifier.fillMaxWidth().then(if (Ink.glass) Modifier.groundHere() else Modifier.background(Ink.panel)).padding(horizontal = edge, vertical = 12.dp)) {
             Row(Modifier.widthIn(max = 760.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp, Alignment.End), Alignment.CenterVertically) {
                 Button(tr("Back to as it came"), look = Look.Quiet) { store.setScraper(l, x, JsonObject(emptyMap())); asked++ }
                 Button(tr("Save"), look = Look.Primary) { save() }
@@ -873,7 +873,7 @@ internal fun Looking(l: WebsiteKeeper.Looking, nav: Nav) {
     var naming by remember(l) { mutableStateOf(false) }
     val main = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(l, map == null) { main.take() }
-    Column(Modifier.padding(top = 10.dp).widthIn(max = 560.dp).fillMaxWidth().background(Ink.panel, RoundedCornerShape(24.dp)).border(1.dp, Ink.line, RoundedCornerShape(24.dp)).padding(20.dp)) {
+    Column(Modifier.padding(top = 10.dp).widthIn(max = 560.dp).fillMaxWidth().background(Ink.card, RoundedCornerShape(24.dp)).border(1.dp, Ink.line, RoundedCornerShape(24.dp)).padding(20.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             val name = l.name.text.toString().ifBlank { if (l.box) TvBox.nameFor(l.address) else siteName(l.address) }
             Logo(map?.icon, name, 44.dp)

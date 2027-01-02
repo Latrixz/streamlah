@@ -153,7 +153,7 @@ internal fun BoxScope.MiniKeys(player: Player, title: Title, step: Int, desk: Bo
                 val seeks = liveKindOf(player, title) != LiveKind.Edge
                 if (seeks) PlayerKey(PlayerIcons.rewind(step), tr("{1} seconds back", step), 32) { onStep(-step * 1000L); touched++ }
                 val going = player.going && !player.ended
-                Box(Modifier.background(Color(0x66000000), CircleShape)) { PlayerKey(if (going) PlayerIcons.pause else PlayerIcons.play, if (going) tr("Pause") else tr("Play"), 42) { onToggle(); touched++ } }
+                Box(Modifier.smokeGlass(CircleShape, Color(0x66000000), BUTTON_VEIL)) { PlayerKey(if (going) PlayerIcons.pause else PlayerIcons.play, if (going) tr("Pause") else tr("Play"), 42) { onToggle(); touched++ } }
                 if (seeks) PlayerKey(PlayerIcons.ahead(step), tr("{1} seconds ahead", step), 32) { onStep(step * 1000L); touched++ }
             }
         }

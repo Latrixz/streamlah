@@ -83,7 +83,7 @@ fun <T> PictureTiles(name: String?, all: List<T>, now: T, label: (T) -> String, 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { for (line in all.chunked(across.coerceAtLeast(1))) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), Arrangement.spacedBy(8.dp)) {
             for (x in line) {
                 val on = x == now; val shape = RoundedCornerShape(14.dp)
-                Column(Modifier.weight(1f).fillMaxHeight().pointerInput(x) { detectTapGestures { set(x) } }.background(Ink.base, shape).border(1.5.dp, if (on) Ink.pandan else Ink.line, shape).padding(6.dp),
+                Column(Modifier.weight(1f).fillMaxHeight().pointerInput(x) { detectTapGestures { set(x) } }.background(Ink.well, shape).border(1.5.dp, if (on) Ink.pandan else Ink.line, shape).padding(6.dp),
                     Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
                     Box(Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(10.dp)), Alignment.Center) { picture(x, on) }
                     Txt(label(x), type.small.copy(fontSize = 12.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) Ink.ivory else Ink.mute, textAlign = TextAlign.Center), Modifier.fillMaxWidth(), 2)
@@ -303,7 +303,7 @@ internal fun SpaceCard(locks: String, how: String, modifier: Modifier = Modifier
 @Composable
 fun StepLine(n: Int, text: String, icon: ImageVector, modifier: Modifier = Modifier, main: Boolean = false, onClick: () -> Unit) {
     val type = LocalType.current; val shape = RoundedCornerShape(16.dp)
-    Row(modifier.fillMaxWidth().pressable(16.dp, onClick = onClick).background(if (main) Ink.pandan else Color.White.copy(alpha = .06f), shape).padding(horizontal = 14.dp, vertical = 12.dp),
+    Row(modifier.fillMaxWidth().pressable(16.dp, onClick = onClick).background(if (main) Ink.pandan else Ink.ivory.copy(alpha = .06f), shape).padding(horizontal = 14.dp, vertical = 12.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         val ink = if (main) Ink.on else Ink.ivory
         Box(Modifier.size(28.dp).background(ink.copy(alpha = .12f), CircleShape), Alignment.Center) { Txt("$n", type.small.copy(color = ink, fontWeight = FontWeight.Bold)) }

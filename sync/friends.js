@@ -15,6 +15,7 @@
 // way with the body and signature in the address. It hears "m" whenever a message comes for the key.
 
 import { ring } from './wire.js';
+import { leaveLists, listsOf } from './lists.js';
 
 const HANDLE_RE = /^[a-z0-9_.]{3,20}$/;
 /** Handles nobody may take: StreamLah's own names, and those that would look like them. Kept the same in the app (Friends.kt). */
@@ -44,9 +45,14 @@ export const LIMITS = {
   tipclaim: [10, DAY],
   tipclaimip: [30, DAY],
   tipcode: [20, HOUR], // claim codes made from one address
+  // Shared playlists (lists.js), by one key: made, asked into, and changed.
+  listnew: [20, DAY],
+  listask: [60, DAY],
+  listjoin: [60, DAY], // looked at, or gone into, by an invite link
+  listput: [1500, HOUR],
 };
 
-const answer = (body, status = 200) =>
+export const answer = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' } });
 
 /** What is wrong with a handle (already lower-cased), or null. */
@@ -63,12 +69,12 @@ export const cleanHandle = (h) => String(h ?? '').trim().replace(/^@/, '').toLow
 const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
 
 /** The body of a signed request, or the answer that turns it away. */
-export async function signed(request, path, now = Date.now()) {
-  return checked(await request.text(), request.headers.get('x-sig') || '', path, now);
+export async function signed(request, path, now = Date.now(), most = 16 * 1024) {
+  return checked(await request.text(), request.headers.get('x-sig') || '', path, now, most);
 }
 /** [text] as a signed body for [path], with its signature [sig]. */
-async function checked(text, sig, path, now) {
-  if (text.length > 16 * 1024) return { error: answer({ error: 'too big' }, 413) };
+async function checked(text, sig, path, now, most = 16 * 1024) {
+  if (text.length > most) return { error: answer({ error: 'too big' }, 413) };
   let body;
   try { body = JSON.parse(text); } catch { return { error: answer({ error: 'bad json' }, 400) }; }
   if (!body || typeof body.key !== 'string' || !KEY_RE.test(body.key)) return { error: answer({ error: 'bad key' }, 400) };
@@ -216,7 +222,7 @@ export async function friends(request, env, path, now = Date.now()) {
     if (error) return error;
     const { results } = await env.DB.prepare('SELECT id, from_key, kind, body, at FROM friend_inbox WHERE to_key = ? ORDER BY at LIMIT 100').bind(body.key).all();
     const mine = await active(env, body.key);
-    return answer({ messages: results.map((r) => ({ id: r.id, from: r.from_key, kind: r.kind, body: r.body, at: r.at })), handle: mine?.handle ?? null });
+    return answer({ messages: results.map((r) => ({ id: r.id, from: r.from_key, kind: r.kind, body: r.body, at: r.at })), handle: mine?.handle ?? null, lists: await listsOf(env, body.key) });
   }
   if (path === '/v1/friends/read' && m === 'POST') {
     const { body, error } = await signed(request, path, now);
@@ -242,6 +248,7 @@ export async function friends(request, env, path, now = Date.now()) {
   if (path === '/v1/friends/forget' && m === 'POST') {
     const { body, error } = await signed(request, path, now);
     if (error) return error;
+    await leaveLists(env, body.key);
     await env.DB.batch([
       env.DB.prepare('DELETE FROM friend_handles WHERE key = ?').bind(body.key),
       env.DB.prepare('DELETE FROM friend_codes WHERE key = ?').bind(body.key),

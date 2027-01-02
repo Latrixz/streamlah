@@ -48,9 +48,16 @@ internal class KeptVideo private constructor(private val context: Context) : Vid
         val out = HashMap<String, Long>()
         for (k in c.keys) { val at = c.getCachedSpans(k).maxOfOrNull { it.lastTouchTimestamp } ?: 0L; val o = k.substringBefore(APART); out[o] = maxOf(out[o] ?: 0L, at) }
         return out }
-    override fun drop(owners: Set<String>) { val c = cache ?: return; for (k in c.keys) if (k.substringBefore(APART) in owners) runCatching { c.removeResource(k) } }
+    // A few at a time: the cache is locked while one goes, and a player opening the next episode waits for it.
+    override fun drop(owners: Set<String>) { val c = cache ?: return; var n = 0
+        for (k in c.keys.toList()) if (k.substringBefore(APART) in owners) runCatching {
+            for (s in c.getCachedSpans(k).toList()) { c.removeSpan(s); if (++n % OldestOut.FEW == 0) Thread.sleep(1) }
+            c.removeResource(k) } }
+    override fun drop(owner: String, before: Long) { val c = cache ?: return; var n = 0
+        for (k in c.keys.toList()) if (k.substringBefore(APART) == owner) runCatching {
+            for (s in c.getCachedSpans(k).toList()) if (s.lastTouchTimestamp < before) { c.removeSpan(s); if (++n % OldestOut.FEW == 0) Thread.sleep(1) } } }
     override fun used() = cache?.cacheSpace ?: 0L
-    override fun most(bytes: Long) { oldest.most = bytes; cache?.let { oldest.trim(it, 0) } }
+    override fun most(bytes: Long) { oldest.most = bytes; cache?.let { while (oldest.trim(it, 0)) Thread.sleep(1) } }
     override fun free() = if (cache == null) 0L else runCatching { context.cacheDir.usableSpace }.getOrDefault(0L)
     override fun finished() = runCatching { list.readLines().filter { it.isNotBlank() }.toSet() }.getOrDefault(emptySet())
     override fun finished(owners: Set<String>) { runCatching { if (owners.isEmpty()) list.delete() else list.writeText(owners.joinToString("\n")) } }
@@ -106,16 +113,25 @@ private class OldestOut(private val free: () -> Long) : CacheEvictor {
     private var size = 0L
     override fun requiresCacheSpanTouches() = true
     override fun onCacheInitialized() {}
-    override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) { if (length != C.LENGTH_UNSET.toLong()) trim(cache, length) }
-    override fun onSpanAdded(cache: Cache, span: CacheSpan) { synchronized(cache) { if (spans.add(span)) size += span.length }; trim(cache, 0) }
+    override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) { if (length != C.LENGTH_UNSET.toLong()) trim(cache, length, length) }
+    override fun onSpanAdded(cache: Cache, span: CacheSpan) { synchronized(cache) { if (spans.add(span)) size += span.length }; trim(cache, 0, span.length) }
     override fun onSpanRemoved(cache: Cache, span: CacheSpan) { synchronized(cache) { if (spans.remove(span)) size -= span.length } }
     override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) { onSpanRemoved(cache, oldSpan); onSpanAdded(cache, newSpan) }
-    // Under the cache's own lock, which it holds as it calls the others.
-    fun trim(cache: Cache, more: Long) = synchronized(cache) {
+    /**
+     * Under the cache's own lock, which it holds as it calls the others, and which a player waits for: a [FEW] go at a time, and twice what comes ([coming]),
+     * so that it still gets to the limit where the disk filled up and gigabytes are to go. Whether there is more to go.
+     */
+    fun trim(cache: Cache, more: Long, coming: Long = 0): Boolean = synchronized(cache) {
         // Room is left on the device whatever fills it while a film plays; not looked at while what was kept is read in.
         val most = if (more > 0) videoRoom(most, free() + size) else most
-        while (size + more > most && spans.isNotEmpty()) cache.removeSpan(spans.first())
+        var n = 0; var gone = 0L
+        while (size + more > most && spans.isNotEmpty()) {
+            if (n >= FEW && gone >= coming * 2) return true
+            val s = spans.first(); n++; gone += s.length; cache.removeSpan(s)
+        }
+        false
     }
+    companion object { const val FEW = 16 }
 }
 
 /** The file at an address isn't the one kept from it: what was kept is gone, and it is opened again from the start. Not asked for again as it is (Media3 doesn't, for a file not found). */

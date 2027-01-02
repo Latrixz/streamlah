@@ -125,7 +125,7 @@ fun SourceCheckScreen(nav: Nav, vega: Boolean = false) {
                     else {
                         Dot(c?.health ?: Store.Health.Unchecked)
                         // Not working, or there twice: removed from here, asked first.
-                        if (c?.health == Store.Health.Broken || twin != null) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) {
+                        if (c?.health == Store.Health.Broken || twin != null) Box(Modifier.background(Ink.well, RoundedCornerShape(20.dp))) {
                             PlayerKey(Icons.bin, tr("Remove it"), 40, Ink.ivory) { askRemoval(listOf(s), store, nav) }
                         }
                     }

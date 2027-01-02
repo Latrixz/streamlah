@@ -27,7 +27,7 @@ internal enum class NovelTab(val word: String) { Look("Look"), Mode("Reading mod
  * [auto] is scrolling (or turning pages) by itself, for now; [aloud] reading aloud, now.
  */
 @Composable
-internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean) -> Unit, aloud: Boolean, onAloud: (Boolean) -> Unit, onVoice: () -> Unit, /** Save as audio; null where there is nothing to save. */ onSave: (() -> Unit)? = null, onClose: () -> Unit) {
+internal fun NovelPanel(nav: Nav, lang: String, auto: Boolean, onAuto: (Boolean) -> Unit, aloud: Boolean, onAloud: (Boolean) -> Unit, onVoice: () -> Unit, /** Save as audio; null where there is nothing to save. */ onSave: (() -> Unit)? = null, onClose: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current
     val p = store.prefs
     var tab by remember { mutableStateOf(NovelTab.Look) }
@@ -79,7 +79,7 @@ internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean
                             else {
                                 switch(tr("Read aloud"), aloud, icon = Icons.sound, hue = Hue.green) { onAloud(!aloud) }
                                 // Who reads: the system's voices for the novel's language, the best first.
-                                if (lang != null) item("voice", SettingRow) {
+                                item("voice", SettingRow) {
                                     val all by produceState(emptyList<VoiceChoice>(), voice, p.onlineVoices) { value = runCatching { voice.voices() }.getOrDefault(emptyList()) }
                                     val chosen = voiceFor(all, p.bookVoices[lang], lang, store.platform.language)
                                     Pick(tr("Voice") + "  ·  " + languageName(lang), false, value = voicesFor(all, lang, store.platform.language).firstOrNull { it.id == chosen }?.let(::voiceLabel) ?: tr("The system's"), lead = tile(Icons.mic, Hue.violet)) {
@@ -96,8 +96,8 @@ internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean
                                             listOf(tr("Leave it off") to {}, tr("Turn on") to { store.setPrefs { it.copy(onlineVoices = true) }; voice.online = true }))
                                     }
                                 }
-                                if (voice.canGoOnline && onSave != null) item("save audio", SettingRow) {
-                                    Pick(tr("Save as audio"), false, note = tr("Keep chapters as MP3 files, to hear as an audiobook"), lead = tile(Icons.download, Hue.teal)) { onSave() }
+                                if ((voice.canGoOnline || voice.recordsAtOnce > 0) && onSave != null) item("save audio", SettingRow) {
+                                    Pick(tr("Save as audio"), false, note = tr("Keep chapters as sound files, to hear as an audiobook"), lead = tile(Icons.download, Hue.teal)) { onSave() }
                                 }
                             }
                         }

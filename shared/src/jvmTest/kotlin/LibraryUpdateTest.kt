@@ -3,6 +3,7 @@ package com.streamlah
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The library's update (LibraryUpdate.kt): new chapters found against what was had, unread counts, and the library's order and narrowing. */
@@ -23,6 +24,30 @@ class LibraryUpdateTest {
     }
 
     /** Brought from a Mihon backup ([Shelved.upTo]): asked the first time, the chapters numbered after its last are new. */
+    /** A title's chapters of one day are one line in Updates (Discord, mckXsun), another day's and another title's their own. */
+    @Test fun byTitle() {
+        val a = Title("A", "/a", "P/S", type = MangaParts.KIND); val b = Title("B", "/b", "P/S", type = MangaParts.KIND)
+        val noon = 1_798_632_000_000L; val day = 86_400_000L
+        fun n(t: Title, k: Int?, at: Long, season: Int? = null) = t to NewChapter(t.key, "$season:$k", "Chapter $k", season, k, "c$k", at)
+        val l = newByTitle(listOf(n(a, 52, noon), n(b, 9, noon), n(a, 47, noon - 60_000), n(a, 46, noon - day)))
+        assertEquals(listOf("A" to 2, "B" to 1, "A" to 1), l.map { it.title.name to it.chapters.size })
+        assertEquals(listOf("47–52", null, null), l.map { it.span }); assertEquals(3, l.map { it.key }.distinct().size)
+        // No span where one has no number, or they are of two seasons.
+        assertEquals(listOf(null, null), listOf(listOf(n(a, null, noon), n(a, 3, noon)), listOf(n(a, 1, noon, 1), n(a, 3, noon, 2))).map { newByTitle(it).single().span })
+    }
+    /** Which new chapter a title is gone on with (Discord, mckXsun): the one after what was read, wherever in Updates it is. */
+    @Test fun goesOnWith() {
+        val ids = (1..12).map { "1:$it" }
+        fun n(k: Int, at: Long) = NewChapter("t", "1:$k", "Chapter $k", 1, k, "c$k", at)
+        // 11 and 12 found today, 8 to 10 yesterday: the newest first, each lot as it is read.
+        val news = listOf(n(11, 200), n(12, 200), n(8, 100), n(9, 100), n(10, 100))
+        fun next(vararg read: Int) = nextNew(ids, news, read.associate { "1:$it" to 1f })?.number
+        assertEquals(8, next(*(1..7).toList().toIntArray())); assertEquals(11, next(*(1..10).toList().toIntArray()))
+        // Half read is still to read; the last read first, the ones passed over are next.
+        assertEquals(9, nextNew(ids, news, mapOf("1:8" to 1f, "1:9" to .4f))?.number); assertEquals(8, next(12))
+        // Not started, or left before the new ones: its page finds it. All read: none.
+        assertNull(next()); assertNull(next(1, 2, 3)); assertNull(next(*(1..12).toList().toIntArray()))
+    }
     @Test fun afterMihon() {
         val (s, fresh) = shelvedAfter(Shelved(at = 50, upTo = 3f), details(1, 2, 3, 4, 5), 100)
         assertEquals(listOf(4, 5), fresh.map { it.number }); assertEquals(100, s.newAt); assertEquals(null, s.upTo)
@@ -67,6 +92,23 @@ class LibraryUpdateTest {
         assertEquals(listOf("Beta", "Alpha", "Gamma", "Film"), go(LibrarySort.Latest))
         assertEquals(listOf("Gamma", "Alpha"), go(LibrarySort.Saved, setOf(LibraryOnly.Unread)))
         assertEquals(listOf("Gamma"), go(LibrarySort.Saved, setOf(LibraryOnly.Unread, LibraryOnly.Downloaded)))
+    }
+
+    /** Each filter Any, Only or Hide (Silent Monarch, Discord): together, and what an app from before the later ones reads holds none of them. */
+    @Test fun filtersHideToo() {
+        fun m(n: String) = Title(n, "/$n", "m/Asura", type = MangaParts.KIND)
+        val a = m("Alpha"); val b = m("Beta"); val c = m("Gamma"); val film = Title("Film", "/f", "x/K"); val list = listOf(a, b, c, film)
+        fun go(only: Set<LibraryOnly>, hide: Set<LibraryOnly>) = arrangeLibrary(list, LibrarySort.Saved, only, { if (it == b) 0 else 3 }, { it == c }, { false }, { 0 }, { 0 }, hide,
+            bookmarked = { it == a }, finished = { it == b }, tracked = { it == a || it == c }).map { it.name }
+        assertEquals(listOf("Alpha"), go(setOf(LibraryOnly.Unread), setOf(LibraryOnly.Downloaded)))
+        assertEquals(listOf("Beta", "Film"), go(emptySet(), setOf(LibraryOnly.Unread)))
+        assertEquals(listOf("Alpha"), go(setOf(LibraryOnly.Bookmarked), emptySet())); assertEquals(listOf("Beta"), go(setOf(LibraryOnly.Finished), emptySet()))
+        assertEquals(listOf("Beta", "Film"), go(emptySet(), setOf(LibraryOnly.Tracked)))
+        var p = Prefs(libraryOnly = setOf(LibraryOnly.Unread))
+        assertEquals(Narrow.Only, p.narrowed(LibraryOnly.Unread))
+        for (o in LibraryOnly.entries) for (n in listOf(Narrow.Only, Narrow.Hide, Narrow.Only, Narrow.Any, Narrow.Hide)) { p = p.narrow(o, n); assertEquals(n, p.narrowed(o)); assertTrue(p.libraryOnly.none { it.later }) }
+        for (o in LibraryOnly.entries) p = p.narrow(o, Narrow.Any)
+        assertEquals(Prefs(), p)
     }
 
     /**

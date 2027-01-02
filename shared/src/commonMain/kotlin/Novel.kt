@@ -175,7 +175,7 @@ class NovelPlugins(private val platform: Platform, private val keep: (key: Strin
     private val lax = Json { ignoreUnknownKeys = true; isLenient = true }
     private var nuvioJs: String? = null; private var env: String? = null
     private val code = HashMap<String, String>()
-    private val room = kotlinx.coroutines.sync.Semaphore(if (platform.lowMemory) 2 else 4)
+    private val room = kotlinx.coroutines.sync.Semaphore(if (platform.lowMemory) 2 else NOVELS_AT_ONCE + 2)
     private val lock = kotlinx.coroutines.sync.Mutex()
 
     private suspend fun codeOf(path: String): String = lock.withLock {

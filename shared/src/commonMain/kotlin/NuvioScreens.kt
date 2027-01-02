@@ -16,15 +16,18 @@ fun Nav.openFolder(store: Store, f: NuvioFolder) {
 }
 @Immutable class FolderRow(val name: String, val from: String, val pager: Pager)
 
-/** The collection's rows in Explore: a card for each folder, as wide or tall as its cover is; one opens its folder. */
-fun androidx.compose.foundation.lazy.LazyListScope.nuvioRows(rows: List<NuvioRow>, nav: Nav, store: Store, cardW: androidx.compose.ui.unit.Dp, edge: androidx.compose.ui.unit.Dp, start: FocusRequester, back: FocusRequester) {
-    items(rows.size, key = { "nuvio:$it:" + rows[it].id }, contentType = { 0 }) { i ->
-        // As wide or tall as the file says its covers are: laid out so from the first frame, before a picture has come.
-        val r = rows[i]; val cards = remember(r) { r.folders.map { f -> f.cover?.let { Shapes.wide[it] = f.wide }; f.card() } }
-        // Held, a folder has nothing to keep: it isn't a title.
-        TitleRow(r.name, cards, cardW, edge, {}, if (i == 0) start else null, null, nav.opened to back, onLong = {}) { t ->
-            nav.opened = r.name + t.key; r.folders.firstOrNull { it.id == t.url }?.let { nav.openFolder(store, it) }
+/** The collection's rows in Explore: a card for each folder, as wide or tall as its cover is; one opens its folder. [afterFirst]: what comes between its first row and the next. */
+fun androidx.compose.foundation.lazy.LazyListScope.nuvioRows(rows: List<NuvioRow>, nav: Nav, store: Store, cardW: androidx.compose.ui.unit.Dp, edge: androidx.compose.ui.unit.Dp, start: FocusRequester, back: FocusRequester, afterFirst: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {}) {
+    for (i in rows.indices) {
+        item(key = "nuvio:$i:" + rows[i].id, contentType = 0) {
+            // As wide or tall as the file says its covers are: laid out so from the first frame, before a picture has come.
+            val r = rows[i]; val cards = remember(r) { r.folders.map { f -> f.cover?.let { Shapes.wide[it] = f.wide }; f.card() } }
+            // Held, a folder has nothing to keep: it isn't a title.
+            TitleRow(r.name, cards, cardW, edge, {}, if (i == 0) start else null, null, nav.opened to back, onLong = {}) { t ->
+                nav.opened = r.name + t.key; r.folders.firstOrNull { it.id == t.url }?.let { nav.openFolder(store, it) }
+            }
         }
+        if (i == 0) afterFirst()
     }
 }
 

@@ -17,9 +17,9 @@ internal fun opf(items: String, spine: String, more: String = "", toc: String = 
 <dc:title>The Kopitiam &amp; the Sea</dc:title><dc:creator>Tan Mei</dc:creator><dc:language>en</dc:language><dc:description>&lt;p&gt;A story.&lt;/p&gt;&lt;p&gt;In two parts.&lt;/p&gt;</dc:description>$more</metadata><manifest>$items</manifest><spine$toc>$spine</spine></package>"""
 internal val PIXEL = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 /** A small whole book: a cover page, two chapters on one page and a third with a picture. */
-internal fun smallBook(title: String = "") = epubOf("META-INF/container.xml" to BOX,
+internal fun smallBook(title: String = "", lang: String? = "en") = epubOf("META-INF/container.xml" to BOX,
     "OEBPS/book.opf" to opf("""<item id="cov" href="img/cover.png" media-type="image/png" properties="cover-image"/><item id="n" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="a" href="text/front.xhtml" media-type="application/xhtml+xml"/><item id="b" href="text/one%20two.xhtml" media-type="application/xhtml+xml"/><item id="c" href="text/three.xhtml" media-type="application/xhtml+xml"/>""",
-        """<itemref idref="a"/><itemref idref="b"/><itemref idref="c"/>""").let { if (title.isEmpty()) it else it.replace("The Kopitiam &amp; the Sea", title) },
+        """<itemref idref="a"/><itemref idref="b"/><itemref idref="c"/>""").let { if (title.isEmpty()) it else it.replace("The Kopitiam &amp; the Sea", title) }.replace("<dc:language>en</dc:language>", if (lang == null) "" else "<dc:language>$lang</dc:language>"),
     "OEBPS/img/cover.png" to PIXEL, "OEBPS/img/map.png" to PIXEL,
     "OEBPS/nav.xhtml" to """<html xmlns:epub="x"><body><nav epub:type="landmarks"><ol><li><a href="text/front.xhtml">Cover</a></li></ol></nav><nav epub:type="toc"><ol><li><a href="text/one%20two.xhtml#p1">Part One</a><ol><li><a href="text/one%20two.xhtml#p1">Rain</a></li><li><a href="text/one%20two.xhtml#c2">The <i>Ferry</i></a></li></ol></li><li><a href="text/three.xhtml">Home</a></li></ol></nav></body></html>""",
     "OEBPS/text/front.xhtml" to "<html><head><title>No</title></head><body class='x'><p>For my\nmother.</p></body></html>",
@@ -91,5 +91,13 @@ class EpubTest {
         val t0 = System.nanoTime(); val e = read(b); val f = e.facts("x"); val t1 = System.nanoTime(); val c = e.chapter(f.chapters, f.pages, 200, "/b") { _, _ -> }; val t2 = System.nanoTime()
         println("Long book: ${b.size / 1000} KB, read in ${(t1 - t0) / 1_000_000} ms, a chapter in ${(t2 - t1) / 1_000_000} ms")
         assertEquals(n, f.chapters.size); assertEquals(41, c.size); assertTrue((t1 - t0) < 5_000_000_000)
+    }
+    /** What a chapter is read aloud in: its source's language, the book's, the device's where it is written so, else one it is written in. */
+    @Test fun readIn() {
+        val en = listOf("The ferry left at six."); val zh = listOf("渡轮六点开走了。"); val ja = listOf("フェリーは六時に出ました。")
+        assertEquals("zh-Hant", languageRead("zh-Hant", null, "en-SG", "en", zh)); assertEquals("en", languageRead("all", null, "en-SG", "en", en))
+        assertEquals("fr", languageRead(null, "fra", "en-SG", "en", en)); assertEquals("en", languageRead(null, "und", "zh-Hans-SG", "zh", en))
+        assertEquals("zh", languageRead(null, null, "en_US", "en", zh)); assertEquals("ja", languageRead(null, "jpn", "zh", "zh", ja)); assertEquals("ja", languageRead(null, null, "zh", "zh", ja))
+        assertEquals("ru", languageRead(null, "English", "en", "en", listOf("Паром ушёл."))); assertEquals("ms", languageRead(null, null, "ms", "en", emptyList()))
     }
 }

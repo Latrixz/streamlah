@@ -78,7 +78,7 @@ internal fun RemoteSettings(nav: Nav) {
             heading(tr("Add a TV or computer"))
             item { Column(Modifier.fillMaxWidth().background(Ink.raised, RoundedCornerShape(20.dp)).padding(16.dp), Arrangement.spacedBy(12.dp)) {
                 Txt(tr("On it, open Settings, then Phone remote, and show a code. One on your sync needs none."), type.body, maxLines = 4)
-                Field(code, tr("Type a code"), Modifier.fillMaxWidth(), ImeAction.Done, numeric = true, most = 6, ground = Ink.base) { add() }
+                Field(code, tr("Type a code"), Modifier.fillMaxWidth(), ImeAction.Done, numeric = true, most = 6, ground = Ink.well) { add() }
                 Button(if (busy) tr("Waiting for it to answer") else tr("Add"), Icons.plus, Look.Primary, Modifier.fillMaxWidth(), !busy) { add() }
                 said?.let { Said(it) }
             } }

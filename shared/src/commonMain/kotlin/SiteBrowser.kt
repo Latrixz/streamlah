@@ -757,7 +757,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     } else {
         Row(m.height(40.dp).clip(RoundedCornerShape(20.dp)).pressable(20.dp) { edit() }.background(Color.White.copy(alpha = if (Ink.light) .5f else .06f), RoundedCornerShape(20.dp)).padding(start = 8.dp, end = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Logo(site?.site?.icon ?: "https://$host/favicon.ico", site?.shown ?: host, 22.dp)
-            if (openedIn != null) Txt(tr("Private"), type.small.copy(color = Color(0xFFB79CFF), fontWeight = FontWeight.Bold), Modifier.background(Color(0xFF8E6CFF).copy(alpha = .22f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+            if (openedIn != null) Txt(tr("Private"), type.small.copy(color = if (Ink.light) Color(0xFF6846C4) else Color(0xFFB79CFF), fontWeight = FontWeight.Bold), Modifier.background(Color(0xFF8E6CFF).copy(alpha = .22f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
             else if (view.at.startsWith("https:")) Icon(Icons.lock, 13.dp, Ink.mute)
             Column(Modifier.weight(1f)) {
                 Txt(host.removePrefix("www."), type.label, maxLines = 1)
@@ -765,7 +765,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
                 val part = translated
                 if (part != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Txt(tr("Translating this page…") + "  ${(part * 100).toInt()}%", type.small.copy(color = Ink.pandan), maxLines = 1)
-                    Box(Modifier.weight(1f).height(3.dp).background(Color.White.copy(alpha = .12f), RoundedCornerShape(2.dp))) {
+                    Box(Modifier.weight(1f).height(3.dp).background(Ink.ivory.copy(alpha = .12f), RoundedCornerShape(2.dp))) {
                         Box(Modifier.fillMaxWidth(part.coerceIn(.04f, 1f)).fillMaxHeight().background(Ink.pandan, RoundedCornerShape(2.dp)))
                     }
                 }
@@ -870,7 +870,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
         if (tabMenuOf != null) TabDrop(store, tabMenuOf, store.platform.deviceName.startsWith("Mac"), { BrowserSession.tabMenu = null }, Modifier.pressedIn(inDrawer))
         else if (drop) MoreDrop(what(), store.platform.deviceName.startsWith("Mac"), { menu = false }, Modifier.pressedIn(inDrawer)) else Column(Modifier, Arrangement.spacedBy(8.dp), Alignment.End) {
             if (drawer) DownloadsDrawer(store, nav, Modifier.width(340.dp).pressedIn(inDrawer)) { drawer = false }
-            landed?.let { l -> LandedLine(l, { landed = null; if (l.music) push(Screen.OwnMusic(YOUTUBE_LIST)) else { leaveSite(); nav.stack.clear(); nav.showDownloads() } }, { landed = null }, Modifier.width(340.dp).pressedIn(inDrawer), add = l.song?.let { x -> { landed = null; addToSheet(store, nav, listOf(x)) } }) }
+            landed?.let { l -> LandedLine(l, { landed = null; if (l.music) push(Screen.OwnMusic(YOUTUBE_LIST)) else { leaveSite(); nav.toDownloads() } }, { landed = null }, Modifier.width(340.dp).pressedIn(inDrawer), add = l.song?.let { x -> { landed = null; addToSheet(store, nav, listOf(x)) } }) }
             jumpCard(Modifier.width(340.dp).pressedIn(inDrawer))
             translateCard(Modifier.width(340.dp).pressedIn(inDrawer))
             card(Modifier.width(340.dp))
@@ -924,7 +924,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
                 if (!atTop && view.overlays) Column(Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 380.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
                     // While a video's sizes are listed it steps aside: with both there was no room for the list's Download. Back once that is pressed.
                     if (drawer && !(offered != null && offer.step == OfferStep.Sizes)) DownloadsDrawer(store, nav, Modifier.fillMaxWidth().pressedIn(inDrawer)) { drawer = false }
-                    landed?.let { l -> LandedLine(l, { landed = null; if (l.music) push(Screen.OwnMusic(YOUTUBE_LIST)) else { leaveSite(); nav.stack.clear(); nav.showDownloads() } }, { landed = null }, Modifier.fillMaxWidth().pressedIn(inDrawer), add = l.song?.let { x -> { landed = null; addToSheet(store, nav, listOf(x)) } }) }
+                    landed?.let { l -> LandedLine(l, { landed = null; if (l.music) push(Screen.OwnMusic(YOUTUBE_LIST)) else { leaveSite(); nav.toDownloads() } }, { landed = null }, Modifier.fillMaxWidth().pressedIn(inDrawer), add = l.song?.let { x -> { landed = null; addToSheet(store, nav, listOf(x)) } }) }
                     jumpCard(Modifier.fillMaxWidth().pressedIn(inDrawer))
                     translateCard(Modifier.fillMaxWidth().pressedIn(inDrawer))
                     card(Modifier.fillMaxWidth())
@@ -1043,7 +1043,7 @@ private fun ShieldPanel(store: Store, view: SiteView, site: MediaServer?, atTop:
     LaunchedEffect(Unit) { first.take() }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .5f)).pointerInput(Unit) { detectTapGestures { close() } }, if (atTop) Alignment.TopEnd else Alignment.BottomCenter) {
         Column(Modifier.clearOfTop().navigationBarsPadding().padding(if (atTop) 16.dp else 10.dp).padding(top = if (atTop) 64.dp else 0.dp).widthIn(max = 420.dp).fillMaxWidth()
-            .background(Ink.panel, RoundedCornerShape(28.dp)).border(1.dp, Ink.line, RoundedCornerShape(28.dp)).pointerInput(Unit) { detectTapGestures { } }.padding(20.dp).focusGroup(), Arrangement.spacedBy(14.dp)) {
+            .floating(RoundedCornerShape(28.dp)).pointerInput(Unit) { detectTapGestures { } }.padding(20.dp).focusGroup(), Arrangement.spacedBy(14.dp)) {
             val n = view.blocked.size
             val where = view.site.orEmpty()
             val off = where in store.prefs.browser.adsAllowed
